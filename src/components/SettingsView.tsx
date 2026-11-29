@@ -1207,6 +1207,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   </div>
                 </div>
 
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#f1f1f3] bg-[#fafafa] px-3 py-2 text-[11.5px] text-[#52525b]">
+                  <span>手动查看历史版本、更新日志或下载安装包：</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void window.fmc.openExternal('https://github.com/TommyanSata/MuseDeck/releases')
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#e4e4e7] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[#18181b] transition-colors hover:bg-[#f4f4f5]"
+                    >
+                      <ExternalLink className="h-3 w-3 text-[#52525b]" />
+                      前往 GitHub Releases
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void window.fmc.openExternal('https://github.com/TommyanSata/MuseDeck')
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#e4e4e7] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[#3f3f46] transition-colors hover:bg-[#f4f4f5] hover:text-[#111827]"
+                    >
+                      <ExternalLink className="h-3 w-3 text-[#71717a]" />
+                      GitHub 项目主页
+                    </button>
+                  </div>
+                </div>
+
                 {updateResult && (
                   <div
                     className={`mt-3 rounded-xl border p-3 text-[12px] ${
