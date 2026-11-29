@@ -31,6 +31,14 @@ export interface WhatsNewInfo {
 }
 
 export const BUILTIN_RELEASE_HIGHLIGHTS: Record<string, { title: string; highlights: string[] }> = {
+  '0.8.4': {
+    title: '优化飞书实景指引框半透明毛玻璃效果、上方避让与鼠标靠近渐隐',
+    highlights: [
+      '将飞书开放平台顶部提示胶囊与目标指引气泡改为高透毛玻璃半透明样式，透出底层文字与图标不遮挡视线',
+      '调整气泡默认悬浮在目标控件上方（侧边栏菜单则悬浮在右侧），并精准锁定 App Secret 复制按钮，彻底避免遮挡下方的密钥与单选框选项',
+      '新增鼠标靠近自动渐隐机制：当鼠标移近指引文字时自动淡化至 16% 透明度，操作零干扰'
+    ]
+  },
   '0.8.3': {
     title: '纯 Muse 智能组与「+ 添加固定分组」清晰重构 · 自有服务器 SSH / 自建公网全面接入',
     highlights: [

@@ -419,22 +419,51 @@ export class FeishuSpotlightController {
             root.innerHTML = \`
               <style>
                 @keyframes fmcSpotPulse {
-                  0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.55), 0 0 0 3px rgba(255, 255, 255, 0.9); }
-                  70% { box-shadow: 0 0 0 11px rgba(239, 68, 68, 0), 0 0 0 3px rgba(255, 255, 255, 0.9); }
-                  100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0), 0 0 0 3px rgba(255, 255, 255, 0.9); }
+                  0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.42), 0 0 0 2px rgba(255, 255, 255, 0.65); }
+                  70% { box-shadow: 0 0 0 9px rgba(239, 68, 68, 0), 0 0 0 2px rgba(255, 255, 255, 0.65); }
+                  100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0), 0 0 0 2px rgba(255, 255, 255, 0.65); }
                 }
                 @keyframes fmcSpotBounce {
                   0%, 100% { transform: translateY(0px); }
-                  50% { transform: translateY(-4px); }
+                  50% { transform: translateY(-3px); }
                 }
               </style>
-              <div id="fmc-spot-banner" style="position:fixed;top:10px;left:50%;transform:translateX(-50%);padding:7px 15px;border-radius:999px;font-size:12.5px;font-weight:600;font-family:system-ui,-apple-system,'Microsoft YaHei',sans-serif;color:#fff;background:#18181b;box-shadow:0 8px 24px rgba(0,0,0,0.18);pointer-events:none;white-space:nowrap;max-width:92vw;overflow:hidden;text-overflow:ellipsis;transition:all 0.2s ease;"></div>
-              <div id="fmc-spot-ring" style="position:fixed;display:none;border:2.5px solid #ef4444;border-radius:10px;background:rgba(239,68,68,0.08);animation:fmcSpotPulse 1.6s infinite;pointer-events:none;transition:left 0.16s ease,top 0.16s ease,width 0.16s ease,height 0.16s ease;"></div>
-              <div id="fmc-spot-tip" style="position:fixed;display:none;padding:6px 12px;border-radius:10px;background:#ef4444;color:#ffffff;font-size:12px;font-weight:600;font-family:system-ui,-apple-system,'Microsoft YaHei',sans-serif;box-shadow:0 8px 22px rgba(239,68,68,0.35);animation:fmcSpotBounce 1.4s ease-in-out infinite;pointer-events:none;max-width:320px;line-height:1.35;"></div>
+              <div id="fmc-spot-banner" style="position:fixed;top:8px;left:50%;transform:translateX(-50%);padding:5px 13px;border-radius:999px;font-size:11.5px;font-weight:600;font-family:system-ui,-apple-system,'Microsoft YaHei',sans-serif;color:#fff;background:rgba(24,24,27,0.62);backdrop-filter:blur(4px);border:1px solid rgba(255,255,255,0.28);box-shadow:0 4px 14px rgba(0,0,0,0.12);pointer-events:none;white-space:nowrap;max-width:90vw;overflow:hidden;text-overflow:ellipsis;transition:opacity 0.15s ease,background 0.2s ease;"></div>
+              <div id="fmc-spot-ring" style="position:fixed;display:none;border:2px solid rgba(239,68,68,0.85);border-radius:9px;background:rgba(239,68,68,0.03);animation:fmcSpotPulse 1.6s infinite;pointer-events:none;transition:left 0.16s ease,top 0.16s ease,width 0.16s ease,height 0.16s ease;"></div>
+              <div id="fmc-spot-tip" style="position:fixed;display:none;padding:4px 10px;border-radius:8px;background:rgba(220,38,38,0.64);backdrop-filter:blur(3px);border:1px solid rgba(255,255,255,0.42);color:#ffffff;text-shadow:0 1px 2px rgba(0,0,0,0.35);font-size:11.5px;font-weight:600;font-family:system-ui,-apple-system,'Microsoft YaHei',sans-serif;box-shadow:0 4px 14px rgba(239,68,68,0.18);animation:fmcSpotBounce 1.5s ease-in-out infinite;pointer-events:none;max-width:300px;line-height:1.35;transition:opacity 0.14s ease;"></div>
             \`;
             document.body.appendChild(root);
           }
           root.style.display = 'block';
+
+          // Auto-fade floating guide labels to near-transparent when cursor moves close so nothing underneath is ever obscured!
+          if (!window.__fmcSpotHoverInstalled) {
+            window.__fmcSpotHoverInstalled = true;
+            window.__fmcMouseX = -999;
+            window.__fmcMouseY = -999;
+            const updateProximityFade = (mx, my) => {
+              for (const id of ['fmc-spot-tip', 'fmc-spot-banner']) {
+                const el = document.getElementById(id);
+                if (!el || el.style.display === 'none') continue;
+                const er = el.getBoundingClientRect();
+                const near =
+                  mx >= er.left - 32 &&
+                  mx <= er.right + 32 &&
+                  my >= er.top - 28 &&
+                  my <= er.bottom + 28;
+                el.style.opacity = near ? '0.16' : '1';
+              }
+            };
+            document.addEventListener(
+              'mousemove',
+              (ev) => {
+                window.__fmcMouseX = ev.clientX;
+                window.__fmcMouseY = ev.clientY;
+                updateProximityFade(ev.clientX, ev.clientY);
+              },
+              { passive: true }
+            );
+          }
 
           const isVis = (el) => {
             if (!el) return false;
@@ -486,11 +515,11 @@ export class FeishuSpotlightController {
           let targetEl = null;
           let tipText = '';
           let bannerText = '';
-          let bannerBg = '#18181b';
+          let bannerBg = 'rgba(24,24,27,0.62)';
 
           if (!loggedIn) {
             bannerText = '📱 请先用手机飞书扫码登录（确认登录后的右上角企业组织与手机飞书一致）';
-            bannerBg = '#b45309';
+            bannerBg = 'rgba(180,83,9,0.68)';
           } else if (!detectedAppId) {
             // Step 1: App list page
             if (topModal) {
@@ -524,9 +553,9 @@ export class FeishuSpotlightController {
             if (stepNum === 2) {
               if (hasBotCapability) {
                 targetEl = findSidebarItem(['权限管理']);
-                tipText = '✅ 机器人能力已开启！点此进入第 3 步「权限管理」';
+                tipText = '✅ 机器人已开启！点此进入「权限管理」';
                 bannerText = '✅ 第 2 步已完成：应用已具备「机器人」能力';
-                bannerBg = '#065f46';
+                bannerBg = 'rgba(6,95,70,0.66)';
               } else if (topModal) {
                 targetEl = findBtn(/^(添加|确定|确认|保存)$/, topModal);
                 tipText = '👆 点击确认添加机器人能力';
@@ -576,9 +605,9 @@ export class FeishuSpotlightController {
 
                 if (closeDoneBtn) {
                   targetEl = closeDoneBtn;
-                  tipText = '✅ 7 项权限均已开通！点此关闭弹窗即可进入第 4 步';
+                  tipText = '✅ 7 项权限均已开通！点此关闭弹窗';
                   bannerText = '✅ 第 3 步：7 项权限已全部开通！';
-                  bannerBg = '#065f46';
+                  bannerBg = 'rgba(6,95,70,0.66)';
                 } else if (applyBtn) {
                   targetEl = applyBtn;
                   tipText = '👆 点击「申请开通」完成权限导入！';
@@ -607,38 +636,47 @@ export class FeishuSpotlightController {
             } else if (stepNum === 4) {
               if (feishuConnected) {
                 targetEl = findSidebarItem(['事件与回调']);
-                tipText = '✅ 右侧长连接已在线！点此进入第 5 步「事件与回调」';
+                tipText = '✅ 长连接已在线！点此进入「事件与回调」';
                 bannerText = '✅ 第 4 步已完成：本地飞书长连接已在线！现在可进入「事件与回调」开启长连接';
-                bannerBg = '#065f46';
+                bannerBg = 'rgba(6,95,70,0.66)';
               } else if (!onBaseInfoPage) {
                 targetEl = findSidebarItem(['凭证与基础信息']);
-                tipText = '👆 第 4 步：点击「凭证与基础信息」复制 App Secret';
+                tipText = '👈 第 4 步：点「凭证与基础信息」复制密钥';
                 bannerText = '🎯 第 4 步：进入「凭证与基础信息」复制 App Secret 并在右侧点连接';
               } else if (!hasAppSecret) {
-                // Highlight the App Secret row / copy icon!
+                // Highlight the App Secret copy icon (which sits in the value row right below the "App Secret" label!)
                 const allLeaves = Array.from(document.querySelectorAll('div, span, td, th, label, p'));
                 const secretLbl = allLeaves.find(
                   (el) => el instanceof HTMLElement && el.children.length === 0 && isVis(el) && (el.innerText || '').trim() === 'App Secret'
                 );
                 if (secretLbl) {
-                  const row = secretLbl.closest('tr, [class*="row"], [class*="item"], [class*="field"]') || secretLbl.parentElement;
+                  const cardBox =
+                    secretLbl.closest('tr, [class*="secret"], [class*="card"], [class*="item"], [class*="field"]') ||
+                    secretLbl.parentElement?.parentElement ||
+                    secretLbl.parentElement;
                   const lr = secretLbl.getBoundingClientRect();
-                  const icons = row
-                    ? Array.from(row.querySelectorAll('button, [role="button"], svg'))
+                  const icons = cardBox
+                    ? Array.from(cardBox.querySelectorAll('button, [role="button"], svg'))
                         .filter((ic) => {
                           const r = ic.getBoundingClientRect();
-                          return r.width >= 10 && r.width <= 64 && r.left > lr.right + 8 && Math.abs(r.top - lr.top) < 42;
+                          return (
+                            r.width >= 10 &&
+                            r.width <= 64 &&
+                            r.left > lr.left + 28 &&
+                            r.top >= lr.top - 10 &&
+                            r.top <= lr.bottom + 64
+                          );
                         })
                         .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left)
                     : [];
-                  // Usually rightmost icon on App Secret row is Copy (or Show + Copy)
-                  targetEl = icons.length > 0 ? icons[icons.length - 1] : row || secretLbl;
-                  tipText = '👆 第 4 步：点击此处复制 App Secret（右侧将自动识别填入！）';
-                  bannerText = '🎯 第 4 步：点击 App Secret 右侧复制图标 → 右侧自动填入后点击「连接飞书长连接」';
+                  // Rightmost icon inside App Secret box is the Copy button!
+                  targetEl = icons.length > 0 ? icons[icons.length - 1] : secretLbl;
+                  tipText = '👇 点此复制 App Secret（右侧自动识别填入）';
+                  bannerText = '🎯 第 4 步：点击 App Secret 复制图标 → 右侧自动填入后点「连接飞书长连接」';
                 }
               } else {
-                bannerText = '👉 App ID 与密钥已填入！请立即点击右侧黑色的「连接飞书长连接」按钮，变绿后再去第 5 步';
-                bannerBg = '#b45309';
+                bannerText = '👉 密钥已填入！请点击右侧黑色「连接飞书长连接」按钮，变绿后再去第 5 步';
+                bannerBg = 'rgba(180,83,9,0.68)';
               }
             } else if (stepNum === 5) {
               if (!onEventPage) {
@@ -666,11 +704,11 @@ export class FeishuSpotlightController {
                 } else {
                   // Screenshot 2: Edit panel is open! Check if right-hand Feishu WS is online first!
                   if (!feishuConnected) {
-                    bannerText = '⚠️ 请先在右侧粘贴 App Secret 并点击「连接飞书长连接」在线后，再点此处「保存」（否则飞书会报错）！';
-                    bannerBg = '#b91c1c';
+                    bannerText = '⚠️ 请先在右侧粘贴 App Secret 并点击「连接飞书长连接」在线后，再点此处「保存」！';
+                    bannerBg = 'rgba(185,28,28,0.68)';
                     const saveBtn = findBtn(/^保存$/);
                     targetEl = saveBtn;
-                    tipText = '⚠️ 先在右侧连上飞书长连接，再回来点「保存」';
+                    tipText = '⚠️ 先在右侧连上飞书长连接，再点「保存」';
                   } else {
                     // Check if "使用长连接接收事件" radio is checked
                     const wsRadioLabel = Array.from(document.querySelectorAll('label, [class*="radio"]')).find(
@@ -680,13 +718,13 @@ export class FeishuSpotlightController {
                     const isChecked = radioInp ? Boolean(radioInp.checked) : true;
                     if (!isChecked && wsRadioLabel) {
                       targetEl = wsRadioLabel;
-                      tipText = '👆 先点选「使用长连接接收事件」';
+                      tipText = '👇 先点选「使用长连接接收事件」';
                       bannerText = '🎯 第 5.2 步：选择「使用长连接接收事件」并点击「保存」';
                     } else {
                       targetEl = findBtn(/^保存$/);
-                      tipText = '👆 第 5.2 步：点击蓝色「保存」开启长连接！';
+                      tipText = '👇 第 5.2 步：点击蓝色「保存」开启长连接！';
                       bannerText = '🎯 第 5.2 步：右侧长连接已就绪，点击蓝色「保存」按钮完成开启！';
-                      bannerBg = '#1d4ed8';
+                      bannerBg = 'rgba(29,78,216,0.66)';
                     }
                   }
                 }
@@ -725,27 +763,27 @@ export class FeishuSpotlightController {
                   }
                 } else {
                   targetEl = findBtn(/添加事件/);
-                  tipText = '👆 第 5.3 步：长连接已开启！点击「+ 添加事件」';
+                  tipText = '👇 第 5.3 步：点击「+ 添加事件」';
                   bannerText = '✅ 长连接订阅已开启！接着点击下方「+ 添加事件」订阅 im.message.receive_v1';
-                  bannerBg = '#065f46';
+                  bannerBg = 'rgba(6,95,70,0.66)';
                 }
               } else {
                 targetEl = findSidebarItem(['版本管理与发布']);
-                tipText = '✅ 事件配置全部完成！点此进入第 6 步「版本管理与发布」';
+                tipText = '✅ 事件已配好！点此进入「版本管理与发布」';
                 bannerText = '✅ 第 5 步已完成（长连接 + 接收消息事件均已生效）！请进入「版本管理与发布」';
-                bannerBg = '#065f46';
+                bannerBg = 'rgba(6,95,70,0.66)';
               }
             } else if (stepNum === 6) {
               if (versionPublished) {
                 bannerText = '🎉 飞书机器人已线上发布！点右侧「一键唤起机器人对话」发一句「你好」即可完成最终验收';
-                bannerBg = '#065f46';
+                bannerBg = 'rgba(6,95,70,0.66)';
               } else if (!onVersionPage) {
                 targetEl = findSidebarItem(['版本管理与发布']);
-                tipText = '👆 第 6 步：点击左侧「版本管理与发布」';
+                tipText = '👈 第 6 步：点击左侧「版本管理与发布」';
                 bannerText = '🎯 第 6 步：进入「版本管理与发布」创建 1.0.0 版本并申请线上发布';
               } else if (topModal) {
                 targetEl = findBtn(/确认发布|申请线上发布|提交|确定|确认/, topModal);
-                tipText = '👆 点击确认提交线上发布！';
+                tipText = '👇 点击确认提交线上发布！';
                 bannerText = '🎯 最后确认：点击弹窗中的确认按钮完成线上发布';
               } else {
                 const createVerBtn = findBtn(/^创建版本$/);
@@ -753,13 +791,13 @@ export class FeishuSpotlightController {
                 const saveBtn = findBtn(/^保存$/);
                 if (createVerBtn) {
                   targetEl = createVerBtn;
-                  tipText = '👆 第 6.1 步：点击「创建版本」';
+                  tipText = '👇 第 6.1 步：点击「创建版本」';
                   bannerText = '🎯 第 6.1 步：点击「创建版本」';
                 } else if (publishBtn) {
                   targetEl = publishBtn;
-                  tipText = '👆 最后一步：点击「申请线上发布」让机器人正式上线！';
+                  tipText = '👇 最后一步：点击「申请线上发布」正式上线！';
                   bannerText = '🎯 最后一步：点击右上角蓝色「申请线上发布」！';
-                  bannerBg = '#1d4ed8';
+                  bannerBg = 'rgba(29,78,216,0.66)';
                 } else if (saveBtn) {
                   const verInp = Array.from(document.querySelectorAll('input[type="text"], input:not([type])')).find(
                     (el) => isVis(el) && el.getBoundingClientRect().width > 80
@@ -803,14 +841,42 @@ export class FeishuSpotlightController {
 
             if (tipText) {
               tipEl.style.display = 'block';
-              tipEl.textContent = tipText;
-              const placeBelow = r.top < 92 || r.bottom + 54 < window.innerHeight;
-              const topPos = placeBelow
-                ? Math.min(window.innerHeight - 44, r.bottom + 10)
-                : Math.max(46, r.top - 42);
-              const leftPos = Math.max(10, Math.min(window.innerWidth - 310, r.left));
-              tipEl.style.top = topPos + 'px';
-              tipEl.style.left = leftPos + 'px';
+              const cleanLabel = tipText.replace(/^[👆👇👈👉]\s*/, '');
+              tipEl.textContent = '👇 ' + cleanLabel;
+              const tipH = Math.max(26, tipEl.offsetHeight || 28);
+              const tipW = Math.min(300, Math.max(120, tipEl.offsetWidth || 220));
+              let topPos = 0;
+              let leftPos = 0;
+
+              // 1. Sidebar menu items: float to the right of the sidebar so vertical menu items stay 100% uncovered!
+              if (r.left < 240 && r.width < 260 && r.right + tipW + 16 < window.innerWidth) {
+                if (!/^[✅⚠️]/.test(cleanLabel)) tipEl.textContent = '👈 ' + cleanLabel;
+                else tipEl.textContent = cleanLabel;
+                topPos = Math.max(44, Math.min(window.innerHeight - tipH - 8, r.top + (r.height - tipH) / 2));
+                leftPos = r.right + 10;
+              } else if (r.top > tipH + 48) {
+                // 2. Default: place ABOVE the target so options, inputs, and secret values BELOW are NEVER covered!
+                if (!/^[✅⚠️]/.test(cleanLabel)) tipEl.textContent = '👇 ' + cleanLabel;
+                else tipEl.textContent = cleanLabel;
+                topPos = r.top - tipH - 9;
+                leftPos = Math.max(10, Math.min(window.innerWidth - tipW - 10, r.left));
+              } else {
+                // 3. Only when near the very top edge: place gently below
+                if (!/^[✅⚠️]/.test(cleanLabel)) tipEl.textContent = '👆 ' + cleanLabel;
+                else tipEl.textContent = cleanLabel;
+                topPos = Math.min(window.innerHeight - tipH - 8, r.bottom + 9);
+                leftPos = Math.max(10, Math.min(window.innerWidth - tipW - 10, r.left));
+              }
+              tipEl.style.top = Math.round(topPos) + 'px';
+              tipEl.style.left = Math.round(leftPos) + 'px';
+
+              // Respect current cursor proximity immediately on tick update
+              const mx = window.__fmcMouseX ?? -999;
+              const my = window.__fmcMouseY ?? -999;
+              const er = tipEl.getBoundingClientRect();
+              const nearTip =
+                mx >= er.left - 32 && mx <= er.right + 32 && my >= er.top - 28 && my <= er.bottom + 28;
+              tipEl.style.opacity = nearTip ? '0.16' : '1';
             } else {
               tipEl.style.display = 'none';
             }
