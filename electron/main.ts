@@ -108,7 +108,23 @@ interface MuseRichMessage {
 
 let activeEmbedded: 'feishu' | 'muse' | null = null;
 let museHistoryCache: MuseRichMessage[] = [];
+const localMirroredMessages: MuseRichMessage[] = [];
 let museInitialHydrated = false;
+
+function recordMirroredNativeMessage(role: 'user' | 'muse', rawText: string): void {
+  const text = (rawText || '').trim();
+  if (!text) return;
+  const last = localMirroredMessages[localMirroredMessages.length - 1];
+  if (last && last.role === role && last.text === text) return;
+  const nowTime = new Date().toLocaleTimeString('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit'
+  });
+  localMirroredMessages.push({ role, text, time: nowTime });
+  if (localMirroredMessages.length > 30) {
+    localMirroredMessages.splice(0, localMirroredMessages.length - 30);
+  }
+}
 let pendingMuseActions: MuseRichAction[] = [];
 let lastPushedActionsSig = '';
 let pendingFeishuTurn: {
@@ -1216,13 +1232,25 @@ function registerIpcHandlers(): void {
           const bodyText = document.body?.innerText || '';
           const hasPendingPermission = bodyText.includes('总是允许此站点') || bodyText.includes('允许Muse访问');
 
-          // When hidden in native mode, keep the scroll container near bottom so latest replies are mounted
+          // When hidden in native mode, keep actual scrollable chat containers anchored at latest messages
           if (${keepBottom}) {
             const scrollers = Array.from(document.querySelectorAll('main, [class*="scroll"], [class*="chat"], div'))
-              .filter((el) => el.scrollHeight > el.clientHeight + 100 && el.clientHeight > 200);
+              .filter((el) => {
+                if (el.clientHeight < 180 || el.scrollHeight <= el.clientHeight + 40) return false;
+                const cs = window.getComputedStyle(el);
+                const ov = cs.overflowY || '';
+                return ov === 'auto' || ov === 'scroll' || ov === 'overlay';
+              });
             if (scrollers.length > 0) {
               scrollers.sort((a, b) => b.scrollHeight - a.scrollHeight);
-              scrollers[0].scrollTop = scrollers[0].scrollHeight;
+              for (const sc of scrollers.slice(0, 2)) {
+                const cs = window.getComputedStyle(sc);
+                if (cs.flexDirection === 'column-reverse') {
+                  sc.scrollTop = 0;
+                } else {
+                  sc.scrollTop = sc.scrollHeight;
+                }
+              }
             }
           }
 
@@ -1275,8 +1303,9 @@ function registerIpcHandlers(): void {
 
           for (const el of candidates) {
             if (el.closest('header, nav, aside, form, button, [role="dialog"]')) continue;
+            if (el.querySelectorAll('[class*="message"], [role="article"]').length >= 2) continue;
             const hasQuickMedia = el.querySelector('img, video, audio, canvas, iframe') !== null;
-            if (el.children.length > (hasQuickMedia ? 24 : 14)) continue;
+            if (el.children.length > (hasQuickMedia ? 48 : 36)) continue;
 
             const rect = el.getBoundingClientRect();
             if (rect.width < 50 || rect.height < 14) continue;
@@ -1682,12 +1711,42 @@ function registerIpcHandlers(): void {
           museHistoryCache = museHistoryCache.slice(-120);
         }
       }
+      const baseMessages = museHistoryCache.length > 0 ? [...museHistoryCache] : [...proxiedMessages];
+      const normSnippet = (s: string) =>
+        (s || '')
+          .replace(/^【来自手机飞书的(?:新需求|消息)】(?:（飞书话题串\s*#[^）]+）)?/, '')
+          .replace(/\s+/g, '')
+          .slice(0, 48);
+      const existingSnippets = new Set(
+        baseMessages.map((m) => `${m.role}::${normSnippet(m.text)}`).filter((k) => k.length > 8)
+      );
+      for (const mirrored of localMirroredMessages) {
+        const sig = `${mirrored.role}::${normSnippet(mirrored.text)}`;
+        if (sig.length > 8 && existingSnippets.has(sig)) continue;
+        // Also skip if any existing message already contains this mirrored text
+        const coreText = mirrored.text
+          .replace(/^【来自手机飞书的(?:新需求|消息)】(?:（飞书话题串\s*#[^）]+）)?/, '')
+          .trim()
+          .slice(0, 60);
+        if (
+          coreText.length >= 6 &&
+          baseMessages.some((m) => m.role === mirrored.role && m.text.includes(coreText))
+        ) {
+          continue;
+        }
+        baseMessages.push(mirrored);
+        existingSnippets.add(sig);
+      }
+
       return {
-        messages: museHistoryCache.length > 0 ? museHistoryCache : proxiedMessages,
+        messages: baseMessages,
         hasPendingPermission: res.hasPendingPermission
       };
     } catch {
-      return { messages: museHistoryCache, hasPendingPermission: false };
+      return {
+        messages: [...museHistoryCache, ...localMirroredMessages],
+        hasPendingPermission: false
+      };
     }
   });
 
@@ -3651,6 +3710,7 @@ app.whenReady().then(async () => {
           ? `\n【附带飞书截图已同步粘贴并保存至本地：${ctx.imagePaths.join(' , ')} —— 你可直接查看图片，若需派发给本地 CLI 看图修 Bug，请将该本地图片路径写进 dispatch 的 prompt！】`
           : '';
       const prompt = `【来自手机飞书的消息】${threadTag}${trimmed}${imgSuffix}\n（飞书沟通规范：发往飞书请尽量用「精炼文字 + 直观图片 images」，凡需用户做选择必须整理为 A / B / C / D 选项问用户选哪个！若这是新开发任务，请先查 GET /api/v1/projects 与 GET /api/v1/clis?goal=任务摘要 按自定义分组名称匹配，依次调用 propose-project 和含 A.Muse推荐 / B.用户预设推荐 / C.用户当前预设 的 propose-plan；若是联网解答或日常探讨，处理后请调 POST /api/v1/feishu/send 回复飞书。）`;
+      recordMirroredNativeMessage('user', `【来自手机飞书的消息】${threadTag}${trimmed}`);
       return sendTextToMuseChat(prompt, ctx.imagePaths);
     }
   );
@@ -3659,6 +3719,7 @@ app.whenReady().then(async () => {
     (st) => broadcast('workflow:status', st),
     (msg) => sendTextToMuseChat(msg),
     async (msg) => {
+      recordMirroredNativeMessage('muse', msg);
       const chatId = store.getState().feishu.lastChatId || '';
       if (!chatId) return false;
       return feishu.sendText(chatId, msg);

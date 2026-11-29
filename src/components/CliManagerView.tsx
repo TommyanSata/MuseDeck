@@ -161,6 +161,7 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
   const [noteDraft, setNoteDraft] = useState(userProfile?.customNote || '');
   const [recommending, setRecommending] = useState<'muse' | 'preset' | null>(null);
   const [recommendMsg, setRecommendMsg] = useState('');
+  const [poolModelInput, setPoolModelInput] = useState('');
 
   useEffect(() => {
     setProfDraft(userProfile?.profession || '');
@@ -436,8 +437,16 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
               <span className="text-[13px] font-medium text-[#111827]">{cli.name}</span>
               {!compact && isSmartGroupActive ? (
                 cli.config.enabled && (
-                  <span className="rounded-md bg-[#f4f4f5] px-1.5 py-0.5 text-[10.5px] font-medium text-[#52525b]">
-                    🤖 全由 Muse 决策模型与分工
+                  <span
+                    className={`rounded-md px-1.5 py-0.5 text-[10.5px] font-medium ${
+                      cli.config.allowedModels && cli.config.allowedModels.length > 0
+                        ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80'
+                        : 'bg-[#f4f4f5] text-[#52525b]'
+                    }`}
+                  >
+                    {cli.config.allowedModels && cli.config.allowedModels.length > 0
+                      ? `🤖 智能选型 · 模型池已确认 (${cli.config.allowedModels.length} 个)`
+                      : '🤖 智能选型 · 全量模型池'}
                   </span>
                 )
               ) : (
@@ -1094,27 +1103,161 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
               )}
 
               {!compact && isSmartGroupActive ? (
-                <div className="rounded-xl border border-[#e4e4e7] bg-[#fafafa] p-3.5 text-[11.5px] leading-relaxed text-[#3f3f46]">
-                  <div className="font-semibold text-[#111827]">
-                    🤖 当前处于「Muse 智能决策组」（全由 Muse 动态决策）
+                <div className="space-y-3">
+                  <div className="rounded-xl border border-[#e4e4e7] bg-[#fafafa] p-3.5 text-[11.5px] leading-relaxed text-[#3f3f46]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-semibold text-[#111827]">
+                        🤖 当前处于「Muse 智能决策组」（动态选模型 · 无固定分工）
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingCli(null);
+                          setNewPresetName('');
+                          setNewPresetDesc('');
+                          setNewPresetAutoInit(true);
+                          setShowSavePresetModal(true);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#d4d4d8] bg-white px-2 py-0.5 text-[10.5px] font-medium text-[#27272a] hover:bg-[#f4f4f5]"
+                      >
+                        <Plus className="h-3 w-3" />
+                        添加固定分组
+                      </button>
+                    </div>
+                    <p className="mt-1 text-[#52525b]">
+                      智能组不锁定单个模型或固定职能，但你可以在下方扫描本机 / API 可用模型，并勾选确认允许 Muse 调用的模型池范围（未勾选时默认允许从全部可用模型中择优）。
+                    </p>
                   </div>
-                  <p className="mt-1 text-[#52525b]">
-                    智能组模式下无需为单个 CLI 绑定固定模型或固定职能权重，Muse 会根据每次任务的真实需求与剩余额度从可用模型池中动态择优。如需锁定某套固定模型与分工，请添加或切换到「固定分组」。
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingCli(null);
-                      setNewPresetName('');
-                      setNewPresetDesc('');
-                      setNewPresetAutoInit(true);
-                      setShowSavePresetModal(true);
-                    }}
-                    className="mt-2 inline-flex items-center gap-1 rounded-lg bg-[#18181b] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#27272a]"
-                  >
-                    <Plus className="h-3 w-3" />
-                    去添加固定分组
-                  </button>
+
+                  {/* Smart Group Model Scanning & Pool Scope Confirmation */}
+                  <div className="rounded-xl border border-[#e4e4e7] bg-white p-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <label className="font-medium text-[#111827]">
+                          可选模型池范围确认（供 Muse 动态选型）
+                        </label>
+                        <p className="mt-0.5 text-[11px] text-[#71717a]">
+                          {draft.allowedModels && draft.allowedModels.length > 0
+                            ? `已确认限定 ${draft.allowedModels.length} 个模型，Muse 仅会从中挑选`
+                            : '未限定子集：Muse 将从全部扫描/内置模型中自由挑选'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleScanModels()}
+                        disabled={scanningModels}
+                        className="inline-flex items-center gap-1 rounded-lg bg-[#18181b] px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-[#27272a] disabled:opacity-50"
+                      >
+                        <RefreshCw className={`h-3 w-3 ${scanningModels ? 'animate-spin' : ''}`} />
+                        {scanningModels
+                          ? '扫描中...'
+                          : draft.authMode === 'api_key'
+                            ? '从 API 拉取模型'
+                            : '扫描本机模型'}
+                      </button>
+                    </div>
+
+                    {scanHint && <p className="mt-1.5 text-[11px] text-[#52525b]">{scanHint}</p>}
+
+                    {(() => {
+                      const poolCandidates = Array.from(
+                        new Set([
+                          ...(draft.allowedModels || []),
+                          ...scannedModels,
+                          ...(editingCli.models || [])
+                        ])
+                      ).filter(Boolean);
+                      const selectedSet = new Set(draft.allowedModels || []);
+                      const togglePoolModel = (m: string) => {
+                        const next = new Set(draft.allowedModels || []);
+                        if (next.has(m)) next.delete(m);
+                        else next.add(m);
+                        setDraft({ ...draft, allowedModels: Array.from(next) });
+                      };
+                      const addCustomPoolModel = () => {
+                        const m = poolModelInput.trim();
+                        if (!m) return;
+                        const next = Array.from(new Set([...(draft.allowedModels || []), m]));
+                        setDraft({ ...draft, allowedModels: next });
+                        setScannedModels((prev) => (prev.includes(m) ? prev : [m, ...prev]));
+                        setPoolModelInput('');
+                      };
+                      return (
+                        <>
+                          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setDraft({ ...draft, allowedModels: poolCandidates.slice(0, 60) })}
+                                disabled={poolCandidates.length === 0}
+                                className="rounded-md border border-[#e4e4e7] bg-[#fafafa] px-2 py-0.5 text-[10.5px] font-medium text-[#3f3f46] hover:bg-[#f4f4f5] disabled:opacity-40"
+                              >
+                                全选 ({poolCandidates.length})
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDraft({ ...draft, allowedModels: [] })}
+                                disabled={selectedSet.size === 0}
+                                className="rounded-md border border-[#e4e4e7] bg-[#fafafa] px-2 py-0.5 text-[10.5px] font-medium text-[#3f3f46] hover:bg-[#f4f4f5] disabled:opacity-40"
+                              >
+                                清空（恢复不限范围）
+                              </button>
+                            </div>
+                            <span className="text-[10.5px] text-[#8a8f98]">点击模型标签切换是否纳入模型池</span>
+                          </div>
+
+                          {poolCandidates.length > 0 ? (
+                            <div className="mt-2 flex max-h-40 flex-wrap gap-1.5 overflow-y-auto rounded-xl bg-[#fafafa] p-2.5 ring-1 ring-[#f1f1f3]">
+                              {poolCandidates.slice(0, 60).map((m) => {
+                                const checked = selectedSet.has(m);
+                                return (
+                                  <button
+                                    type="button"
+                                    key={m}
+                                    onClick={() => togglePoolModel(m)}
+                                    className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-mono text-[11px] transition-colors ${
+                                      checked
+                                        ? 'bg-[#18181b] font-medium text-white'
+                                        : 'bg-white text-[#52525b] ring-1 ring-[#e4e4e7] hover:border-[#a1a1aa] hover:text-[#111827]'
+                                    }`}
+                                  >
+                                    {checked && <Check className="h-3 w-3 shrink-0" />}
+                                    {m}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <div className="mt-2 rounded-xl bg-[#fafafa] px-3 py-2 text-[11px] text-[#8a8f98] ring-1 ring-[#f1f1f3]">
+                              暂未发现模型，请点击右上角「扫描本机模型 / 从 API 拉取模型」或手动输入添加。
+                            </div>
+                          )}
+
+                          <div className="mt-2 flex items-center gap-1.5">
+                            <input
+                              value={poolModelInput}
+                              onChange={(e) => setPoolModelInput(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  addCustomPoolModel();
+                                }
+                              }}
+                              placeholder="手动补充模型名加入模型池，例如 claude-sonnet-4-6"
+                              className="min-w-0 flex-1 rounded-lg border border-[#e4e4e7] px-2.5 py-1.5 font-mono text-[11.5px] text-[#111827] outline-none focus:border-[#18181b]"
+                            />
+                            <button
+                              type="button"
+                              onClick={addCustomPoolModel}
+                              className="shrink-0 rounded-lg border border-[#d4d4d8] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#27272a] hover:bg-[#f4f4f5]"
+                            >
+                              + 加入模型池
+                            </button>
+                          </div>
+                        </>
+                      );
+                    })()}
+                  </div>
                 </div>
               ) : (
                 <>

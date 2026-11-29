@@ -194,6 +194,8 @@ export interface CliUserConfig {
   apiKey: string;
   baseUrl: string;
   defaultModel: string;
+  /** Optional user-confirmed model pool for Muse smart-group dynamic selection (empty/undefined = allow all scanned models) */
+  allowedModels?: string[];
   reasoningEffort?: ReasoningEffort;
   roles?: string[];
   roleWeights?: Record<string, number>;
@@ -365,6 +367,8 @@ export interface UserProfileConfig {
 export interface CliPresetCliSnapshot {
   enabled: boolean;
   defaultModel: string;
+  /** Optional user-confirmed model pool for Muse smart-group dynamic selection (empty/undefined = allow all scanned models) */
+  allowedModels?: string[];
   reasoningEffort?: ReasoningEffort;
   roleWeights?: Record<string, number>;
   roles?: string[];

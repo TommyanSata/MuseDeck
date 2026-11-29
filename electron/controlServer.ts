@@ -637,6 +637,12 @@ export class ControlServer {
               }
             }
           }
+          const userPool = Array.isArray(c.config.allowedModels)
+            ? Array.from(new Set(c.config.allowedModels.map((m) => String(m || '').trim()).filter(Boolean)))
+            : [];
+          if (userPool.length > 0) {
+            availableModels = userPool;
+          }
           const quota = c.config.enabled ? await this.quotas.getQuota(c.id, false) : undefined;
           const profilesMap = st.modelProfiles || {};
           const modelProfiles: Record<string, unknown> = {};
@@ -651,6 +657,7 @@ export class ControlServer {
             version: c.version,
             defaultModel: c.config.defaultModel,
             availableModels,
+            modelPoolRestricted: userPool.length > 0,
             modelProfiles,
             reasoningEffort: c.config.reasoningEffort || 'default',
             roles: Object.keys(roleWeights),

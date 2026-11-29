@@ -104,7 +104,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
     if (viewMode === 'native') {
       bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
     }
-  }, [messages.length]);
+  }, [messages.length, workflowStatus?.phase]);
 
   useEffect(() => {
     if (viewMode === 'native') {
@@ -663,10 +663,16 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                       } else if (/^【(?:FMC\s*)?工作流自动回执/.test(rawMsgText)) {
                         const roundM = rawMsgText.match(/第\s*\d+\/\d+\s*轮完成/);
                         systemCapsuleLabel = `📦 已向 Muse 静默回传本地 CLI 执行结果与 Diff${roundM ? ` · ${roundM[0]}` : ''}`;
-                      } else if (rawMsgText.startsWith('【用户已批准项目归属】')) {
+                      } else if (rawMsgText.startsWith('【用户已批准项目归属】') || rawMsgText.startsWith('【用户已确认项目归属】')) {
                         systemCapsuleLabel = '✅ 已向 Muse 同步确认项目归属';
-                      } else if (rawMsgText.startsWith('【用户已批准执行方案】')) {
+                      } else if (rawMsgText.startsWith('【用户已批准执行方案】') || rawMsgText.startsWith('【用户已选择 ')) {
                         systemCapsuleLabel = '✅ 已向 Muse 同步批准执行方案';
+                      } else if (rawMsgText.startsWith('【来自手机飞书的选项确认】')) {
+                        systemCapsuleLabel = '📱 已向 Muse 同步手机飞书选项确认';
+                      } else if (rawMsgText.includes('/api/v1/clis/apply-recommendations')) {
+                        systemCapsuleLabel = '✨ 已向 Muse 请求定制专属 CLI 职能智能推荐';
+                      } else if (rawMsgText.includes('/api/v1/benchmarks/update')) {
+                        systemCapsuleLabel = '📊 已向 Muse 请求云端刷新权威评测榜单';
                       } else if (
                         rawMsgText.startsWith('【⚡ CLI 额度触顶') ||
                         rawMsgText.startsWith('【额度恢复自动续跑】') ||
@@ -816,6 +822,137 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                   })}
                 </div>
               )}
+
+              {/* Live In-Stream Proposal Card so user can read full A/B or A/B/C details directly inside native chat */}
+              {workflowStatus?.phase === 'awaiting_project_approval' && workflowStatus.pendingProjectProposal && (
+                <div className="mt-5 rounded-2xl border border-sky-200 bg-sky-50/60 p-4 shadow-2xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-sky-950">
+                      📁 项目归属确认（已同步推送至手机飞书）
+                    </span>
+                    <span className="rounded-md bg-sky-100 px-2 py-0.5 text-[10.5px] font-medium text-sky-800">
+                      等待你选择 A / B
+                    </span>
+                  </div>
+                  <div className="mt-2.5 space-y-1 text-[13px] leading-relaxed text-[#18181b]">
+                    <p>
+                      {workflowStatus.pendingProjectProposal.action === 'create_new' ? '建议新建项目：' : '建议归入已有项目：'}
+                      <span className="font-semibold">《{workflowStatus.pendingProjectProposal.projectName}》</span>
+                    </p>
+                    {workflowStatus.pendingProjectProposal.description && (
+                      <p className="text-[12.5px] text-[#52525b]">
+                        · 项目简介：{workflowStatus.pendingProjectProposal.description}
+                      </p>
+                    )}
+                    {workflowStatus.pendingProjectProposal.repoPath && (
+                      <p className="font-mono text-[11.5px] text-[#52525b]">
+                        · 本地目录：{workflowStatus.pendingProjectProposal.repoPath}
+                      </p>
+                    )}
+                    {workflowStatus.pendingProjectProposal.reason && (
+                      <p className="text-[12.5px] text-[#52525b]">
+                        · 归类理由：{workflowStatus.pendingProjectProposal.reason}
+                      </p>
+                    )}
+                  </div>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void window.fmc.approveProject(false)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#18181b] px-3.5 py-2 text-[12px] font-medium text-white hover:bg-[#27272a]"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      选 A · 确认采用《{workflowStatus.pendingProjectProposal.projectName}》
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void window.fmc.approveProject(true)}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-[#d4d4d8] bg-white px-3.5 py-2 text-[12px] font-medium text-[#27272a] hover:bg-[#f4f4f5]"
+                    >
+                      选 B · 放入默认总控台
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {workflowStatus?.phase === 'awaiting_plan_approval' &&
+                (workflowStatus.pendingPlan || workflowStatus.pendingPlanOptions) && (
+                  <div className="mt-5 rounded-2xl border border-indigo-200 bg-indigo-50/50 p-4 shadow-2xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-indigo-950">
+                        📝 执行方案与模型分工选择（已同步推送至手机飞书）
+                      </span>
+                      <span className="rounded-md bg-indigo-100 px-2 py-0.5 text-[10.5px] font-medium text-indigo-800">
+                        等待你选择 A / B / C
+                      </span>
+                    </div>
+                    {workflowStatus.pendingPlan && (
+                      <div className="mt-2.5 whitespace-pre-wrap break-words rounded-xl border border-indigo-100 bg-white px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[#27272a]">
+                        {workflowStatus.pendingPlan}
+                      </div>
+                    )}
+                    {workflowStatus.pendingPlanOptions && (
+                      <div className="mt-3 grid grid-cols-1 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void window.fmc.approvePlan('A')}
+                          className="flex items-start justify-between gap-3 rounded-xl border border-[#18181b] bg-[#18181b] px-3.5 py-2.5 text-left text-white transition-colors hover:bg-[#27272a]"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[12px] font-semibold">A · Muse 智能推荐</div>
+                            <div className="mt-0.5 text-[11.5px] leading-relaxed text-zinc-200">
+                              {workflowStatus.pendingPlanOptions.optionA}
+                            </div>
+                          </div>
+                          <span className="shrink-0 rounded-lg bg-white/15 px-2 py-0.5 text-[11px] font-medium">
+                            采用 A
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void window.fmc.approvePlan('B')}
+                          className="flex items-start justify-between gap-3 rounded-xl border border-indigo-200 bg-white px-3.5 py-2.5 text-left text-[#18181b] transition-colors hover:border-indigo-400 hover:bg-indigo-50/40"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[12px] font-semibold text-indigo-900">
+                              B ·{' '}
+                              {workflowStatus.pendingPlanOptions.matchedPresetName
+                                ? `用户预设《${workflowStatus.pendingPlanOptions.matchedPresetName}》`
+                                : '用户预设推荐'}
+                            </div>
+                            <div className="mt-0.5 text-[11.5px] leading-relaxed text-[#52525b]">
+                              {workflowStatus.pendingPlanOptions.optionB}
+                            </div>
+                          </div>
+                          <span className="shrink-0 rounded-lg bg-indigo-100 px-2 py-0.5 text-[11px] font-medium text-indigo-800">
+                            采用 B
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void window.fmc.approvePlan('C')}
+                          className="flex items-start justify-between gap-3 rounded-xl border border-[#e4e4e7] bg-white px-3.5 py-2.5 text-left text-[#18181b] transition-colors hover:border-[#a1a1aa] hover:bg-[#fafafa]"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-[12px] font-semibold text-[#27272a]">
+                              C · 用户当前预设
+                              {workflowStatus.pendingPlanOptions.activePresetName
+                                ? `《${workflowStatus.pendingPlanOptions.activePresetName}》`
+                                : ''}
+                            </div>
+                            <div className="mt-0.5 text-[11.5px] leading-relaxed text-[#52525b]">
+                              {workflowStatus.pendingPlanOptions.optionC}
+                            </div>
+                          </div>
+                          <span className="shrink-0 rounded-lg bg-[#f4f4f5] px-2 py-0.5 text-[11px] font-medium text-[#3f3f46]">
+                            采用 C
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
               <div ref={bottomRef} />
             </div>
           </div>
