@@ -56,6 +56,245 @@ const QUICK_PROMPTS = [
   '查看当前未决议题池，结合云端最新实践给我拍板建议'
 ];
 
+function renderInlineRich(text: string): React.ReactNode[] {
+  const tokens = text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`|https?:\/\/[^\s)）》」】]+)/g);
+  return tokens.map((tok, idx) => {
+    if (!tok) return null;
+    if (tok.startsWith('**') && tok.endsWith('**') && tok.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-inherit">
+          {tok.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (tok.startsWith('`') && tok.endsWith('`') && tok.length > 2) {
+      return (
+        <code
+          key={idx}
+          className="rounded-md bg-black/[0.06] px-1.5 py-0.5 font-mono text-[12px] text-[#18181b]"
+        >
+          {tok.slice(1, -1)}
+        </code>
+      );
+    }
+    if (/^https?:\/\//i.test(tok)) {
+      return (
+        <button
+          key={idx}
+          type="button"
+          onClick={() => void window.fmc.openExternal(tok)}
+          className="inline break-all text-sky-600 underline decoration-sky-300 underline-offset-2 hover:text-sky-700"
+        >
+          {tok}
+        </button>
+      );
+    }
+    return <React.Fragment key={idx}>{tok}</React.Fragment>;
+  });
+}
+
+const ChatRichBody: React.FC<{
+  text: string;
+  isUser?: boolean;
+  interactiveOptions?: boolean;
+  onPickOption?: (letter: string) => void;
+}> = ({ text, isUser = false, interactiveOptions = false, onPickOption }) => {
+  const [copiedBlock, setCopiedBlock] = useState<number | null>(null);
+
+  if (isUser) {
+    return <div className="whitespace-pre-wrap break-words">{text}</div>;
+  }
+
+  // Split by fenced code blocks ```lang ... ```
+  const segments = text.split(/(```[\s\S]*?```)/g);
+
+  return (
+    <div className="space-y-2.5">
+      {segments.map((seg, sIdx) => {
+        if (seg.startsWith('```') && seg.endsWith('```')) {
+          const inner = seg.slice(3, -3);
+          const firstNewline = inner.indexOf('\n');
+          const lang =
+            firstNewline >= 0 && firstNewline < 24
+              ? inner.slice(0, firstNewline).trim()
+              : '';
+          const code = firstNewline >= 0 ? inner.slice(firstNewline + 1) : inner;
+          return (
+            <div
+              key={sIdx}
+              className="overflow-hidden rounded-xl border border-[#27272a] bg-[#18181b] text-[#f4f4f5]"
+            >
+              <div className="flex items-center justify-between border-b border-white/10 bg-white/[0.04] px-3 py-1.5 text-[11px] text-zinc-400">
+                <span className="font-mono">{lang || 'code'}</span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await navigator.clipboard.writeText(code.trim());
+                    setCopiedBlock(sIdx);
+                    setTimeout(() => setCopiedBlock(null), 1600);
+                  }}
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-zinc-300 hover:bg-white/10 hover:text-white"
+                >
+                  {copiedBlock === sIdx ? (
+                    <>
+                      <Check className="h-3 w-3 text-emerald-400" />
+                      已复制
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" />
+                      复制代码
+                    </>
+                  )}
+                </button>
+              </div>
+              <pre className="overflow-x-auto p-3 font-mono text-[12px] leading-relaxed text-zinc-100">
+                <code>{code.trim()}</code>
+              </pre>
+            </div>
+          );
+        }
+
+        const lines = seg.split('\n');
+        const blocks: React.ReactNode[] = [];
+        let idx = 0;
+
+        while (idx < lines.length) {
+          const rawLine = lines[idx];
+          const trimmed = rawLine.trim();
+
+          if (!trimmed) {
+            idx++;
+            continue;
+          }
+
+          // Heading
+          const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+          if (hMatch) {
+            const level = hMatch[1].length;
+            blocks.push(
+              <div
+                key={`h-${idx}`}
+                className={
+                  level === 1
+                    ? 'pt-1 text-[15px] font-bold text-[#111827]'
+                    : level === 2
+                      ? 'pt-1 text-[14px] font-semibold text-[#111827]'
+                      : 'pt-0.5 text-[13.5px] font-semibold text-[#18181b]'
+                }
+              >
+                {renderInlineRich(hMatch[2])}
+              </div>
+            );
+            idx++;
+            continue;
+          }
+
+          // Interactive / Highlighted ABCD Option Line (e.g. "A. xxx", "B、xxx", "C：xxx")
+          const optMatch = trimmed.match(/^([A-F])[.、：:]\s+(.+)$/);
+          if (optMatch) {
+            const letter = optMatch[1];
+            const content = optMatch[2];
+            if (interactiveOptions && onPickOption) {
+              blocks.push(
+                <button
+                  key={`opt-${idx}`}
+                  type="button"
+                  onClick={() => onPickOption(letter)}
+                  className="group/opt flex w-full items-start gap-2.5 rounded-xl border border-[#e4e4e7] bg-[#fafafa] px-3 py-2 text-left transition-all hover:border-[#18181b] hover:bg-white"
+                  title={`点击直接回复选择 ${letter}`}
+                >
+                  <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[#18181b] font-mono text-[11px] font-semibold text-white">
+                    {letter}
+                  </span>
+                  <span className="min-w-0 flex-1 text-[13px] leading-relaxed text-[#18181b]">
+                    {renderInlineRich(content)}
+                  </span>
+                  <span className="shrink-0 self-center rounded-md bg-[#f4f4f5] px-1.5 py-0.5 text-[10.5px] font-medium text-[#52525b] opacity-0 transition-opacity group-hover/opt:opacity-100">
+                    选 {letter}
+                  </span>
+                </button>
+              );
+            } else {
+              blocks.push(
+                <div
+                  key={`opt-${idx}`}
+                  className="flex items-start gap-2.5 rounded-xl border border-[#f1f1f3] bg-[#fafafa] px-3 py-2"
+                >
+                  <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[#e4e4e7] font-mono text-[11px] font-semibold text-[#27272a]">
+                    {letter}
+                  </span>
+                  <span className="min-w-0 flex-1 text-[13px] leading-relaxed text-[#27272a]">
+                    {renderInlineRich(content)}
+                  </span>
+                </div>
+              );
+            }
+            idx++;
+            continue;
+          }
+
+          // Blockquote
+          if (trimmed.startsWith('> ')) {
+            blocks.push(
+              <blockquote
+                key={`q-${idx}`}
+                className="border-l-2 border-[#d4d4d8] pl-3 text-[13px] text-[#52525b]"
+              >
+                {renderInlineRich(trimmed.slice(2))}
+              </blockquote>
+            );
+            idx++;
+            continue;
+          }
+
+          // Bullet list item
+          const ulMatch = trimmed.match(/^[-*•·]\s+(.+)$/);
+          if (ulMatch) {
+            blocks.push(
+              <div key={`ul-${idx}`} className="flex items-start gap-2 pl-1">
+                <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[#71717a]" />
+                <span className="min-w-0 flex-1">{renderInlineRich(ulMatch[1])}</span>
+              </div>
+            );
+            idx++;
+            continue;
+          }
+
+          // Numbered list item
+          const olMatch = trimmed.match(/^(\d+)[.)、]\s+(.+)$/);
+          if (olMatch) {
+            blocks.push(
+              <div key={`ol-${idx}`} className="flex items-start gap-2 pl-0.5">
+                <span className="shrink-0 font-mono text-[12px] font-semibold text-[#52525b]">
+                  {olMatch[1]}.
+                </span>
+                <span className="min-w-0 flex-1">{renderInlineRich(olMatch[2])}</span>
+              </div>
+            );
+            idx++;
+            continue;
+          }
+
+          // Normal paragraph
+          blocks.push(
+            <p key={`p-${idx}`} className="whitespace-pre-wrap break-words">
+              {renderInlineRich(rawLine)}
+            </p>
+          );
+          idx++;
+        }
+
+        return blocks.length > 0 ? (
+          <div key={sIdx} className="space-y-1.5">
+            {blocks}
+          </div>
+        ) : null;
+      })}
+    </div>
+  );
+};
+
 export const MuseChatView: React.FC<MuseChatViewProps> = ({
   state,
   clis,
@@ -350,13 +589,22 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                               : 'bg-[#18181b] text-white'
                   }`}
                 >
-                  {(workflowStatus.phase === 'running' || workflowStatus.phase === 'reviewing') && (
+                  {(workflowStatus.phase === 'running' ||
+                    workflowStatus.phase === 'reviewing' ||
+                    (workflowStatus.phase === 'awaiting_project_approval' && !workflowStatus.pendingProjectProposal) ||
+                    (workflowStatus.phase === 'awaiting_plan_approval' &&
+                      !workflowStatus.pendingPlan &&
+                      !workflowStatus.pendingPlanOptions)) && (
                     <Loader2 className="h-3 w-3 animate-spin" />
                   )}
                   {workflowStatus.phase === 'awaiting_project_approval'
-                    ? '待批准项目归属'
+                    ? workflowStatus.pendingProjectProposal
+                      ? '待批准项目归属'
+                      : 'Muse 思考中（等待提案）'
                     : workflowStatus.phase === 'awaiting_plan_approval'
-                      ? '待批准方案'
+                      ? workflowStatus.pendingPlan || workflowStatus.pendingPlanOptions
+                        ? '待批准方案'
+                        : 'Muse 制定方案中'
                       : workflowStatus.phase === 'running'
                         ? 'CLI 执行中'
                         : workflowStatus.phase === 'reviewing'
@@ -398,7 +646,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
               </div>
 
               <div className="flex shrink-0 items-center gap-1.5">
-                {workflowStatus.phase === 'awaiting_project_approval' && (
+                {workflowStatus.phase === 'awaiting_project_approval' && workflowStatus.pendingProjectProposal && (
                   <>
                     <button
                       onClick={() => void window.fmc.approveProject(false)}
@@ -415,7 +663,8 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                     </button>
                   </>
                 )}
-                {workflowStatus.phase === 'awaiting_plan_approval' && (
+                {workflowStatus.phase === 'awaiting_plan_approval' &&
+                  (workflowStatus.pendingPlan || workflowStatus.pendingPlanOptions) && (
                   <>
                     <button
                       onClick={() => void window.fmc.approvePlan('A')}
@@ -649,6 +898,19 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                         m.hasInteractiveCard
                     );
 
+                    // Hide duplicate raw mirrored proposal text while its live interactive card is actively open below
+                    if (
+                      m.role === 'muse' &&
+                      ((workflowStatus?.phase === 'awaiting_project_approval' &&
+                        workflowStatus.pendingProjectProposal &&
+                        rawMsgText.startsWith('📁 【项目归属确认')) ||
+                        (workflowStatus?.phase === 'awaiting_plan_approval' &&
+                          (workflowStatus.pendingPlan || workflowStatus.pendingPlanOptions) &&
+                          rawMsgText.startsWith('📝 【执行方案与模型分工选择')))
+                    ) {
+                      return null;
+                    }
+
                     // Detect automated system envelopes so they fold into a clean 1-line capsule
                     let systemCapsuleLabel = '';
                     if (m.role === 'user') {
@@ -669,9 +931,20 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                         systemCapsuleLabel = '✅ 已向 Muse 同步批准执行方案';
                       } else if (rawMsgText.startsWith('【来自手机飞书的选项确认】')) {
                         systemCapsuleLabel = '📱 已向 Muse 同步手机飞书选项确认';
+                      } else if (rawMsgText.startsWith('【用户对项目归属提出修改】')) {
+                        systemCapsuleLabel = '✏️ 已向 Muse 同步项目归属修改要求';
+                      } else if (rawMsgText.startsWith('【用户对执行方案提出修改意见】')) {
+                        systemCapsuleLabel = '✏️ 已向 Muse 同步执行方案修改意见';
+                      } else if (rawMsgText.startsWith('【用户验收反馈】') || rawMsgText.startsWith('【用户验收修改意见')) {
+                        systemCapsuleLabel = '📝 已向 Muse 同步验收修改反馈';
+                      } else if (rawMsgText.startsWith('【MuseDeck 通知】')) {
+                        systemCapsuleLabel = '🔋 已向 Muse 同步工作流预算与状态更新';
                       } else if (rawMsgText.includes('/api/v1/clis/apply-recommendations')) {
                         systemCapsuleLabel = '✨ 已向 Muse 请求定制专属 CLI 职能智能推荐';
-                      } else if (rawMsgText.includes('/api/v1/benchmarks/update')) {
+                      } else if (
+                        rawMsgText.startsWith('【MuseDeck 云端权威榜单刷新任务】') ||
+                        rawMsgText.includes('/api/v1/benchmarks/update')
+                      ) {
                         systemCapsuleLabel = '📊 已向 Muse 请求云端刷新权威评测榜单';
                       } else if (
                         rawMsgText.startsWith('【⚡ CLI 额度触顶') ||
@@ -723,26 +996,58 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                     // Strip hidden system instruction suffix on Feishu-forwarded user prompts so only clean user text shows
                     let displayUserText = m.text || '';
                     let fromFeishuBadge = false;
-                    if (
-                      m.role === 'user' &&
-                      /^【来自手机飞书的(?:新需求|消息)】/.test(displayUserText)
-                    ) {
-                      fromFeishuBadge = true;
-                      displayUserText = displayUserText
-                        .replace(/^【来自手机飞书的(?:新需求|消息)】/, '')
-                        .replace(/^（飞书话题串\s*#[^）]+）/, '')
-                        .replace(/\n【附带飞书截图已同步粘贴[\s\S]*$/, '')
-                        .replace(/\n（(?:请先调用|若这是联网查资料)[\s\S]*$/, '')
-                        .trim();
+                    let isStillSending = false;
+                    if (m.role === 'user') {
+                      if (/(\n+仍在发送中|\n+（⏳ 正在发送中\.\.\.）)\s*$/.test(displayUserText)) {
+                        isStillSending = true;
+                        displayUserText = displayUserText
+                          .replace(/(\n+仍在发送中|\n+（⏳ 正在发送中\.\.\.）)\s*$/, '')
+                          .trim();
+                      }
+                      if (/^【来自手机飞书的(?:新需求|消息)】/.test(displayUserText)) {
+                        fromFeishuBadge = true;
+                        displayUserText = displayUserText
+                          .replace(/^【来自手机飞书的(?:新需求|消息)】/, '')
+                          .replace(/^（飞书话题串\s*#[^）]+）/, '')
+                          .replace(/\n【附带飞书截图已同步粘贴[\s\S]*$/, '')
+                          .replace(/\n（(?:飞书沟通规范|请先调用|若这是联网查资料)[\s\S]*$/, '')
+                          .trim();
+                      }
                     }
 
+                    // Enable clickable A/B/C/D options on the latest Muse reply
+                    const isLatestMuseBubble =
+                      m.role === 'muse' &&
+                      !messages.slice(i + 1).some((later) => later.role === 'muse');
+
                     return m.role === 'user' ? (
-                      <div key={i} className="flex items-start justify-end gap-2.5">
-                        <div className="flex max-w-[76%] flex-col items-end gap-1">
+                      <div key={i} className="group flex items-start justify-end gap-2.5">
+                        <div className="flex max-w-[78%] flex-col items-end gap-1">
                           <div className="flex items-center gap-1.5 px-1 text-[11px] text-[#8a8f98]">
+                            {displayUserText && (
+                              <button
+                                type="button"
+                                onClick={() => void handleCopyMessage(i, displayUserText)}
+                                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] text-[#8a8f98] opacity-0 transition-all group-hover:opacity-100 hover:bg-[#f4f4f5] hover:text-[#111827]"
+                                title="复制消息"
+                              >
+                                {copiedIdx === i ? (
+                                  <Check className="h-3 w-3 text-emerald-600" />
+                                ) : (
+                                  <Copy className="h-3 w-3" />
+                                )}
+                                {copiedIdx === i ? '已复制' : '复制'}
+                              </button>
+                            )}
+                            {isStillSending && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-amber-200/80">
+                                <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                发送中
+                              </span>
+                            )}
                             {fromFeishuBadge && (
-                              <span className="rounded bg-[#f4f4f5] px-1.5 py-0.5 text-[10px] font-medium text-[#52525b]">
-                                手机飞书
+                              <span className="rounded-md bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 ring-1 ring-sky-200/70">
+                                📱 手机飞书
                               </span>
                             )}
                             <span className="font-medium text-[#71717a]">你</span>
@@ -753,18 +1058,18 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                               </>
                             )}
                           </div>
-                          <div className="whitespace-pre-wrap break-words rounded-2xl rounded-tr-md bg-[#f4f4f5] px-4 py-2.5 text-[13.5px] leading-relaxed text-[#111827]">
-                            {displayUserText && <div>{displayUserText}</div>}
+                          <div className="rounded-2xl rounded-tr-sm bg-[#f4f4f5] px-4 py-2.5 text-[13.5px] leading-[1.68] text-[#111827] ring-1 ring-[#e4e4e7]/80">
+                            {displayUserText && <ChatRichBody text={displayUserText} isUser={true} />}
                             {renderRichMedia()}
                           </div>
                         </div>
-                        <div className="mt-4 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#18181b] text-[11px] font-semibold text-white shadow-2xs">
+                        <div className="mt-5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#18181b] text-[11px] font-semibold text-white shadow-2xs">
                           你
                         </div>
                       </div>
                     ) : (
                       <div key={i} className="group flex items-start gap-2.5">
-                        <div className="mt-4 flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full border border-[#eaecef] bg-white shadow-2xs">
+                        <div className="mt-5 flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full border border-[#eaecef] bg-white shadow-2xs">
                           {state.muse.avatarUrl ? (
                             state.muse.avatarKind === 'video' ? (
                               <video
@@ -789,7 +1094,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                         <div className="min-w-0 flex-1 space-y-1">
                           <div className="flex items-center justify-between px-0.5">
                             <div className="flex items-center gap-1.5 text-[11px] text-[#8a8f98]">
-                              <span className="font-medium text-[#71717a]">Muse</span>
+                              <span className="font-semibold text-[#3f3f46]">Muse</span>
                               {m.time && (
                                 <>
                                   <span>·</span>
@@ -812,14 +1117,46 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                               </button>
                             )}
                           </div>
-                          <div className="max-w-[88%] whitespace-pre-wrap break-words rounded-2xl rounded-tl-md border border-[#eaecef] bg-white px-4 py-3 text-[13.5px] leading-[1.72] text-[#111827] shadow-2xs">
-                            {m.text && <div>{m.text}</div>}
+                          <div className="max-w-[90%] rounded-2xl rounded-tl-sm border border-[#eaecef] bg-white px-4 py-3 text-[13.5px] leading-[1.72] text-[#111827] shadow-2xs transition-shadow hover:shadow-xs">
+                            {m.text && (
+                              <ChatRichBody
+                                text={m.text}
+                                interactiveOptions={isLatestMuseBubble}
+                                onPickOption={(letter) => void sendText(letter)}
+                              />
+                            )}
                             {renderRichMedia()}
                           </div>
                         </div>
                       </div>
                     );
                   })}
+                </div>
+              )}
+
+              {/* Live Thinking / Streaming Bubble when waiting for Muse */}
+              {(sending ||
+                (workflowStatus?.phase === 'awaiting_project_approval' &&
+                  !workflowStatus.pendingProjectProposal) ||
+                (workflowStatus?.phase === 'awaiting_plan_approval' &&
+                  !workflowStatus.pendingPlan &&
+                  !workflowStatus.pendingPlanOptions)) && (
+                <div className="mt-4 flex items-center gap-2.5">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full border border-[#eaecef] bg-white shadow-2xs">
+                    {state.muse.avatarUrl && state.muse.avatarKind !== 'video' ? (
+                      <img src={state.muse.avatarUrl} alt="Muse" className="h-full w-full object-cover" />
+                    ) : (
+                      <Sparkles className="h-4 w-4 text-[#52525b]" />
+                    )}
+                  </div>
+                  <div className="inline-flex items-center gap-2 rounded-2xl rounded-tl-sm border border-[#eaecef] bg-[#fafafa] px-3.5 py-2 text-[12.5px] text-[#52525b]">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#18181b]" />
+                    <span>
+                      {workflowStatus?.phase === 'awaiting_plan_approval'
+                        ? 'Muse 正在结合模型池与预设匹配执行方案...'
+                        : 'Muse 正在思考与处理你的消息...'}
+                    </span>
+                  </div>
                 </div>
               )}
 
@@ -887,8 +1224,8 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                       </span>
                     </div>
                     {workflowStatus.pendingPlan && (
-                      <div className="mt-2.5 whitespace-pre-wrap break-words rounded-xl border border-indigo-100 bg-white px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[#27272a]">
-                        {workflowStatus.pendingPlan}
+                      <div className="mt-2.5 rounded-xl border border-indigo-100 bg-white px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[#27272a]">
+                        <ChatRichBody text={workflowStatus.pendingPlan} />
                       </div>
                     )}
                     {workflowStatus.pendingPlanOptions && (

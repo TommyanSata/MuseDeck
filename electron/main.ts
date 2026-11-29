@@ -527,14 +527,33 @@ function createMainWindow(): void {
 
 async function sendTextToMuseChat(
   msgText: string,
-  imagePaths?: string[]
+  imagePaths?: string[],
+  isRetryAfterReload = false
 ): Promise<{ ok: boolean; message: string }> {
   const view = ensureEmbeddedView('muse');
 
-  // Wait for page load to settle if still navigating (max 4s, exits immediately once ready)
-  const loadDeadline = Date.now() + 4000;
+  // Wait for page load to settle if still navigating (max 5s, exits immediately once ready)
+  const loadDeadline = Date.now() + 5000;
   while (view.webContents.isLoading() && Date.now() < loadDeadline) {
     await new Promise((r) => setTimeout(r, 150));
+  }
+
+  // Wake up offscreen WebContentsView & click any visible Reconnect button before sending
+  try {
+    await view.webContents.executeJavaScript(
+      `(() => {
+        const btns = Array.from(document.querySelectorAll('button, [role="button"]'));
+        for (const b of btns) {
+          const t = (b.innerText || '').trim();
+          if (/^(重新连接|重连|Reconnect|Retry)$/i.test(t) && b instanceof HTMLElement) {
+            b.click();
+          }
+        }
+      })()`,
+      true
+    );
+  } catch {
+    // ignore
   }
 
   try {
@@ -625,7 +644,7 @@ async function sendTextToMuseChat(
 
         if (sendBtn && sendBtn instanceof HTMLElement) {
           sendBtn.click();
-          await new Promise(r => setTimeout(r, 120));
+          await new Promise(r => setTimeout(r, 380));
         }
 
         // Fallback: if input still has text, dispatch Enter key sequence
@@ -636,7 +655,7 @@ async function sendTextToMuseChat(
           input.focus();
           input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
           input.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
-          input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+          input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
         }
         return { ok: true };
       })();
@@ -647,6 +666,57 @@ async function sendTextToMuseChat(
     };
     if (res?.ok) {
       markMuseInteraction();
+
+      // Watchdog: detect if Meta Muse's offscreen WebSocket stalled ("仍在发送中" / "发送失败")
+      // and automatically click Retry or reload & resend once so messages never silently hang!
+      if (!isRetryAfterReload) {
+        const snippet = msgText.replace(/\s+/g, ' ').trim().slice(0, 36);
+        setTimeout(() => {
+          void (async () => {
+            if (!embeddedViews.muse || embeddedViews.muse.webContents.isDestroyed()) return;
+            try {
+              const stuck = (await embeddedViews.muse.webContents.executeJavaScript(
+                `(() => {
+                  const body = document.body?.innerText || '';
+                  const hasStuck = body.includes('仍在发送中') || body.includes('发送失败') || body.includes('Still sending');
+                  if (!hasStuck) return { stuck: false };
+                  const retryBtn = Array.from(document.querySelectorAll('button, [role="button"]')).find((b) =>
+                    /^(重试|重新发送|Retry|Resend)$/i.test((b.innerText || '').trim())
+                  );
+                  if (retryBtn && retryBtn instanceof HTMLElement) {
+                    retryBtn.click();
+                    return { stuck: true, clickedRetry: true };
+                  }
+                  return { stuck: true, clickedRetry: false };
+                })()`,
+                true
+              )) as { stuck?: boolean; clickedRetry?: boolean };
+
+              if (!stuck?.stuck) return;
+
+              await new Promise((r) => setTimeout(r, 6000));
+              if (!embeddedViews.muse || embeddedViews.muse.webContents.isDestroyed()) return;
+              const stillStuck = (await embeddedViews.muse.webContents.executeJavaScript(
+                `(() => {
+                  const body = document.body?.innerText || '';
+                  return body.includes('仍在发送中') || body.includes('发送失败') || body.includes('Still sending');
+                })()`,
+                true
+              )) as boolean;
+
+              if (stillStuck) {
+                console.log(`[MuseWatchdog] Message stalled ("仍在发送中") for "${snippet}...", reloading Muse WebView and resending once.`);
+                embeddedViews.muse.webContents.reload();
+                await new Promise((r) => setTimeout(r, 3200));
+                await sendTextToMuseChat(msgText, imagePaths, true);
+              }
+            } catch {
+              // ignore watchdog errors
+            }
+          })();
+        }, 7000);
+      }
+
       return { ok: true, message: '已自动发送给 Muse' };
     }
     return {
@@ -1217,6 +1287,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('muse:sendChat', async (_ev, text: string) => {
     syncUserApprovalFromChatOrButton(text);
+    recordMirroredNativeMessage('user', text);
     return sendTextToMuseChat(text);
   });
 
@@ -1397,7 +1468,8 @@ function registerIpcHandlers(): void {
             // Extract interactive action/option buttons (e.g. avatar picker options, permission approve/deny, card CTA buttons)
             const actions = [];
             const seenActionLabels = new Set();
-            const BTN_IGNORE = /^(复制|点赞|点踩|回复|更多|分享|重新生成|朗读|收起|展开|Copy|Like|Dislike|Reply|More|Share)$/i;
+            const BTN_IGNORE =
+              /^(复制|复制回复|复制代码|已复制|点赞|点踩|好回复|差回复|回复|更多|分享|重新生成|重新回答|停止|停止生成|朗读|播放|收起|展开|编辑|删除|重试|重新发送|Copy(\s+response|\s+code)?|Copied|Like|Dislike|Good\s+response|Bad\s+response|Reply|More|Share|Regenerate|Stop|Read\s+aloud|Edit|Retry|Resend)$/i;
             window.__fmcActCounter = window.__fmcActCounter || 1;
             for (const btn of Array.from(el.querySelectorAll('button, [role="button"]'))) {
               if (btn.closest('header, nav, aside, form')) continue;
@@ -1443,7 +1515,9 @@ function registerIpcHandlers(): void {
             const hasMedia = imgs.length > 0 || videos.length > 0 || audios.length > 0 || hasIframe || actions.length > 0;
             if (isNoiseText && !hasMedia) continue;
 
-            const cleanText = isNoiseText ? '' : rawText;
+            const cleanText = isNoiseText
+              ? ''
+              : rawText.replace(/\n+(?:复制回复|复制|已复制|好回复|差回复|Copy response|Copied)\s*$/i, '').trim();
             const hasInteractiveCard =
               hasIframe ||
               Boolean(
@@ -1454,11 +1528,23 @@ function registerIpcHandlers(): void {
 
             const style = window.getComputedStyle(el);
             const bg = style.backgroundColor || '';
+            const looksLikeUserText =
+              /^你[:：]\s*\n/.test(cleanText) ||
+              /^【来自手机飞书的(?:新需求|消息|选项确认)】/.test(cleanText) ||
+              /^【(?:MuseDeck|FMC)\s*调度协议/i.test(cleanText) ||
+              /^【(?:用户已|FMC\s*工作流|工作流自动回执|⚡\s*CLI\s*额度|额度恢复|额度冷却)/.test(cleanText) ||
+              cleanText.includes('仍在发送中');
             const isUser =
+              looksLikeUserText ||
               bg.includes('180, 213') ||
               bg.includes('173, 216') ||
               bg.includes('59, 130') ||
               rect.left > window.innerWidth * 0.38;
+            const normalizedText = isUser
+              ? cleanText
+                  .replace(/^你[:：]\s*\n+/, '')
+                  .replace(/\n+仍在发送中\s*$/, '\n（⏳ 正在发送中...）')
+              : cleanText;
 
             const dedupeKey =
               (isUser ? 'u' : 'm') +
@@ -1501,7 +1587,7 @@ function registerIpcHandlers(): void {
 
             extracted.push({
               role: isUser ? 'user' : 'muse',
-              text: cleanText,
+              text: normalizedText,
               time: msgTime || undefined,
               _top: Math.round(rect.top),
               images: imgs.length > 0 ? imgs : undefined,
@@ -1712,25 +1798,25 @@ function registerIpcHandlers(): void {
         }
       }
       const baseMessages = museHistoryCache.length > 0 ? [...museHistoryCache] : [...proxiedMessages];
-      const normSnippet = (s: string) =>
+      const stripUserEnvelope = (s: string) =>
         (s || '')
+          .replace(/^你[:：]\s*\n+/, '')
           .replace(/^【来自手机飞书的(?:新需求|消息)】(?:（飞书话题串\s*#[^）]+）)?/, '')
-          .replace(/\s+/g, '')
-          .slice(0, 48);
+          .replace(/\n【附带飞书截图已同步粘贴[\s\S]*$/, '')
+          .replace(/\n（(?:飞书沟通规范|请先调用|若这是联网查资料)[\s\S]*$/, '')
+          .replace(/\n+(?:仍在发送中|（⏳ 正在发送中\.\.\.）)\s*$/, '')
+          .trim();
+      const normSnippet = (s: string) => stripUserEnvelope(s).replace(/\s+/g, '').slice(0, 48);
       const existingSnippets = new Set(
-        baseMessages.map((m) => `${m.role}::${normSnippet(m.text)}`).filter((k) => k.length > 8)
+        baseMessages.map((m) => `${m.role}::${normSnippet(m.text)}`).filter((k) => k.length > 5)
       );
       for (const mirrored of localMirroredMessages) {
         const sig = `${mirrored.role}::${normSnippet(mirrored.text)}`;
-        if (sig.length > 8 && existingSnippets.has(sig)) continue;
-        // Also skip if any existing message already contains this mirrored text
-        const coreText = mirrored.text
-          .replace(/^【来自手机飞书的(?:新需求|消息)】(?:（飞书话题串\s*#[^）]+）)?/, '')
-          .trim()
-          .slice(0, 60);
+        if (sig.length > 5 && existingSnippets.has(sig)) continue;
+        const coreText = stripUserEnvelope(mirrored.text).slice(0, 60);
         if (
-          coreText.length >= 6 &&
-          baseMessages.some((m) => m.role === mirrored.role && m.text.includes(coreText))
+          coreText.length >= 2 &&
+          baseMessages.some((m) => m.role === mirrored.role && stripUserEnvelope(m.text).includes(coreText))
         ) {
           continue;
         }
