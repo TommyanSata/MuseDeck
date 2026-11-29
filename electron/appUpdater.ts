@@ -30,6 +30,13 @@ export interface WhatsNewInfo {
 }
 
 export const BUILTIN_RELEASE_HIGHLIGHTS: Record<string, { title: string; highlights: string[] }> = {
+  '0.8.7': {
+    title: '飞书向导改为每步手动确认推进 · 新增各步骤独立指引开关',
+    highlights: [
+      '飞书 6 步向导改为由用户每步手动点击「确认完成此步」后才推进至下一步，并保留「检测到已就绪」实时状态提示，彻底杜绝自动跳步',
+      '每个步骤卡片新增独立的「本步指引：开 / 关」开关（默认开启），可按需单独关闭或重新开启某一步的左侧实景高亮指引'
+    ]
+  },
   '0.8.6': {
     title: '修复飞书向导跳过第 3 步及第 5.1/5.2 步长连接指引循环的问题',
     highlights: [

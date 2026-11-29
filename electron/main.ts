@@ -3222,6 +3222,14 @@ function registerIpcHandlers(): void {
     return true;
   });
 
+  ipcMain.handle(
+    'feishuGuide:syncUserControl',
+    (_ev, payload: { activeStep?: number | null; disabledSteps?: number[] }) => {
+      feishuSpotlight?.setUserControl(payload || {});
+      return true;
+    }
+  );
+
   ipcMain.handle('feishuGuide:jumpStep', async (_ev, step: number, appIdHint?: string) => {
     if (!feishuSpotlight) return { ok: false, message: '引导助手未就绪' };
     if (activeEmbedded === 'feishu' && embeddedViews.feishu) {

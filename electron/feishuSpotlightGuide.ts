@@ -44,6 +44,8 @@ export class FeishuSpotlightController {
   private timer: NodeJS.Timeout | null = null;
   private spotlightEnabled = true;
   private focusStepOverride: number | null = null;
+  private userActiveStep: number | null = null;
+  private disabledSteps = new Set<number>();
   private lastClipboardBaseline = '';
   private lastBroadcastSig = '';
   private getBridgeContext: () => {
@@ -109,6 +111,21 @@ export class FeishuSpotlightController {
 
   setFocusStep(step: number | null): void {
     this.focusStepOverride = step;
+    this.lastBroadcastSig = '';
+    void this.tick();
+  }
+
+  setUserControl(payload: { activeStep?: number | null; disabledSteps?: number[] }): void {
+    if (payload.activeStep !== undefined) {
+      this.userActiveStep = payload.activeStep;
+      // Clear any one-off jump override when user manually confirms/advances steps
+      this.focusStepOverride = null;
+    }
+    if (Array.isArray(payload.disabledSteps)) {
+      this.disabledSteps = new Set(
+        payload.disabledSteps.filter((n) => Number.isInteger(n) && n >= 1 && n <= 6)
+      );
+    }
     this.lastBroadcastSig = '';
     void this.tick();
   }
@@ -404,11 +421,13 @@ export class FeishuSpotlightController {
           // ==================== LIVE SPOTLIGHT OVERLAY RENDERING ====================
           const spotlightEnabled = ${JSON.stringify(this.spotlightEnabled)};
           const focusOverride = ${JSON.stringify(this.focusStepOverride)};
+          const userActiveStep = ${JSON.stringify(this.userActiveStep)};
+          const disabledSteps = ${JSON.stringify(Array.from(this.disabledSteps))};
           const hasAppSecret = ${JSON.stringify(ctx.hasAppSecret)};
           const feishuConnected = ${JSON.stringify(ctx.feishuConnected)};
 
           let root = document.getElementById('fmc-spotlight-root');
-          if (!spotlightEnabled) {
+          if (!spotlightEnabled || userActiveStep === 0) {
             if (root) root.style.display = 'none';
             return {
               url: href,
@@ -426,7 +445,10 @@ export class FeishuSpotlightController {
               versionPublished,
               openModalKind: null,
               recentBaseInfoClickMsAgo,
-              activeTargetHint: '已暂停实景高亮框（可随时重新开启）'
+              activeTargetHint:
+                userActiveStep === 0
+                  ? '✅ 已手动确认全部 6 步完成'
+                  : '已暂停实景高亮框（可随时重新开启）'
             };
           }
 
@@ -534,13 +556,18 @@ export class FeishuSpotlightController {
           let tipText = '';
           let bannerText = '';
           let bannerBg = 'rgba(24,24,27,0.62)';
+          let resolvedStepNum = focusOverride || (typeof userActiveStep === 'number' && userActiveStep >= 1 ? userActiveStep : 0);
 
           if (!loggedIn) {
             bannerText = '📱 请先用手机飞书扫码登录（确认登录后的右上角企业组织与手机飞书一致）';
             bannerBg = 'rgba(180,83,9,0.68)';
-          } else if (!detectedAppId) {
+          } else if (!detectedAppId || resolvedStepNum === 1) {
+            resolvedStepNum = 1;
             // Step 1: App list page
-            if (topModal) {
+            if (detectedAppId) {
+              bannerText = '✅ 已创建并进入应用后台！请在右侧第 1 步点击「确认完成此步」进入第 2 步';
+              bannerBg = 'rgba(6,95,70,0.66)';
+            } else if (topModal) {
               const inputs = Array.from(topModal.querySelectorAll('input[type="text"], input:not([type]), textarea')).filter(isVis);
               const emptyInp = inputs.find((i) => !(i.value || '').trim());
               if (emptyInp) {
@@ -558,8 +585,8 @@ export class FeishuSpotlightController {
               bannerText = '🎯 实景指引 · 第 1 步：先核对右上角企业组织，再点击高亮的「创建企业自建应用」';
             }
           } else {
-            // Determine active logical step (1..6) inside /app/cli_xxxx — never skip Step 3 before permissions are imported!
-            let stepNum = focusOverride || 0;
+            // Strictly follow user's manually confirmed active step when provided!
+            let stepNum = resolvedStepNum || 0;
             if (!stepNum) {
               if (!hasBotCapability) stepNum = 2;
               else if (!permissionsImported && !feishuConnected && !onBaseInfoPage && !onEventPage && !onVersionPage) stepNum = 3;
@@ -568,6 +595,7 @@ export class FeishuSpotlightController {
               else if (!longConnectionSaved || !receiveEventAdded) stepNum = 5;
               else stepNum = 6;
             }
+            resolvedStepNum = stepNum;
 
             if (stepNum === 2) {
               if (hasBotCapability) {
@@ -840,11 +868,16 @@ export class FeishuSpotlightController {
             }
           }
 
+          const stepGuideMuted = resolvedStepNum > 0 && disabledSteps.includes(resolvedStepNum);
+          if (stepGuideMuted) {
+            root.style.display = 'none';
+          }
+
           const bannerEl = document.getElementById('fmc-spot-banner');
           const ringEl = document.getElementById('fmc-spot-ring');
           const tipEl = document.getElementById('fmc-spot-tip');
 
-          if (bannerEl) {
+          if (!stepGuideMuted && bannerEl) {
             if (bannerText) {
               bannerEl.style.display = 'block';
               bannerEl.style.background = bannerBg;

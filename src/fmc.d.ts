@@ -190,6 +190,10 @@ export interface FmcApi {
     botDesc?: string;
   }) => Promise<{ ok: boolean; needLogin?: boolean; needTunnel?: boolean; message: string }>;
   setFeishuSpotlightEnabled: (enabled: boolean) => Promise<boolean>;
+  syncFeishuGuideControl: (payload: {
+    activeStep?: number | null;
+    disabledSteps?: number[];
+  }) => Promise<boolean>;
   jumpFeishuGuideStep: (
     step: number,
     appIdHint?: string

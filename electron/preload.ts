@@ -122,6 +122,8 @@ contextBridge.exposeInMainWorld('fmc', {
     ipcRenderer.invoke('autopilot:museFeishu', params),
   setFeishuSpotlightEnabled: (enabled: boolean) =>
     ipcRenderer.invoke('feishuGuide:setSpotlight', enabled),
+  syncFeishuGuideControl: (payload: { activeStep?: number | null; disabledSteps?: number[] }) =>
+    ipcRenderer.invoke('feishuGuide:syncUserControl', payload),
   jumpFeishuGuideStep: (step: number, appIdHint?: string) =>
     ipcRenderer.invoke('feishuGuide:jumpStep', step, appIdHint),
   quickFillFeishuStep: (

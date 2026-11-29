@@ -71,6 +71,7 @@ export const FeishuSetupGuide: React.FC<FeishuSetupGuideProps> = ({
   compact = false
 }) => {
   const [manualChecked, setManualChecked] = useState<Record<number, boolean>>({});
+  const [disabledGuideSteps, setDisabledGuideSteps] = useState<Record<number, boolean>>({});
   const [copiedKey, setCopiedKey] = useState('');
   const [showScopeList, setShowScopeList] = useState(false);
   const [showNotFoundHelp, setShowNotFoundHelp] = useState(false);
@@ -134,28 +135,43 @@ export const FeishuSetupGuide: React.FC<FeishuSetupGuideProps> = ({
   };
 
   const hasCompleteCreds = Boolean(validCliAppId && appSecret.trim());
-  const step5AutoDone = Boolean(
-    (liveGuide?.longConnectionSaved && liveGuide?.receiveEventAdded) ||
-      (hasCompleteCreds && feishuVerified)
-  );
-  const step6AutoDone = Boolean(
-    liveGuide?.versionPublished || (hasCompleteCreds && feishuVerified)
-  );
+  const stepAutoHint: Record<number, boolean> = {
+    1: Boolean(validCliAppId),
+    2: Boolean(liveGuide?.hasBotCapability),
+    3: Boolean(liveGuide?.permissionsImported),
+    4: Boolean(hasCompleteCreds && feishuConnected),
+    5: Boolean((liveGuide?.longConnectionSaved && liveGuide?.receiveEventAdded) || (hasCompleteCreds && feishuVerified)),
+    6: Boolean(liveGuide?.versionPublished || (hasCompleteCreds && feishuVerified))
+  };
 
+  // Every step advances ONLY when the user manually confirms completion (no premature auto-skip!)
   const stepDone: Record<number, boolean> = {
-    1: Boolean(validCliAppId || manualChecked[1]),
-    2: Boolean(liveGuide?.hasBotCapability || manualChecked[2]),
-    3: Boolean(liveGuide?.permissionsImported || manualChecked[3] || step5AutoDone),
-    4: Boolean((hasCompleteCreds && feishuConnected) || manualChecked[4]),
-    5: Boolean(step5AutoDone || manualChecked[5]),
-    6: Boolean(step6AutoDone || manualChecked[6])
+    1: Boolean(manualChecked[1]),
+    2: Boolean(manualChecked[2]),
+    3: Boolean(manualChecked[3]),
+    4: Boolean(manualChecked[4]),
+    5: Boolean(manualChecked[5]),
+    6: Boolean(manualChecked[6])
   };
 
   const completedCount = [1, 2, 3, 4, 5, 6].filter((n) => stepDone[n]).length;
   const activeStep = [1, 2, 3, 4, 5, 6].find((n) => !stepDone[n]) || 0;
 
+  // Keep left-hand FeishuSpotlightController strictly synced with user's current activeStep & per-step guide toggles!
+  useEffect(() => {
+    const disabledList = [1, 2, 3, 4, 5, 6].filter((n) => disabledGuideSteps[n]);
+    void window.fmc.syncFeishuGuideControl({
+      activeStep,
+      disabledSteps: disabledList
+    });
+  }, [activeStep, disabledGuideSteps]);
+
   const toggleManual = (n: number) => {
     setManualChecked((prev) => ({ ...prev, [n]: !prev[n] }));
+  };
+
+  const toggleStepGuide = (n: number) => {
+    setDisabledGuideSteps((prev) => ({ ...prev, [n]: !prev[n] }));
   };
 
   const renderCheckbox = (num: number) => {
@@ -197,30 +213,58 @@ export const FeishuSetupGuide: React.FC<FeishuSetupGuideProps> = ({
 
   const renderStepFooter = (num: number, extraBtn?: React.ReactNode) => {
     const done = stepDone[num];
+    const isCurrent = activeStep === num;
+    const detectedReady = stepAutoHint[num];
+    const stepGuideOn = !disabledGuideSteps[num];
     return (
       <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
         <button
           type="button"
-          onClick={() => void handleLocateStep(num)}
-          className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50/80 px-2 py-0.5 text-[11px] font-medium text-red-700 transition-colors hover:bg-red-100"
-          title="在左侧飞书后台跳转并用红色脉冲框高亮标记本步点击位置"
-        >
-          <Crosshair className="h-3 w-3" />
-          在左侧高亮定位此步
-        </button>
-        {extraBtn}
-        <button
-          type="button"
           onClick={() => toggleManual(num)}
-          className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+          className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
             done
-              ? 'bg-emerald-100/80 text-emerald-800 hover:bg-emerald-100'
-              : 'border border-[#e4e4e7] bg-[#fafafa] text-[#52525b] hover:border-[#18181b] hover:text-[#111827]'
+              ? 'bg-emerald-100 text-emerald-800 hover:bg-emerald-200/70'
+              : isCurrent
+                ? 'bg-[#18181b] text-white hover:bg-[#27272a]'
+                : 'border border-[#e4e4e7] bg-[#fafafa] text-[#3f3f46] hover:border-[#18181b] hover:text-[#111827]'
           }`}
         >
           <Check className="h-3 w-3" />
-          {done ? '已完成' : '标记已完成'}
+          {done
+            ? '已确认完成（点击可取消）'
+            : detectedReady
+              ? '✓ 检测到已就绪 · 确认完成此步'
+              : '确认完成此步 → 下一步'}
         </button>
+
+        <button
+          type="button"
+          onClick={() => toggleStepGuide(num)}
+          className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+            stepGuideOn
+              ? 'border-red-200 bg-red-50/70 text-red-700 hover:bg-red-100'
+              : 'border-[#e4e4e7] bg-[#fafafa] text-[#71717a] hover:bg-[#f4f4f5]'
+          }`}
+          title={
+            stepGuideOn
+              ? `点击关闭第 ${num} 步左侧指引框（默认开启）`
+              : `点击重新开启第 ${num} 步左侧指引框`
+          }
+        >
+          {stepGuideOn ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+          {stepGuideOn ? '本步指引：开' : '本步指引：关'}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void handleLocateStep(num)}
+          className="inline-flex items-center gap-1 rounded-md border border-[#e4e4e7] bg-white px-2 py-1 text-[11px] font-medium text-[#3f3f46] transition-colors hover:bg-[#f4f4f5] hover:text-[#111827]"
+          title="在左侧飞书后台跳转至本步对应页面"
+        >
+          <Crosshair className="h-3 w-3 text-red-600" />
+          定位此步页面
+        </button>
+        {extraBtn}
       </div>
     );
   };
