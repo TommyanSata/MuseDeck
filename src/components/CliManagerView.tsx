@@ -162,6 +162,7 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
   const [recommending, setRecommending] = useState<'muse' | 'preset' | null>(null);
   const [recommendMsg, setRecommendMsg] = useState('');
   const [poolModelInput, setPoolModelInput] = useState('');
+  const [hasLiveScan, setHasLiveScan] = useState(false);
 
   useEffect(() => {
     setProfDraft(userProfile?.profession || '');
@@ -320,7 +321,14 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
     setDraft({ ...cli.config, roleWeights: initRoleWeights });
     setOpenedModel(cli.config.defaultModel || '');
     setSingleModelRecTip('');
-    setScannedModels(cli.models);
+    setHasLiveScan(false);
+    setScannedModels(
+      cli.config.allowedModels && cli.config.allowedModels.length > 0
+        ? [...cli.config.allowedModels]
+        : cli.config.authMode === 'api_key'
+          ? []
+          : cli.models
+    );
     setScanHint('');
     setEndpointResult(null);
     setActiveRolePopover(null);
@@ -392,7 +400,21 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
       if (res.error) {
         setScanHint(`⚠️ ${res.error}`);
       } else {
+        setHasLiveScan(true);
         setScanHint(`已扫描到 ${res.models.length} 个模型（来源：${res.sources.join(' + ')}）`);
+        if (isSmartGroupActive && res.models.length > 0) {
+          // Strictly align smart-group model pool to what was actually scanned from the user's config
+          const scannedSet = new Set(res.models);
+          const kept = (draft.allowedModels || []).filter((m) => scannedSet.has(m));
+          setDraft((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  allowedModels: kept.length > 0 ? kept : [...res.models]
+                }
+              : null
+          );
+        }
       }
     } finally {
       setScanningModels(false);
@@ -1160,12 +1182,13 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
                     {scanHint && <p className="mt-1.5 text-[11px] text-[#52525b]">{scanHint}</p>}
 
                     {(() => {
+                      // Strictly prefer live-scanned models (never pollute custom API / live scan results with built-in fallbacks!)
+                      const baseList =
+                        hasLiveScan || draft.authMode === 'api_key' || scannedModels.length > 0
+                          ? scannedModels
+                          : editingCli.models || [];
                       const poolCandidates = Array.from(
-                        new Set([
-                          ...(draft.allowedModels || []),
-                          ...scannedModels,
-                          ...(editingCli.models || [])
-                        ])
+                        new Set([...baseList, ...(draft.allowedModels || [])])
                       ).filter(Boolean);
                       const selectedSet = new Set(draft.allowedModels || []);
                       const togglePoolModel = (m: string) => {

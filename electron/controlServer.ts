@@ -623,17 +623,18 @@ export class ControlServer {
           );
           if (c.config.enabled && c.installed) {
             const cached = this.liveModelsCache.get(c.id);
-            if (cached && now - cached.fetchedAt < 5 * 60 * 1000) {
-              availableModels = Array.from(new Set([...availableModels, ...cached.models]));
+            if (cached && now - cached.fetchedAt < 5 * 60 * 1000 && cached.models.length > 0) {
+              // Strictly trust live-scanned models from the user's configured API / local CLI
+              availableModels = Array.from(new Set(cached.models));
             } else {
               try {
                 const scanned = await scanCliModels(c.id, c.config);
                 if (scanned.models.length > 0) {
                   this.liveModelsCache.set(c.id, { models: scanned.models, fetchedAt: now });
-                  availableModels = Array.from(new Set([...availableModels, ...scanned.models]));
+                  availableModels = Array.from(new Set(scanned.models));
                 }
               } catch {
-                // keep static/default models
+                // keep static/default models only if live scan fails
               }
             }
           }
