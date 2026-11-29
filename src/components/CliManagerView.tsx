@@ -8,11 +8,13 @@ import {
   Download,
   Layers,
   Loader2,
+  Pencil,
   Plus,
   RefreshCw,
   Settings2,
   Sparkles,
   Trash2,
+  UserCheck,
   Wand2,
   X,
   XCircle
@@ -139,11 +141,14 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
   const [scannedModels, setScannedModels] = useState<string[]>([]);
   const [scanHint, setScanHint] = useState('');
 
-  // Add Fixed Group Modal state
+  // Add / Rename Fixed Group Modal state
   const [showSavePresetModal, setShowSavePresetModal] = useState(false);
   const [newPresetName, setNewPresetName] = useState('');
   const [newPresetDesc, setNewPresetDesc] = useState('');
   const [newPresetAutoInit, setNewPresetAutoInit] = useState(true);
+  const [renamingPreset, setRenamingPreset] = useState<CliPresetGroup | null>(null);
+  const [renamePresetName, setRenamePresetName] = useState('');
+  const [renamePresetDesc, setRenamePresetDesc] = useState('');
   const [presetToast, setPresetToast] = useState('');
 
   const activePresetObj = cliPresets.find((p) => p.id === activePresetId);
@@ -584,6 +589,17 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
             )}
           </div>
           <div className="flex items-center gap-2">
+            <button
+              onClick={() => {
+                setRecommendMsg('');
+                setShowRecommendModal(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1 text-[12px] font-medium text-[#111827] transition-colors hover:bg-[#f4f4f5]"
+              title="全局用户画像（职业与用途）将作为 Muse 智能推荐的全局参考"
+            >
+              <UserCheck className="h-3.5 w-3.5 text-[#18181b]" />
+              {userProfile?.profession ? `全局画像：${userProfile.profession.slice(0, 8)}` : '全局用户画像'}
+            </button>
             {!isSmartGroupActive && (
               <button
                 onClick={() => {
@@ -591,7 +607,7 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
                   setShowRecommendModal(true);
                 }}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181b] px-2.5 py-1 text-[12px] font-medium text-white transition-colors hover:bg-[#27272a]"
-                title="结合你的职业与用途，智能推荐当前固定分组内各 CLI 的模型与职能"
+                title="结合全局画像与当前工作细分场景，智能推荐本组各 CLI 的固定模型与职能"
               >
                 <Sparkles className="h-3.5 w-3.5 text-amber-400" />
                 智能推荐本组分工
@@ -623,10 +639,15 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
             <div className="space-y-3">
               {/* CLI Squad Presets Switcher: Pure Muse Smart Group vs Fixed Custom Groups */}
               <section className="rounded-2xl border border-[#eaecef] bg-[#fafafa] p-4">
-                <div className="flex items-center gap-2">
-                  <Layers className="h-4 w-4 text-[#18181b]" />
-                  <span className="text-[13px] font-semibold text-[#111827]">
-                    编队模式与固定分组（智能组全由 Muse 决策；固定分组严格按你指定的模型与职能分工）
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Layers className="h-4 w-4 text-[#18181b]" />
+                    <span className="text-[13px] font-semibold text-[#111827]">
+                      编队模式与工作细分固定分组
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-[#71717a]">
+                    全局画像供 Muse 智能推荐参考 · 固定分组用于具体工作场景细分
                   </span>
                 </div>
 
@@ -684,25 +705,44 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
                           </span>
                         </button>
                         {!isSmart && (
-                          <button
-                            type="button"
-                            onClick={async (e) => {
-                              e.stopPropagation();
-                              if (!window.confirm(`确定删除固定分组「${preset.name}」吗？`)) return;
-                              await window.fmc.mutateCliPreset({
-                                action: 'delete',
-                                presetId: preset.id
-                              });
-                            }}
-                            className={`ml-0.5 rounded p-0.5 transition-colors ${
-                              isActive
-                                ? 'text-white/70 hover:bg-white/20 hover:text-white'
-                                : 'text-[#a1a1aa] hover:bg-red-50 hover:text-red-600'
-                            }`}
-                            title="删除此固定分组"
-                          >
-                            <X className="h-3 w-3" />
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setRenamingPreset(preset);
+                                setRenamePresetName(preset.name);
+                                setRenamePresetDesc(preset.description || '');
+                              }}
+                              className={`ml-0.5 rounded p-0.5 transition-colors ${
+                                isActive
+                                  ? 'text-white/75 hover:bg-white/20 hover:text-white'
+                                  : 'text-[#a1a1aa] hover:bg-[#f4f4f5] hover:text-[#111827]'
+                              }`}
+                              title="重命名此固定分组 / 修改工作细分说明"
+                            >
+                              <Pencil className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async (e) => {
+                                e.stopPropagation();
+                                if (!window.confirm(`确定删除固定分组「${preset.name}」吗？`)) return;
+                                await window.fmc.mutateCliPreset({
+                                  action: 'delete',
+                                  presetId: preset.id
+                                });
+                              }}
+                              className={`rounded p-0.5 transition-colors ${
+                                isActive
+                                  ? 'text-white/70 hover:bg-white/20 hover:text-white'
+                                  : 'text-[#a1a1aa] hover:bg-red-50 hover:text-red-600'
+                              }`}
+                              title="删除此固定分组"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </>
                         )}
                       </div>
                     );
@@ -729,25 +769,44 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
                   {isSmartGroupActive ? (
                     <span>
                       当前生效：<strong>🤖 Muse 智能决策组</strong> —{' '}
-                      全权交由 Muse 根据任务特点、实时额度与评测榜单动态选择 CLI、模型与思考等级（无需配置固定分工；下方仅需勾选哪些已装 CLI 参与调度）
+                      结合你的<strong>全局用户画像</strong>、实时额度与评测榜单，全权由 Muse 动态挑选 CLI、模型与思考等级（无固定分工限制；下方仅需开关参与调度的 CLI）
                     </span>
                   ) : (
                     <>
                       <span>
-                        当前生效：<strong>🛠️ {activePresetObj?.name}（固定分工）</strong> —{' '}
-                        严格按下方你为各 CLI 锁定的模型、思考等级与职能权重派单（修改任意 CLI 配置自动存入本分组；发任务前也会按分组名自动匹配推荐）
+                        当前工作细分：<strong>🛠️ {activePresetObj?.name}（固定分工）</strong> —{' '}
+                        {activePresetObj?.description
+                          ? `${activePresetObj.description} · `
+                          : ''}
+                        严格按下方锁定的模型与职能权重派单（修改自动保存，发任务前按分组名称优先匹配）
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRecommendMsg('');
-                          setShowRecommendModal(true);
-                        }}
-                        className="inline-flex items-center gap-1 rounded-lg border border-[#e4e4e7] bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#111827] hover:bg-[#f4f4f5]"
-                      >
-                        <Sparkles className="h-3 w-3 text-amber-500" />
-                        智能推荐本组分工
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        {activePresetObj && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRenamingPreset(activePresetObj);
+                              setRenamePresetName(activePresetObj.name);
+                              setRenamePresetDesc(activePresetObj.description || '');
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#e4e4e7] bg-white px-2 py-0.5 text-[11px] font-medium text-[#3f3f46] hover:bg-[#f4f4f5] hover:text-[#111827]"
+                          >
+                            <Pencil className="h-3 w-3" />
+                            重命名
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRecommendMsg('');
+                            setShowRecommendModal(true);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#e4e4e7] bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#111827] hover:bg-[#f4f4f5]"
+                        >
+                          <Sparkles className="h-3 w-3 text-amber-500" />
+                          智能推荐本组分工
+                        </button>
+                      </div>
                     </>
                   )}
                 </div>
@@ -1579,6 +1638,74 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
         </div>
       )}
 
+      {/* Rename Fixed Group Modal */}
+      {renamingPreset && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-[1px]">
+          <div className="w-full max-w-md rounded-2xl border border-[#e4e4e7] bg-white p-5 shadow-popover">
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-[14px] font-semibold text-[#111827]">
+                ✏️ 重命名固定分组与工作细分场景
+              </h3>
+              <button
+                onClick={() => setRenamingPreset(null)}
+                className="rounded-lg p-1 text-[#8a8f98] hover:bg-[#f4f4f5] hover:text-[#111827]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="space-y-3 text-[12.5px]">
+              <div>
+                <label className="mb-1 block font-medium text-[#3f3f46]">固定分组名称</label>
+                <input
+                  autoFocus
+                  value={renamePresetName}
+                  onChange={(e) => setRenamePresetName(e.target.value)}
+                  placeholder="例如：论文绘图组 / 前端界面开发 / 后端接口攻坚"
+                  className="w-full rounded-xl border border-[#e4e4e7] px-3 py-2 text-[12px] text-[#111827] outline-none focus:border-[#18181b]"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-medium text-[#3f3f46]">工作细分场景备注（可选）</label>
+                <input
+                  value={renamePresetDesc}
+                  onChange={(e) => setRenamePresetDesc(e.target.value)}
+                  placeholder="例如：专门负责实验数据分析、Matplotlib/Origin 绘图与论文润色"
+                  className="w-full rounded-xl border border-[#e4e4e7] px-3 py-1.5 text-[12px] text-[#111827] outline-none focus:border-[#18181b]"
+                />
+              </div>
+            </div>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRenamingPreset(null)}
+                className="rounded-xl border border-[#e4e4e7] px-3.5 py-1.5 text-[12px] font-medium text-[#52525b] hover:bg-[#f4f4f5]"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const nextName = renamePresetName.trim();
+                  if (!nextName) return;
+                  await window.fmc.mutateCliPreset({
+                    action: 'update_current',
+                    presetId: renamingPreset.id,
+                    name: nextName,
+                    description: renamePresetDesc.trim()
+                  });
+                  setRenamingPreset(null);
+                  setPresetToast(`✅ 已将固定分组重命名为「🛠️ ${nextName}」`);
+                  setTimeout(() => setPresetToast(''), 4000);
+                }}
+                className="rounded-xl bg-[#18181b] px-4 py-1.5 text-[12px] font-medium text-white hover:bg-[#27272a]"
+              >
+                保存修改
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Create New Fixed Group Modal */}
       {showSavePresetModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-[1px]">
@@ -1809,27 +1936,47 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
             </div>
 
             <div className="flex flex-wrap justify-between gap-2 border-t border-[#eaecef] px-5 py-3">
-              <button
-                type="button"
-                disabled={Boolean(recommending)}
-                onClick={async () => {
-                  setRecommending('preset');
-                  try {
-                    const r = await window.fmc.recommendCliRoles('preset', {
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={Boolean(recommending)}
+                  onClick={async () => {
+                    await window.fmc.updateUserProfile({
                       profession: profDraft.trim(),
                       purposes: purpDraft,
                       customNote: noteDraft.trim()
                     });
-                    setRecommendMsg(r.message);
-                  } finally {
-                    setRecommending(null);
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-[#e4e4e7] bg-[#fafafa] px-3.5 py-2 text-[12px] font-medium text-[#111827] hover:bg-[#f4f4f5] disabled:opacity-50"
-              >
-                <Wand2 className="h-3.5 w-3.5 text-amber-500" />
-                秒级套用预设推荐
-              </button>
+                    setRecommendMsg('✅ 已保存全局用户画像（将作为 Muse 智能决策与任务推荐的全局参考）');
+                  }}
+                  className="inline-flex items-center gap-1 rounded-xl border border-[#18181b] bg-white px-3 py-2 text-[12px] font-medium text-[#111827] hover:bg-[#f4f4f5] disabled:opacity-50"
+                >
+                  <UserCheck className="h-3.5 w-3.5" />
+                  仅保存全局画像
+                </button>
+                {!isSmartGroupActive && (
+                  <button
+                    type="button"
+                    disabled={Boolean(recommending)}
+                    onClick={async () => {
+                      setRecommending('preset');
+                      try {
+                        const r = await window.fmc.recommendCliRoles('preset', {
+                          profession: profDraft.trim(),
+                          purposes: purpDraft,
+                          customNote: noteDraft.trim()
+                        });
+                        setRecommendMsg(r.message);
+                      } finally {
+                        setRecommending(null);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#e4e4e7] bg-[#fafafa] px-3 py-2 text-[12px] font-medium text-[#111827] hover:bg-[#f4f4f5] disabled:opacity-50"
+                  >
+                    <Wand2 className="h-3.5 w-3.5 text-amber-500" />
+                    预填本组分工
+                  </button>
+                )}
+              </div>
 
               <div className="flex gap-2">
                 <button
@@ -1839,31 +1986,33 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
                 >
                   关闭
                 </button>
-                <button
-                  type="button"
-                  disabled={Boolean(recommending)}
-                  onClick={async () => {
-                    setRecommending('muse');
-                    try {
-                      const r = await window.fmc.recommendCliRoles('muse', {
-                        profession: profDraft.trim(),
-                        purposes: purpDraft,
-                        customNote: noteDraft.trim()
-                      });
-                      setRecommendMsg(r.message);
-                    } finally {
-                      setRecommending(null);
-                    }
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#18181b] px-4 py-2 text-[12px] font-medium text-white hover:bg-[#27272a] disabled:opacity-50"
-                >
-                  {recommending === 'muse' ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <Sparkles className="h-3.5 w-3.5 text-amber-400" />
-                  )}
-                  让 Muse 智能推荐配置
-                </button>
+                {!isSmartGroupActive && (
+                  <button
+                    type="button"
+                    disabled={Boolean(recommending)}
+                    onClick={async () => {
+                      setRecommending('muse');
+                      try {
+                        const r = await window.fmc.recommendCliRoles('muse', {
+                          profession: profDraft.trim(),
+                          purposes: purpDraft,
+                          customNote: noteDraft.trim()
+                        });
+                        setRecommendMsg(r.message);
+                      } finally {
+                        setRecommending(null);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#18181b] px-4 py-2 text-[12px] font-medium text-white hover:bg-[#27272a] disabled:opacity-50"
+                  >
+                    {recommending === 'muse' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+                    )}
+                    让 Muse 推荐本组分工
+                  </button>
+                )}
               </div>
             </div>
           </div>

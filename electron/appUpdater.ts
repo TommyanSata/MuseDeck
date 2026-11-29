@@ -5,6 +5,7 @@ import { app, net } from 'electron';
 
 const GITHUB_REPO = 'TommyanSata/MuseDeck';
 const GITHUB_API_LATEST = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
+const GITHUB_ATOM_RELEASES = `https://github.com/${GITHUB_REPO}/releases.atom`;
 const GITHUB_WEB_LATEST = `https://github.com/${GITHUB_REPO}/releases/latest`;
 
 export interface AppUpdateCheckResult {
@@ -30,89 +31,13 @@ export interface WhatsNewInfo {
 }
 
 export const BUILTIN_RELEASE_HIGHLIGHTS: Record<string, { title: string; highlights: string[] }> = {
-  '0.8.7': {
-    title: '飞书向导改为每步手动确认推进 · 新增各步骤独立指引开关',
-    highlights: [
-      '飞书 6 步向导改为由用户每步手动点击「确认完成此步」后才推进至下一步，并保留「检测到已就绪」实时状态提示，彻底杜绝自动跳步',
-      '每个步骤卡片新增独立的「本步指引：开 / 关」开关（默认开启），可按需单独关闭或重新开启某一步的左侧实景高亮指引'
-    ]
-  },
-  '0.8.6': {
-    title: '修复飞书向导跳过第 3 步及第 5.1/5.2 步长连接指引循环的问题',
-    highlights: [
-      '新增第 3 步权限导入完成状态检测，开启机器人能力后稳步引导进入「权限管理」导入 7 项权限，不再跳过第 3 步直奔第 4 步',
-      '修复飞书事件页保存长连接后因「使用 长连接 接收事件」含空格导致无法识别已保存、反复在 5.1（点铅笔）与 5.2（点保存）之间循环的问题，保存后立即顺畅推进至第 5.3 步添加接收消息事件'
-    ]
-  },
-  '0.8.5': {
-    title: '修复 Win10/Win11 开启系统代理时检查更新与下载安装包失败的问题',
-    highlights: [
-      '将在线检查更新与一键下载安装包全面切换为 Electron 原生 net.fetch（Chromium 网络栈），自动遵循 Windows 系统代理（Clash / v2rayN 等非 TUN 系统代理与 PAC）',
-      '保留 v0.8.4 飞书实景指引框半透明毛玻璃、上方避让与鼠标靠近渐隐优化'
-    ]
-  },
-  '0.8.4': {
-    title: '优化飞书实景指引框半透明毛玻璃效果、上方避让与鼠标靠近渐隐',
-    highlights: [
-      '将飞书开放平台顶部提示胶囊与目标指引气泡改为高透毛玻璃半透明样式，透出底层文字与图标不遮挡视线',
-      '调整气泡默认悬浮在目标控件上方（侧边栏菜单则悬浮在右侧），并精准锁定 App Secret 复制按钮，彻底避免遮挡下方的密钥与单选框选项',
-      '新增鼠标靠近自动渐隐机制：当鼠标移近指引文字时自动淡化至 16% 透明度，操作零干扰'
-    ]
-  },
-  '0.8.3': {
-    title: '纯 Muse 智能组与「+ 添加固定分组」清晰重构 · 自有服务器 SSH / 自建公网全面接入',
-    highlights: [
-      '重构编队分组逻辑：「🤖 Muse 智能决策组」纯粹全由 Muse 动态决策分工与模型（彻底移除固定分工干扰）；分组栏右侧新增直观的「+ 添加固定分组」按钮，所有自定义组统一为固定分工',
-      '全新三合一「公网接入中心」（向导第 2 步与桥接页同步支持）：除内置免费永久域名外，新增「🖥️ 自有云服务器 SSH 反向隧道」（免装 frps、支持 127.0.0.1 反代模式与断线自动重连，内置 Caddy/Nginx 模板）与「🔗 已有公网域名 / frp / 路由器端口映射（0.0.0.0 局域网监听开关）」',
-      '新增「🔍 一键测试公网连通性」探测工具：实时校验公网 HTTPS 证书、反向代理转发、延迟与 Bearer Token 鉴权状态，且自定义公网模式在重启软件时绝不被内置隧道覆盖'
-    ]
-  },
-  '0.8.2': {
-    title: '任务前自定义分组匹配与 A/B/C 三选一推荐 · 飞书图文 + ABCD 极简选择规范',
-    highlights: [
-      '任务下发前自动按用户保存的自定义分组名称智能匹配，并在方案审批阶段提供清晰的「A. Muse 推荐 / B. 用户预设推荐 / C. 用户当前预设」三选一决策（飞书回复单字母 A/B/C 或桌面一键点击即刻切换生效）',
-      '全面规范 Muse 发往飞书的消息格式：强制采用「精炼文字 + 直观图片」沟通，所有需要用户拍板的节点统一整理为 A / B / C / D 字母选项，告别冗长散文与网页专属卡片',
-      '主进程全面打通飞书单字母（A/B/C/D）快捷回复识别与 Muse 聊天气泡配图自动同步推送，回复单个字母不再误触发新建任务'
-    ]
-  },
-  '0.8.1': {
-    title: '顶置免打字一键代填栏 · 单 CLI 换模型智能推荐 · 多套编队预设组合',
-    highlights: [
-      '飞书向导顶部新增醒目的「⚡ 免打字一键代填快捷栏」（代填应用名称描述 / 7 项权限 JSON / 1.0.0 版本信息），检测到左侧打开对应弹窗时自动高亮提醒点击',
-      '在单个 CLI「配置」弹窗中切换模型时，新增「按此模型推荐」与「让 Muse 推荐」按钮（点击才干预更新职能与思考等级，保留完全自定义自由）',
-      '新增「预设编队组合」系统：支持在默认的「🤖 Muse 智能决策组」（Muse 动态选模型）与多套用户保存的「🛠️ 自定义分工组合」（严格按用户设定的模型与职能分工）之间一键切换'
-    ]
-  },
   '0.8.0': {
-    title: '职业用途画像智能职能推荐 · 飞书 6 步实景高亮脉冲指引',
+    title: '全局画像与工作细分固定分组 · 三合一自有服务器公网中心 · 精简飞书顺序指引 · Muse 云端榜单与代理更新',
     highlights: [
-      '向导第 1 步新增「职业与使用目的画像」，打通 Muse 后可一键结合个人背景与已装模型池智能推荐各 CLI 职能与权重（后续随时可在 CLI 管理与设置中修改）',
-      '全新「飞书 6 步实景高亮脉冲动画指引」：在左侧飞书后台实时标出红色脉冲框与浮动步骤气泡，明确拆分「点击订阅方式旁铅笔图标 ✏️ → 点击保存」两步长连接开启校验',
-      '凭证页支持点击复制 App Secret 后自动捕获填入 + 一键粘贴按钮 + 未粘贴密钥醒目提醒，稳妥零出错'
-    ]
-  },
-  '0.7.3': {
-    title: '修复飞书代配长连接自动开启、新机器人凭证覆盖与第 4 步状态显示',
-    highlights: [
-      '修复飞书凭证页 SVG 小眼睛/复制图标识别与原生硬件点击（isTrusted），确保新建机器人的 App ID 与 Secret 100% 自动提取并覆盖旧机器人信息',
-      '修复飞书「事件与回调」页长连接单选框因说明文字超长被跳过的问题，支持长连接未及时同步时自动重试保存',
-      '启动新机器人代配时立即断开旧机器人连接并清空旧验证状态，彻底解决第 4 步一直误显示「已完成」的问题'
-    ]
-  },
-  '0.7.2': {
-    title: '彻底解决新装节点首次连通 Muse 出现状态 000 超时的问题',
-    highlights: [
-      '新增 Tailscale Funnel 首次 Let’s Encrypt HTTPS 证书自动预签发与公网自检预热，避免云端首次请求因等证书签发而超时返回 000',
-      '点击「发送协议并触发站点权限预检」时自动检测并唤醒未运行的本地隧道进程，杜绝旧缓存域名假在线',
-      '修复向导页公网隧道在线指示器与真实 Bearer 鉴权握手状态判定'
-    ]
-  },
-  '0.7.1': {
-    title: '修复 Muse 接管飞书配置时卡在输入框 fill 的问题',
-    highlights: [
-      '固定页面元素持久化 ID（避免输入后出现清除按钮导致 b15 等编号发生位移指错元素），并将弹窗内控件置顶优先返回',
-      '升级 fill 动作为「Chromium 原生 insertText + React _valueTracker 双重同步」，确保飞书受控输入框立即生效并解锁提交按钮',
-      '为所有浏览器脚本注入增加 6.5 秒防卡死超时保护，并扩展 feishu-assist 组合步骤让 Muse 领航又稳又快'
+      '「🤖 Muse 智能决策组」纯粹全由 Muse 结合全局用户画像自主决策，支持点击「+ 添加固定分组」按工作场景细分（支持重命名、任务前按分组名匹配 A/B/C 三选一推荐，以及飞书图文 + ABCD 单字母秒回）',
+      '全新三合一公网接入中心：支持内置永久免费域名、自有云服务器 SSH 反向隧道（免装 frps、127.0.0.1 反代模式与 Caddy/Nginx 模板）及已有公网域名/frp/路由端口映射，附一键公网连通性检测',
+      '全新精简的飞书 6 步顺序引导：快捷代填与 App ID / Secret / 长连接全部内嵌进对应步骤，支持每步手动确认推进、每步独立指引开关、高透毛玻璃上方避让与鼠标靠近渐隐',
+      '切换在线更新与榜单刷新为 Electron 原生系统代理通道（支持 Win10/11 系统代理 + GitHub releases.atom 无 API 限流检测）与 Muse 海外云端联网拉取权威榜单'
     ]
   },
   '0.7.0': {
@@ -290,6 +215,7 @@ async function proxyAwareFetch(
 export async function checkAppUpdate(currentVersion: string): Promise<AppUpdateCheckResult> {
   const cur = cleanVer(currentVersion);
   const nowIso = new Date().toISOString();
+  const diagNotes: string[] = [];
 
   // Channel 1: Official GitHub Releases REST API (via Chromium net.fetch -> honors Win10/11 system proxy)
   try {
@@ -336,12 +262,75 @@ export async function checkAppUpdate(currentVersion: string): Promise<AppUpdateC
           checkedAt: nowIso
         };
       }
+    } else {
+      diagNotes.push(`API=${resp.status}`);
     }
-  } catch {
-    // Fall through to Channel 2 web redirect fallback
+  } catch (e) {
+    diagNotes.push(`API=${e instanceof Error ? e.message : 'err'}`);
   }
 
-  // Channel 2: Rate-limit immune GitHub /releases/latest HTTP redirect + HTML fallback
+  // Channel 2: Zero rate-limit GitHub Releases Atom XML feed (immune to shared proxy IP 403 limits!)
+  try {
+    const atomResp = await proxyAwareFetch(GITHUB_ATOM_RELEASES, {
+      headers: {
+        Accept: 'application/atom+xml, application/xml, text/xml',
+        'User-Agent': `MuseDeck-Desktop/${cur}`
+      },
+      timeoutMs: 12000
+    });
+    if (atomResp.ok) {
+      const xml = await atomResp.text();
+      const firstEntry = xml.match(/<entry>([\s\S]*?)<\/entry>/i)?.[1] || '';
+      const tagMatch =
+        firstEntry.match(/\/releases\/tag\/v?([\d.]+)/i) ||
+        xml.match(/\/releases\/tag\/v?([\d.]+)/i);
+      if (tagMatch) {
+        const latest = cleanVer(tagMatch[1]);
+        const titleRaw = (firstEntry.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '')
+          .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+          .replace(/&amp;/g, '&')
+          .trim();
+        const contentRaw = (firstEntry.match(/<content[^>]*>([\s\S]*?)<\/content>/i)?.[1] || '')
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>')
+          .replace(/&amp;/g, '&')
+          .replace(/&quot;/g, '"');
+        const liMatches = Array.from(contentRaw.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/gi))
+          .map((m) => m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())
+          .filter((t) => t.length >= 4 && t.length <= 200)
+          .slice(0, 5);
+        const highlights =
+          liMatches.length > 0
+            ? liMatches
+            : BUILTIN_RELEASE_HIGHLIGHTS[latest]?.highlights || [
+                `发现新版本 MuseDeck v${latest}，点击可下载更新安装包`
+              ];
+        const hasUpdate = compareSemver(latest, cur) > 0;
+        const releaseTitle = titleRaw || `MuseDeck v${latest}`;
+        if (hasUpdate) {
+          saveCachedReleaseNotes(latest, releaseTitle, highlights);
+        }
+        return {
+          ok: true,
+          currentVersion: cur,
+          latestVersion: latest,
+          hasUpdate,
+          releaseTitle,
+          highlights,
+          downloadUrl: `https://github.com/${GITHUB_REPO}/releases/download/v${latest}/MuseDeck-Setup-${latest}.exe`,
+          htmlUrl: `https://github.com/${GITHUB_REPO}/releases/tag/v${latest}`,
+          checkedAt: nowIso
+        };
+      }
+      diagNotes.push(`Atom=200(no-tag)`);
+    } else {
+      diagNotes.push(`Atom=${atomResp.status}`);
+    }
+  } catch (e) {
+    diagNotes.push(`Atom=${e instanceof Error ? e.message : 'err'}`);
+  }
+
+  // Channel 3: GitHub /releases/latest HTML & Redirect fallback (checks finalUrl, Location header AND HTML body!)
   try {
     const webResp = await proxyAwareFetch(GITHUB_WEB_LATEST, {
       redirect: 'follow',
@@ -351,11 +340,16 @@ export async function checkAppUpdate(currentVersion: string): Promise<AppUpdateC
       },
       timeoutMs: 14000
     });
+    const html = await webResp.text();
     const finalUrl = webResp.url || '';
-    const tagMatch = finalUrl.match(/\/releases\/tag\/v?([\d.]+)/i);
+    const locHeader = webResp.headers.get('location') || '';
+    const tagMatch =
+      finalUrl.match(/\/releases\/tag\/v?([\d.]+)/i) ||
+      locHeader.match(/\/releases\/tag\/v?([\d.]+)/i) ||
+      html.match(new RegExp(`${GITHUB_REPO.replace('/', '\\/')}/releases/tag/v?([\\d.]+)`, 'i')) ||
+      html.match(/\/releases\/tag\/v?([\d.]+)/i);
     if (tagMatch) {
       const latest = cleanVer(tagMatch[1]);
-      const html = await webResp.text();
       const liMatches = Array.from(html.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/gi))
         .map((m) =>
           m[1]
@@ -384,23 +378,13 @@ export async function checkAppUpdate(currentVersion: string): Promise<AppUpdateC
         releaseTitle: `MuseDeck v${latest}`,
         highlights,
         downloadUrl: `https://github.com/${GITHUB_REPO}/releases/download/v${latest}/MuseDeck-Setup-${latest}.exe`,
-        htmlUrl: finalUrl,
+        htmlUrl: `https://github.com/${GITHUB_REPO}/releases/tag/v${latest}`,
         checkedAt: nowIso
       };
     }
+    diagNotes.push(`Web=${webResp.status}(no-tag)`);
   } catch (err) {
-    return {
-      ok: false,
-      currentVersion: cur,
-      latestVersion: cur,
-      hasUpdate: false,
-      highlights: [],
-      htmlUrl: `https://github.com/${GITHUB_REPO}/releases`,
-      checkedAt: nowIso,
-      error: `检查更新失败（已自动读取系统代理仍无法连通 GitHub）：${
-        err instanceof Error ? err.message : String(err)
-      }`
-    };
+    diagNotes.push(`Web=${err instanceof Error ? err.message : String(err)}`);
   }
 
   return {
@@ -411,7 +395,7 @@ export async function checkAppUpdate(currentVersion: string): Promise<AppUpdateC
     highlights: [],
     htmlUrl: `https://github.com/${GITHUB_REPO}/releases`,
     checkedAt: nowIso,
-    error: '暂时无法解析 GitHub 最新版本信息'
+    error: `暂时无法解析 GitHub 最新版本信息（${diagNotes.join(' | ')}）`
   };
 }
 

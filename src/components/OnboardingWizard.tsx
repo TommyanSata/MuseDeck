@@ -1348,237 +1348,34 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
             </div>
 
             <div className="col-span-5 flex h-full flex-col overflow-hidden bg-[#fafafa]">
-              <div className="flex-1 space-y-4 overflow-y-auto p-5">
-                {/* 1. Feishu Credentials & Connection Card (Front & Center) */}
-                <section className="rounded-2xl border border-[#18181b] bg-white p-4 shadow-2xs">
-                  <div className="mb-3 flex items-center justify-between gap-2">
-                    <h2 className="text-[13.5px] font-semibold text-[#111827]">
-                      飞书机器人凭证与本地长连接
-                    </h2>
-                    <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#52525b]">
-                      <span
-                        className={`h-2 w-2 rounded-full ${
-                          hasUnsavedFeishuDraft
-                            ? 'bg-amber-500'
-                            : isFeishuVerified
-                              ? 'bg-emerald-500'
-                              : isFeishuConnected
-                                ? 'animate-pulse bg-emerald-500'
-                                : 'bg-[#d4d4d8]'
-                        }`}
-                      />
-                      {hasUnsavedFeishuDraft
-                        ? '待点击连接'
-                        : isFeishuVerified
-                          ? '已双向验通'
-                          : isFeishuConnected
-                            ? '长连接在线'
-                            : '未连接'}
-                    </span>
+              <div className="flex-1 space-y-3 overflow-y-auto p-4">
+                {secretToast && (
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11.5px] font-medium text-emerald-900">
+                    {secretToast}
                   </div>
+                )}
 
-                  <div className="space-y-2.5 text-[12.5px]">
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="mb-1 block text-[11.5px] font-medium text-[#52525b]">
-                          App ID（进入应用后自动填入）
-                        </label>
-                        <input
-                          value={appId}
-                          onChange={(e) => setAppId(e.target.value)}
-                          placeholder="cli_a1b2c3..."
-                          className="w-full rounded-xl border border-[#e4e4e7] bg-white px-3 py-1.5 font-mono text-[12px] text-[#111827] outline-none focus:border-[#18181b]"
-                        />
-                      </div>
-                      <div>
-                        <div className="mb-1 flex items-center justify-between">
-                          <label className="text-[11.5px] font-medium text-[#52525b]">
-                            App Secret
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() => void handlePasteCredentialFromClipboard()}
-                            className="inline-flex items-center gap-1 rounded bg-[#f4f4f5] px-1.5 py-0.5 text-[10.5px] font-medium text-[#111827] hover:bg-[#e4e4e7]"
-                            title="将剪贴板刚复制的密钥粘贴到此处"
-                          >
-                            <ClipboardPaste className="h-3 w-3" />
-                            粘贴密钥
-                          </button>
-                        </div>
-                        <input
-                          type="password"
-                          value={appSecret}
-                          onChange={(e) => setAppSecret(e.target.value)}
-                          placeholder="在左侧点复制或粘贴密钥"
-                          className={`w-full rounded-xl border bg-white px-3 py-1.5 text-[12px] text-[#111827] outline-none focus:border-[#18181b] ${
-                            showMissingSecretReminder
-                              ? 'border-amber-400 ring-2 ring-amber-200/70'
-                              : 'border-[#e4e4e7]'
-                          }`}
-                        />
-                      </div>
-                    </div>
-
-                    {/* Explicit Reminder When App Secret Hasn't Been Pasted Yet */}
-                    {showMissingSecretReminder && (
-                      <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11.5px] leading-relaxed text-amber-950">
-                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                        <div>
-                          <strong>提醒：请粘贴 App Secret 密钥！</strong>
-                          飞书后台隐藏了密钥明文。请在左侧「<strong>凭证与基础信息</strong>」页点击{' '}
-                          <strong>App Secret 右侧的复制图标</strong>（此处会自动识别填入；若未自动填入请手动粘贴或点上方「粘贴密钥」），随后点击下方连接按钮。
-                        </div>
-                      </div>
-                    )}
-
-                    {secretToast && (
-                      <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11.5px] font-medium text-emerald-900">
-                        {secretToast}
-                      </div>
-                    )}
-
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        onClick={() => void handleConnectFeishu()}
-                        disabled={!appId.trim() || !appSecret.trim() || connecting}
-                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#18181b] px-4 py-2 text-[12.5px] font-medium text-white transition-colors hover:bg-[#27272a] disabled:opacity-40"
-                      >
-                        {connecting ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <Radio className="h-3.5 w-3.5" />
-                        )}
-                        {hasUnsavedFeishuDraft
-                          ? '立即连接此机器人长连接'
-                          : isFeishuConnected
-                            ? '重新连接飞书长连接（当前已在线）'
-                            : '连接飞书长连接（第 5 步保存前必点）'}
-                      </button>
-
-                      {feishuBotAppLink && (
-                        <button
-                          type="button"
-                          onClick={() => void window.fmc.openExternal(feishuBotAppLink)}
-                          className="inline-flex items-center gap-1 rounded-xl border border-[#e4e4e7] bg-white px-3 py-2 text-[12px] font-medium text-[#111827] transition-colors hover:bg-[#f4f4f5]"
-                          title="发布应用版本后，点此免搜索直接在飞书客户端打开该机器人聊天窗"
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                          唤起机器人对话
-                        </button>
-                      )}
-                    </div>
-
-                    <div
-                      className={`rounded-xl border px-3 py-2 text-[11.5px] ${
-                        hasUnsavedFeishuDraft
-                          ? 'border-amber-200 bg-amber-50/70 text-amber-900'
-                          : isFeishuVerified
-                            ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
-                            : isFeishuConnected
-                              ? 'border-emerald-200 bg-emerald-50/70 text-emerald-900'
-                              : feishuStatus.state === 'error'
-                                ? 'border-red-200 bg-red-50 text-red-700'
-                                : 'border-[#eaecef] bg-[#fafafa] text-[#71717a]'
-                      }`}
-                    >
-                      {hasUnsavedFeishuDraft ? (
-                        <span>
-                          密钥已填入（尚未连接）——<strong>请点击上方黑色按钮启动长连接</strong>，连上后再去左侧第 5 步保存订阅方式！
-                        </span>
-                      ) : isFeishuVerified ? (
-                        <div className="flex items-center justify-between gap-2">
-                          <span>
-                            🎉 当前机器人（<code className="font-mono">{trimmedAppId}</code>）已双向验通！收到消息：「
-                            {state.feishu.lastPingMessage || '你好'}」
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => void window.fmc.resetFeishuVerification()}
-                            className="shrink-0 rounded-md border border-emerald-300 bg-white px-2 py-0.5 text-[11px] font-medium text-emerald-800 hover:bg-emerald-100"
-                          >
-                            重新验证
-                          </button>
-                        </div>
-                      ) : isFeishuConnected ? (
-                        <span>
-                          ✅ 当前机器人（<code className="font-mono">{trimmedAppId}</code>）本地长连接已在线！现在可按下方第 5、6 步保存长连接并申请线上发布。
-                        </span>
-                      ) : (
-                        <span>
-                          {feishuStatus.state === 'error'
-                            ? feishuStatus.message
-                            : '请跟随下方 6 步实景高亮指引操作（左侧网页已自动标出每一步要点的红色脉冲框）'}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </section>
-
-                {/* 2. Primary Interactive 6-Step Spotlight Visual Guide */}
+                {/* Streamlined 6-Step Sequential Guide (App ID / Secret & Quick-Fill buttons are embedded directly inside Steps 1, 3, 4, 6!) */}
                 <FeishuSetupGuide
                   feishuConnected={isFeishuConnected}
                   feishuVerified={isFeishuVerified}
                   appId={appId}
                   appSecret={appSecret}
+                  onAppIdChange={setAppId}
+                  onAppSecretChange={setAppSecret}
+                  onPasteCredential={handlePasteCredentialFromClipboard}
+                  onConnectFeishu={handleConnectFeishu}
+                  connectingFeishu={connecting}
+                  feishuStatusMessage={feishuStatus.state === 'error' ? feishuStatus.message : ''}
+                  lastPingMessage={state.feishu.lastPingMessage}
+                  onResetFeishuVerification={() => {
+                    void window.fmc.resetFeishuVerification();
+                  }}
                   botName={botNameDraft}
                   onBotNameChange={setBotNameDraft}
                   liveGuide={liveGuide}
                   onNavigateFeishuUrl={(url) => void window.fmc.navigateEmbeddedView('feishu', url)}
                 />
-
-                {/* 3. Optional Secondary Auto-Helper tucked cleanly in <details> */}
-                <details className="rounded-2xl border border-[#eaecef] bg-white p-3.5 text-[11.5px] text-[#52525b]">
-                  <summary className="cursor-pointer font-medium text-[#3f3f46] hover:text-[#111827]">
-                    可选实验室辅助：尝试自动执行建应用与导权限（推荐优先按上方实景高亮手动点选）
-                  </summary>
-                  <div className="mt-2.5 space-y-2 border-t border-[#f1f1f3] pt-2.5">
-                    <p className="text-[11px] leading-relaxed text-[#71717a]">
-                      注：因飞书网页改版或安全遮罩，自动点击可能无法粘入 App Secret 密钥。若执行后上方密钥框为空，请务必手动复制粘贴密钥并点连接。
-                    </p>
-                    <div className="flex flex-wrap gap-2">
-                      <input
-                        value={botNameDraft}
-                        onChange={(e) => setBotNameDraft(e.target.value)}
-                        placeholder="机器人名称（如 MuseDeck）"
-                        className="min-w-[130px] flex-1 rounded-xl border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1.5 text-[11.5px] text-[#111827] outline-none focus:border-[#18181b]"
-                      />
-                      <button
-                        type="button"
-                        disabled={runningFeishuAuto || runningMuseCoPilot}
-                        onClick={() => void handleRunFeishuAutoPilot()}
-                        className="inline-flex items-center gap-1 rounded-xl border border-[#e4e4e7] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#111827] hover:bg-[#f4f4f5] disabled:opacity-50"
-                      >
-                        {runningFeishuAuto ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
-                        尝试本地脚本辅助
-                      </button>
-                      <button
-                        type="button"
-                        disabled={runningMuseCoPilot || runningFeishuAuto}
-                        onClick={() => void handleRunMuseCoPilot()}
-                        className="inline-flex items-center gap-1 rounded-xl border border-[#e4e4e7] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#111827] hover:bg-[#f4f4f5] disabled:opacity-50"
-                      >
-                        {runningMuseCoPilot ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
-                        尝试 Muse 辅助领航
-                      </button>
-                    </div>
-                    {feishuAutoTip && (
-                      <div className="rounded-xl bg-[#fafafa] p-2.5 text-[11px] text-[#3f3f46]">
-                        <div className="font-medium text-[#111827]">{feishuAutoTip}</div>
-                        {feishuStepReport.length > 0 && (
-                          <ul className="mt-1.5 space-y-1 border-t border-[#eaecef] pt-1.5">
-                            {feishuStepReport.map((item, idx) => (
-                              <li key={idx}>
-                                {item.status === 'ok' ? '✅' : item.status === 'warn' ? '⚠️' : '👉'}{' '}
-                                <strong>{item.step}：</strong>
-                                {item.detail}
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </details>
               </div>
 
               <div className="flex shrink-0 items-center justify-between border-t border-[#eaecef] bg-white px-5 py-3">

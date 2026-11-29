@@ -387,6 +387,11 @@ export class FeishuSpotlightController {
           let longConnectionSaved = Boolean(window.__fmcLongConnSaved && window.__fmcSavedAppId === detectedAppId);
           let receiveEventAdded = Boolean(window.__fmcRecvEventAdded && window.__fmcSavedAppId === detectedAppId);
           if (onEventPage) {
+            const hasEventModal = Boolean(
+              Array.from(document.querySelectorAll('[role="dialog"], .ud__modal, .semi-modal-content, .arco-modal')).some(
+                (m) => m instanceof HTMLElement && m.getBoundingClientRect().width > 160
+              )
+            );
             const visibleRadios = Array.from(
               document.querySelectorAll('input[type="radio"], .ud__radio, .semi-radio, .arco-radio')
             ).filter((el) => el.getBoundingClientRect().width > 0);
@@ -397,12 +402,17 @@ export class FeishuSpotlightController {
             const hasUnconfiguredText = /订阅方式.{0,30}未配置/.test(compactText);
             const hasLongConnText = /订阅方式.{0,45}(使用长连接|长连接接收|长连接)/.test(compactText);
             longConnectionSaved = !subscriptionEditExpanded && !hasUnconfiguredText && hasLongConnText;
-            receiveEventAdded =
-              compactText.includes('im.message.receive_v1') ||
-              compactText.includes('接收消息v2.0') ||
-              (compactText.includes('已添加事件') && compactText.includes('接收消息') && !compactText.includes('暂无数据'));
+
+            // Only evaluate added events when NO modal is open (avoids matching "im.message.receive_v1" inside the search modal before clicking 确认添加!)
+            if (!hasEventModal) {
+              const hasEmptyTable = compactText.includes('暂无数据');
+              const hasEventInMainTable =
+                !hasEmptyTable &&
+                (compactText.includes('im.message.receive_v1') || compactText.includes('接收消息v2.0'));
+              receiveEventAdded = hasEventInMainTable;
+              window.__fmcRecvEventAdded = hasEventInMainTable;
+            }
             if (longConnectionSaved) window.__fmcLongConnSaved = true;
-            if (receiveEventAdded) window.__fmcRecvEventAdded = true;
           }
 
           let versionPublished = Boolean(window.__fmcVerPublished && window.__fmcSavedAppId === detectedAppId);
@@ -820,9 +830,7 @@ export class FeishuSpotlightController {
                   bannerBg = 'rgba(6,95,70,0.66)';
                 }
               } else {
-                targetEl = findSidebarItem(['版本管理与发布']);
-                tipText = '✅ 事件已配好！点此进入「版本管理与发布」';
-                bannerText = '✅ 第 5 步已完成（长连接 + 接收消息事件均已生效）！请进入「版本管理与发布」';
+                bannerText = '✅ 第 5 步已就绪（长连接 + 接收消息事件均已生效）！请在右侧点击「确认完成此步」进入第 6 步';
                 bannerBg = 'rgba(6,95,70,0.66)';
               }
             } else if (stepNum === 6) {

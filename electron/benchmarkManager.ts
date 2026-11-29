@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { app } from 'electron';
+import { app, net } from 'electron';
 
 export interface BenchmarkSourceResult {
   id: string;
@@ -175,14 +175,26 @@ export class BenchmarkManager {
         try {
           const ctrl = new AbortController();
           const t = setTimeout(() => ctrl.abort(), 12000);
-          const resp = await fetch(src.url, {
-            signal: ctrl.signal,
-            headers: {
-              'User-Agent':
-                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
-              Accept: 'text/html,application/json;q=0.9,*/*;q=0.8'
-            }
-          });
+          let resp: Response;
+          try {
+            resp = await net.fetch(src.url, {
+              signal: ctrl.signal,
+              headers: {
+                'User-Agent':
+                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+                Accept: 'text/html,application/json;q=0.9,*/*;q=0.8'
+              }
+            });
+          } catch {
+            resp = await fetch(src.url, {
+              signal: ctrl.signal,
+              headers: {
+                'User-Agent':
+                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+                Accept: 'text/html,application/json;q=0.9,*/*;q=0.8'
+              }
+            });
+          }
           clearTimeout(t);
           if (!resp.ok) {
             return {
@@ -263,4 +275,38 @@ export class BenchmarkManager {
       this.timer = null;
     }
   }
+}
+
+export function buildMuseBenchmarkFetchPrompt(baseUrl: string, token: string): string {
+  return `【MuseDeck 云端权威榜单刷新任务】
+请你发挥海外云端实时联网搜索与网页读取优势，快速查询当前最新的三大权威大模型评测榜单前列模型（LMArena Chatbot Arena Coding、Artificial Analysis 智力与性价比榜、SWE-bench Verified 真实软件工程榜），随后携带 \`Authorization: Bearer ${token}\` 调用以下接口写回本机缓存：
+
+\`POST ${baseUrl}/api/v1/benchmarks/update\`
+JSON Body 示例：
+\`\`\`json
+{
+  "digest": "权威大模型评测快照（Muse 云端最新同步）：...",
+  "sources": [
+    {
+      "id": "lmarena",
+      "name": "LMArena (Chatbot Arena Coding)",
+      "url": "https://lmarena.ai/leaderboard/coding",
+      "highlights": ["前列模型：Claude / GPT / Gemini 等最新 Top 5 排名简述"]
+    },
+    {
+      "id": "artificial_analysis",
+      "name": "Artificial Analysis (智力与性价比榜)",
+      "url": "https://artificialanalysis.ai/leaderboards/models",
+      "highlights": ["高智力与高性价比前列模型简述"]
+    },
+    {
+      "id": "swebench",
+      "name": "SWE-bench Verified (真实软件工程榜)",
+      "url": "https://www.swebench.com/",
+      "highlights": ["真实修 Bug / 工程能力前列模型简述"]
+    }
+  ]
+}
+\`\`\`
+写回成功后简短回复「已同步最新权威大模型榜单」即可。`;
 }

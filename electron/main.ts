@@ -21,7 +21,7 @@ import {
   downloadAndInstallUpdate,
   resolveWhatsNewForVersion
 } from './appUpdater';
-import { BenchmarkManager } from './benchmarkManager';
+import { BenchmarkManager, buildMuseBenchmarkFetchPrompt } from './benchmarkManager';
 import {
   detectMuseChromeExtension,
   launchMuseExtensionHost,
@@ -2289,6 +2289,22 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('benchmarks:get', () => benchmarks.getCache());
   ipcMain.handle('benchmarks:refresh', async () => {
+    const st = store.getState();
+    const baseUrl = (tunnel?.getStatus().url || st.controlApi.tunnelUrl || '')
+      .trim()
+      .replace(/\/+$/, '');
+    if (baseUrl) {
+      const prompt = buildMuseBenchmarkFetchPrompt(baseUrl, st.controlApi.token);
+      const sent = await sendTextToMuseChat(prompt);
+      if (sent.ok) {
+        return {
+          ...benchmarks.getCache(),
+          cloudSyncRequested: true,
+          cloudMessage:
+            '✨ 已委托海外云端 Muse 联网抓取最新 LMArena / Artificial Analysis / SWE-bench 榜单，约 5~15 秒后此处将自动刷新！'
+        };
+      }
+    }
     const data = await benchmarks.refresh(true);
     scheduleBriefAutoSync(1800);
     return data;

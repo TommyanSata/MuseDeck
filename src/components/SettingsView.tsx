@@ -204,6 +204,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [newHabit, setNewHabit] = useState('');
   const [benchCache, setBenchCache] = useState<BenchmarkCache | null>(null);
   const [refreshingBench, setRefreshingBench] = useState(false);
+  const [benchCloudTip, setBenchCloudTip] = useState('');
   const [extStatus, setExtStatus] = useState<MuseExtensionStatus | null>(null);
   const [extMsg, setExtMsg] = useState('');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -220,7 +221,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     const offProg = window.fmc.onEvent('app:updateProgress', (payload) => {
       setDlProgress(payload as { percent: number; transferredMB: string; totalMB: string });
     });
-    return () => offProg();
+    const offState = window.fmc.onEvent('state:changed', () => {
+      void window.fmc.getBenchmarks().then((latest) => {
+        setBenchCache(latest);
+        if (latest.sources?.some((s) => s.ok && !s.highlights[0]?.includes('前端动态渲染'))) {
+          setBenchCloudTip('');
+        }
+      }).catch(() => {});
+    });
+    return () => {
+      offProg();
+      offState();
+    };
   }, []);
 
   const settings: AppSettings = {
@@ -393,7 +405,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <Sliders className="h-4 w-4 text-[#52525b]" />
           <h2 className="text-[13.5px] font-semibold text-[#111827]">软件设置</h2>
         </div>
-        <span className="font-mono text-[11px] text-[#8a8f98]">MuseDeck v0.8.7</span>
+        <span className="font-mono text-[11px] text-[#8a8f98]">MuseDeck v0.8.0</span>
       </header>
 
       <div className="flex-1 overflow-y-auto px-6 py-6">
@@ -1022,9 +1034,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       disabled={refreshingBench}
                       onClick={async () => {
                         setRefreshingBench(true);
+                        setBenchCloudTip('');
                         try {
-                          const data = await window.fmc.refreshBenchmarks();
+                          const data = (await window.fmc.refreshBenchmarks()) as BenchmarkCache & {
+                            cloudSyncRequested?: boolean;
+                            cloudMessage?: string;
+                          };
                           setBenchCache(data);
+                          if (data.cloudMessage) {
+                            setBenchCloudTip(data.cloudMessage);
+                          }
                         } finally {
                           setRefreshingBench(false);
                         }
@@ -1032,7 +1051,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       className="inline-flex items-center gap-1 rounded-xl border border-[#e4e4e7] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[#3f3f46] transition-colors hover:bg-[#f4f4f5] hover:text-[#111827] disabled:opacity-50"
                     >
                       <RefreshCw className={`h-3 w-3 ${refreshingBench ? 'animate-spin' : ''}`} />
-                      {refreshingBench ? '拉取中...' : '立即刷新榜单'}
+                      {refreshingBench ? '拉取中...' : '✨ Muse 云端刷新榜单'}
                     </button>
                     <button
                       onClick={() =>
@@ -1052,6 +1071,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </button>
                   </div>
                 </div>
+                {benchCloudTip && (
+                  <div className="mt-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11.5px] text-emerald-950">
+                    {benchCloudTip}
+                  </div>
+                )}
                 {benchCache?.updatedAt && (
                   <div className="mt-2 rounded-xl border border-[#eaecef] bg-[#fafafa] px-3 py-2 text-[11.5px] leading-relaxed text-[#52525b]">
                     <div className="font-medium text-[#111827]">
@@ -1143,7 +1167,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="flex items-center gap-2 font-medium text-[#111827]">
                       <span>软件版本与在线更新</span>
                       <span className="rounded-md bg-[#f4f4f5] px-2 py-0.5 font-mono text-[11px] text-[#52525b]">
-                        v0.8.7
+                        v0.8.0
                       </span>
                     </div>
                     <div className="mt-0.5 text-[11.5px] text-[#71717a]">
