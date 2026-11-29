@@ -387,6 +387,7 @@ export interface FeishuLiveGuideState {
   detectedAppId: string;
   hasBotCapability: boolean;
   onAuthPage: boolean;
+  permissionsImported?: boolean;
   onBaseInfoPage: boolean;
   onEventPage: boolean;
   subscriptionEditExpanded: boolean;

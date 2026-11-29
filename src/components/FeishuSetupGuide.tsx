@@ -145,7 +145,7 @@ export const FeishuSetupGuide: React.FC<FeishuSetupGuideProps> = ({
   const stepDone: Record<number, boolean> = {
     1: Boolean(validCliAppId || manualChecked[1]),
     2: Boolean(liveGuide?.hasBotCapability || manualChecked[2]),
-    3: Boolean(manualChecked[3] || step5AutoDone),
+    3: Boolean(liveGuide?.permissionsImported || manualChecked[3] || step5AutoDone),
     4: Boolean((hasCompleteCreds && feishuConnected) || manualChecked[4]),
     5: Boolean(step5AutoDone || manualChecked[5]),
     6: Boolean(step6AutoDone || manualChecked[6])

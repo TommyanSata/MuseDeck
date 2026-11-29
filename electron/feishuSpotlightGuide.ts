@@ -7,6 +7,7 @@ export interface FeishuLiveGuideState {
   detectedAppId: string;
   hasBotCapability: boolean;
   onAuthPage: boolean;
+  permissionsImported?: boolean;
   onBaseInfoPage: boolean;
   onEventPage: boolean;
   subscriptionEditExpanded: boolean;
@@ -25,6 +26,7 @@ interface PageProbeResult {
   detectedAppId: string;
   hasBotCapability: boolean;
   onAuthPage: boolean;
+  permissionsImported?: boolean;
   onBaseInfoPage: boolean;
   onEventPage: boolean;
   subscriptionEditExpanded: boolean;
@@ -334,10 +336,39 @@ export class FeishuSpotlightController {
           const onEventPage = href.includes('/event');
           const onVersionPage = href.includes('/version');
 
-          // Accurate detection of the 2-step Long-Connection toggle on /event:
+          // Reset per-app completion flags whenever user switches to a different appId
+          if (detectedAppId && window.__fmcSavedAppId !== detectedAppId) {
+            window.__fmcSavedAppId = detectedAppId;
+            window.__fmcAuthDone = false;
+            window.__fmcLongConnSaved = false;
+            window.__fmcRecvEventAdded = false;
+            window.__fmcVerPublished = false;
+          }
+
+          const compactText = bodyText.replace(/\\s+/g, '');
+
+          // Detect Step 3 (permissions imported) on /auth page:
+          // Marked done when key scopes appear in the main permission table (outside modal) OR modal says "暂无新增权限/已全部开通" OR user finished applying!
+          let permissionsImported = Boolean(window.__fmcAuthDone && window.__fmcSavedAppId === detectedAppId);
+          if (onAuthPage) {
+            const hasOpenModal = Boolean(
+              document.querySelector('[role="dialog"], .ud__modal, .semi-modal-content, .arco-modal')
+            );
+            const hasNoNewScopeMsg = /暂无新增权限|没有新增权限|已全部开通|申请成功|权限开通成功/.test(compactText);
+            const hasCoreScopeInTable =
+              !hasOpenModal &&
+              (compactText.includes('im:message:send_as_bot') ||
+                (compactText.includes('im:message') && compactText.includes('已开通')));
+            if (hasNoNewScopeMsg || hasCoreScopeInTable) {
+              permissionsImported = true;
+              window.__fmcAuthDone = true;
+            }
+          }
+
+          // Accurate detection of the 2-step Long-Connection toggle on /event (whitespace-normalized so "使用 长连接 接收事件" always matches!):
           let subscriptionEditExpanded = false;
-          let longConnectionSaved = false;
-          let receiveEventAdded = false;
+          let longConnectionSaved = Boolean(window.__fmcLongConnSaved && window.__fmcSavedAppId === detectedAppId);
+          let receiveEventAdded = Boolean(window.__fmcRecvEventAdded && window.__fmcSavedAppId === detectedAppId);
           if (onEventPage) {
             const visibleRadios = Array.from(
               document.querySelectorAll('input[type="radio"], .ud__radio, .semi-radio, .arco-radio')
@@ -346,27 +377,13 @@ export class FeishuSpotlightController {
               (b) => (b.innerText || '').replace(/\\s+/g, '').trim() === '保存' && b.getBoundingClientRect().width > 0
             );
             subscriptionEditExpanded = visibleRadios.length > 0 && saveBtnVisible;
-            const hasUnconfiguredText = /订阅方式[\\s\\S]{0,60}未配置/.test(bodyText);
-            longConnectionSaved =
-              !subscriptionEditExpanded &&
-              !hasUnconfiguredText &&
-              (bodyText.includes('使用长连接接收事件') || bodyText.includes('长连接接收事件'));
+            const hasUnconfiguredText = /订阅方式.{0,30}未配置/.test(compactText);
+            const hasLongConnText = /订阅方式.{0,45}(使用长连接|长连接接收|长连接)/.test(compactText);
+            longConnectionSaved = !subscriptionEditExpanded && !hasUnconfiguredText && hasLongConnText;
             receiveEventAdded =
-              bodyText.includes('im.message.receive_v1') || bodyText.includes('接收消息 v2.0');
-          } else {
-            // Preserve previously observed completion flags across tabs on the same appId
-            if (window.__fmcSavedAppId !== detectedAppId) {
-              window.__fmcSavedAppId = detectedAppId;
-              window.__fmcLongConnSaved = false;
-              window.__fmcRecvEventAdded = false;
-              window.__fmcVerPublished = false;
-            }
-            longConnectionSaved = Boolean(window.__fmcLongConnSaved);
-            receiveEventAdded = Boolean(window.__fmcRecvEventAdded);
-          }
-
-          if (onEventPage) {
-            window.__fmcSavedAppId = detectedAppId;
+              compactText.includes('im.message.receive_v1') ||
+              compactText.includes('接收消息v2.0') ||
+              (compactText.includes('已添加事件') && compactText.includes('接收消息') && !compactText.includes('暂无数据'));
             if (longConnectionSaved) window.__fmcLongConnSaved = true;
             if (receiveEventAdded) window.__fmcRecvEventAdded = true;
           }
@@ -399,6 +416,7 @@ export class FeishuSpotlightController {
               detectedAppId,
               hasBotCapability,
               onAuthPage,
+              permissionsImported,
               onBaseInfoPage,
               onEventPage,
               subscriptionEditExpanded,
@@ -540,11 +558,12 @@ export class FeishuSpotlightController {
               bannerText = '🎯 实景指引 · 第 1 步：先核对右上角企业组织，再点击高亮的「创建企业自建应用」';
             }
           } else {
-            // Determine active logical step (1..6) inside /app/cli_xxxx
+            // Determine active logical step (1..6) inside /app/cli_xxxx — never skip Step 3 before permissions are imported!
             let stepNum = focusOverride || 0;
             if (!stepNum) {
               if (!hasBotCapability) stepNum = 2;
-              else if (onAuthPage) stepNum = 3;
+              else if (!permissionsImported && !feishuConnected && !onBaseInfoPage && !onEventPage && !onVersionPage) stepNum = 3;
+              else if (onAuthPage && !permissionsImported) stepNum = 3;
               else if (!feishuConnected && (!longConnectionSaved || onBaseInfoPage)) stepNum = 4;
               else if (!longConnectionSaved || !receiveEventAdded) stepNum = 5;
               else stepNum = 6;
@@ -628,6 +647,11 @@ export class FeishuSpotlightController {
                     bannerText = '🎯 第 3.1 步：切换到弹窗顶部的「导入权限」标签';
                   }
                 }
+              } else if (permissionsImported) {
+                targetEl = findSidebarItem(['凭证与基础信息']);
+                tipText = '✅ 权限已导入！点此进入第 4 步「凭证与基础信息」';
+                bannerText = '✅ 第 3 步已完成：消息与文件权限已导入！请点击左侧「凭证与基础信息」复制密钥';
+                bannerBg = 'rgba(6,95,70,0.66)';
               } else {
                 targetEl = findBtn(/批量导入/);
                 tipText = '👆 第 3.1 步：点击「批量导入/导出权限」';
@@ -891,6 +915,7 @@ export class FeishuSpotlightController {
             detectedAppId,
             hasBotCapability,
             onAuthPage,
+            permissionsImported,
             onBaseInfoPage,
             onEventPage,
             subscriptionEditExpanded,
@@ -931,6 +956,7 @@ export class FeishuSpotlightController {
       // 3. Clear focusStepOverride automatically once the focused step finishes
       if (
         (this.focusStepOverride === 2 && probe.hasBotCapability) ||
+        (this.focusStepOverride === 3 && probe.permissionsImported) ||
         (this.focusStepOverride === 4 && ctx.feishuConnected) ||
         (this.focusStepOverride === 5 && probe.longConnectionSaved && probe.receiveEventAdded) ||
         (this.focusStepOverride === 6 && probe.versionPublished)
@@ -944,6 +970,7 @@ export class FeishuSpotlightController {
         detectedAppId: probe.detectedAppId,
         hasBotCapability: probe.hasBotCapability,
         onAuthPage: probe.onAuthPage,
+        permissionsImported: probe.permissionsImported,
         onBaseInfoPage: probe.onBaseInfoPage,
         onEventPage: probe.onEventPage,
         subscriptionEditExpanded: probe.subscriptionEditExpanded,

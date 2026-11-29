@@ -30,6 +30,13 @@ export interface WhatsNewInfo {
 }
 
 export const BUILTIN_RELEASE_HIGHLIGHTS: Record<string, { title: string; highlights: string[] }> = {
+  '0.8.6': {
+    title: '修复飞书向导跳过第 3 步及第 5.1/5.2 步长连接指引循环的问题',
+    highlights: [
+      '新增第 3 步权限导入完成状态检测，开启机器人能力后稳步引导进入「权限管理」导入 7 项权限，不再跳过第 3 步直奔第 4 步',
+      '修复飞书事件页保存长连接后因「使用 长连接 接收事件」含空格导致无法识别已保存、反复在 5.1（点铅笔）与 5.2（点保存）之间循环的问题，保存后立即顺畅推进至第 5.3 步添加接收消息事件'
+    ]
+  },
   '0.8.5': {
     title: '修复 Win10/Win11 开启系统代理时检查更新与下载安装包失败的问题',
     highlights: [
