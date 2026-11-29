@@ -1,8 +1,7 @@
 import { spawn } from 'child_process';
 import fs from 'fs';
-import https from 'https';
 import path from 'path';
-import { app } from 'electron';
+import { app, net } from 'electron';
 
 const GITHUB_REPO = 'TommyanSata/MuseDeck';
 const GITHUB_API_LATEST = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
@@ -31,6 +30,13 @@ export interface WhatsNewInfo {
 }
 
 export const BUILTIN_RELEASE_HIGHLIGHTS: Record<string, { title: string; highlights: string[] }> = {
+  '0.8.5': {
+    title: '修复 Win10/Win11 开启系统代理时检查更新与下载安装包失败的问题',
+    highlights: [
+      '将在线检查更新与一键下载安装包全面切换为 Electron 原生 net.fetch（Chromium 网络栈），自动遵循 Windows 系统代理（Clash / v2rayN 等非 TUN 系统代理与 PAC）',
+      '保留 v0.8.4 飞书实景指引框半透明毛玻璃、上方避让与鼠标靠近渐隐优化'
+    ]
+  },
   '0.8.4': {
     title: '优化飞书实景指引框半透明毛玻璃效果、上方避让与鼠标靠近渐隐',
     highlights: [
@@ -234,18 +240,51 @@ export function resolveWhatsNewForVersion(version: string): { title: string; hig
   };
 }
 
+async function proxyAwareFetch(
+  url: string,
+  init: {
+    headers?: Record<string, string>;
+    redirect?: 'follow' | 'error' | 'manual';
+    timeoutMs?: number;
+  } = {}
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), init.timeoutMs || 15000);
+  try {
+    // Electron net.fetch uses Chromium's network stack and automatically honors Windows System Proxy / PAC / TUN!
+    return await net.fetch(url, {
+      headers: init.headers,
+      redirect: init.redirect || 'follow',
+      signal: controller.signal
+    });
+  } catch (netErr) {
+    // Fallback to Node fetch in case net.fetch is unavailable
+    try {
+      return await fetch(url, {
+        headers: init.headers,
+        redirect: init.redirect || 'follow',
+        signal: controller.signal
+      });
+    } catch {
+      throw netErr;
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function checkAppUpdate(currentVersion: string): Promise<AppUpdateCheckResult> {
   const cur = cleanVer(currentVersion);
   const nowIso = new Date().toISOString();
 
-  // Channel 1: Official GitHub Releases REST API
+  // Channel 1: Official GitHub Releases REST API (via Chromium net.fetch -> honors Win10/11 system proxy)
   try {
-    const resp = await fetch(GITHUB_API_LATEST, {
+    const resp = await proxyAwareFetch(GITHUB_API_LATEST, {
       headers: {
         Accept: 'application/vnd.github+json',
         'User-Agent': `MuseDeck-Desktop/${cur}`
       },
-      signal: AbortSignal.timeout(9000)
+      timeoutMs: 12000
     });
     if (resp.ok) {
       const data = (await resp.json()) as {
@@ -290,13 +329,13 @@ export async function checkAppUpdate(currentVersion: string): Promise<AppUpdateC
 
   // Channel 2: Rate-limit immune GitHub /releases/latest HTTP redirect + HTML fallback
   try {
-    const webResp = await fetch(GITHUB_WEB_LATEST, {
+    const webResp = await proxyAwareFetch(GITHUB_WEB_LATEST, {
       redirect: 'follow',
       headers: {
         'User-Agent':
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36'
       },
-      signal: AbortSignal.timeout(10000)
+      timeoutMs: 14000
     });
     const finalUrl = webResp.url || '';
     const tagMatch = finalUrl.match(/\/releases\/tag\/v?([\d.]+)/i);
@@ -344,7 +383,7 @@ export async function checkAppUpdate(currentVersion: string): Promise<AppUpdateC
       highlights: [],
       htmlUrl: `https://github.com/${GITHUB_REPO}/releases`,
       checkedAt: nowIso,
-      error: `检查更新失败（请检查网络连接或开启代理后重试）：${
+      error: `检查更新失败（已自动读取系统代理仍无法连通 GitHub）：${
         err instanceof Error ? err.message : String(err)
       }`
     };
@@ -378,66 +417,66 @@ export async function downloadAndInstallUpdate(params: {
   const destPath = path.join(dir, `MuseDeck-Setup-${ver}.exe`);
 
   try {
-    await new Promise<void>((resolve, reject) => {
-      const follow = (url: string, redirects = 0) => {
-        if (redirects > 6) {
-          reject(new Error('下载重定向次数过多'));
-          return;
-        }
-        https
-          .get(
-            url,
-            {
-              headers: {
-                'User-Agent': `MuseDeck-Updater/${app.getVersion()}`
-              }
-            },
-            (res) => {
-              if (
-                res.statusCode &&
-                res.statusCode >= 300 &&
-                res.statusCode < 400 &&
-                res.headers.location
-              ) {
-                follow(res.headers.location, redirects + 1);
-                return;
-              }
-              if (res.statusCode !== 200) {
-                reject(new Error(`HTTP ${res.statusCode}`));
-                return;
-              }
-              const total = Number.parseInt(String(res.headers['content-length'] || '0'), 10) || 0;
-              let received = 0;
-              let lastEmit = 0;
-              const file = fs.createWriteStream(destPath);
-              res.on('data', (chunk: Buffer) => {
-                received += chunk.length;
-                const now = Date.now();
-                if (now - lastEmit > 150 || (total > 0 && received >= total)) {
-                  lastEmit = now;
-                  const pct = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : 50;
-                  params.onProgress({
-                    percent: pct,
-                    transferredMB: (received / (1024 * 1024)).toFixed(1),
-                    totalMB: total > 0 ? (total / (1024 * 1024)).toFixed(1) : '?'
-                  });
-                }
-              });
-              res.pipe(file);
-              file.on('finish', () => {
-                file.close();
-                resolve();
-              });
-              file.on('error', (err) => {
-                fs.unlink(destPath, () => {});
-                reject(err);
+    // Use Electron net.fetch so installer download ALSO honors Windows System Proxy & follows GitHub CDN redirects!
+    const resp = await net.fetch(params.downloadUrl, {
+      redirect: 'follow',
+      headers: {
+        'User-Agent': `MuseDeck-Updater/${app.getVersion()}`
+      }
+    });
+    if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status}`);
+    }
+    const total = Number.parseInt(resp.headers.get('content-length') || '0', 10) || 0;
+    const reader = resp.body?.getReader();
+    if (!reader) {
+      const arr = Buffer.from(await resp.arrayBuffer());
+      fs.writeFileSync(destPath, arr);
+      params.onProgress({
+        percent: 100,
+        transferredMB: (arr.length / (1024 * 1024)).toFixed(1),
+        totalMB: (arr.length / (1024 * 1024)).toFixed(1)
+      });
+    } else {
+      const file = fs.createWriteStream(destPath);
+      let received = 0;
+      let lastEmit = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+            if (!file.write(buf)) {
+              await new Promise<void>((r) => file.once('drain', r));
+            }
+            received += buf.byteLength;
+            const now = Date.now();
+            if (now - lastEmit > 150 || (total > 0 && received >= total)) {
+              lastEmit = now;
+              const pct = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : 50;
+              params.onProgress({
+                percent: pct,
+                transferredMB: (received / (1024 * 1024)).toFixed(1),
+                totalMB: total > 0 ? (total / (1024 * 1024)).toFixed(1) : '?'
               });
             }
-          )
-          .on('error', reject);
-      };
-      follow(params.downloadUrl, 0);
-    });
+          }
+        }
+        await new Promise<void>((resolve, reject) => {
+          file.end(() => resolve());
+          file.on('error', reject);
+        });
+      } catch (streamErr) {
+        file.destroy();
+        try {
+          fs.unlinkSync(destPath);
+        } catch {
+          // ignore
+        }
+        throw streamErr;
+      }
+    }
 
     const stat = fs.statSync(destPath);
     if (stat.size < 1024 * 1024) {
