@@ -32,8 +32,9 @@ contextBridge.exposeInMainWorld('fmc', {
   updateWorkflowConfig: (patch: Record<string, unknown>) =>
     ipcRenderer.invoke('workflow:updateConfig', patch),
   getWorkflowStatus: () => ipcRenderer.invoke('workflow:status'),
-  approveProject: () => ipcRenderer.invoke('workflow:approveProject'),
-  approvePlan: () => ipcRenderer.invoke('workflow:approvePlan'),
+  approveProject: (forceDefaultProject?: boolean) =>
+    ipcRenderer.invoke('workflow:approveProject', forceDefaultProject),
+  approvePlan: (choice?: 'A' | 'B' | 'C') => ipcRenderer.invoke('workflow:approvePlan', choice),
   approveWorkflow: () => ipcRenderer.invoke('workflow:approve'),
   resumeWorkflowBudget: (extraTokens?: number) =>
     ipcRenderer.invoke('workflow:addBudget', extraTokens),

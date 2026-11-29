@@ -124,20 +124,26 @@ function syncUserApprovalFromChatOrButton(rawText: string): void {
   const st = workflow.getStatus();
   if (st.phase === 'awaiting_project_approval') {
     if (
-      /^(?:批准|同意|通过|开始|可以|好的?|没问题|行|ok|okay|yes|go|lgtm|approve|确认|放这里|新建|用当前)/i.test(t)
+      /^(?:[Aa1]|选\s*[Aa1]|方案\s*[Aa1]|批准|同意|通过|开始|可以|好的?|没问题|行|ok|okay|yes|go|lgtm|approve|确认|放这里|新建|用当前)[！!。.~～\s]*$/i.test(t)
     ) {
       workflow.markApprovedSilently('project', () => broadcast('state:changed', store.getState()));
+    } else if (/^(?:[Bb2]|选\s*[Bb2]|方案\s*[Bb2]|默认总控台|放入默认总控台)[！!。.~～\s]*$/i.test(t)) {
+      void workflow.approveProject(() => broadcast('state:changed', store.getState()), true);
     }
   } else if (st.phase === 'awaiting_plan_approval') {
-    if (
-      /^(?:批准|同意|通过|开始|开工|启动|可以|好的?|没问题|行|ok|okay|yes|go|lgtm|approve|确认|[12])$|(?:推荐配置|默认配置|推荐方案|默认方案|第一套|第二套|方案\s*[12]|选\s*[12])/i.test(
+    if (/^(?:[Bb2]|选\s*[Bb2]|方案\s*[Bb2]|预设推荐|自定义分组)/i.test(t)) {
+      void workflow.approvePlan('B', () => broadcast('state:changed', store.getState()));
+    } else if (/^(?:[Cc3]|选\s*[Cc3]|方案\s*[Cc3]|当前预设|保持当前)/i.test(t)) {
+      void workflow.approvePlan('C', () => broadcast('state:changed', store.getState()));
+    } else if (
+      /^(?:[Aa1]|选\s*[Aa1]|方案\s*[Aa1]|批准|同意|通过|开始|开工|启动|可以|好的?|没问题|行|ok|okay|yes|go|lgtm|approve|确认)$|(?:Muse\s*推荐|推荐配置|默认配置|推荐方案|默认方案|第一套|第二套)/i.test(
         t
       )
     ) {
       workflow.markApprovedSilently('plan', () => broadcast('state:changed', store.getState()));
     }
   } else if (st.phase === 'awaiting_user') {
-    if (/^(?:满意|通过|结项|完成)[！!。.~～\s]*$/i.test(t)) {
+    if (/^(?:[Aa1]|选\s*[Aa1]|满意|通过|结项|完成)[！!。.~～\s]*$/i.test(t)) {
       workflow.approveByUser();
     }
   }
@@ -651,7 +657,8 @@ function markMuseInteraction(): void {
 
 function deliverProactiveMuseThought(
   rawText: string,
-  actions?: Array<{ id: string; label: string }>
+  actions?: Array<{ id: string; label: string }>,
+  images?: string[]
 ): void {
   const cleaned = rawText.trim();
   if (!cleaned || cleaned.length < 4) return;
@@ -709,22 +716,39 @@ function deliverProactiveMuseThought(
   const chatId = nextState.feishu.lastChatId || '';
   if (chatId && feishu?.getStatus().state === 'connected') {
     lastDirectFeishuPushAt = Date.now();
-    if (actions && actions.length >= 2) {
-      pendingMuseActions = actions.map((a) => ({
+    const sendProactiveImages = async () => {
+      if (!images || images.length === 0) return;
+      for (const img of images.slice(0, 4)) {
+        await feishu.sendImage(chatId, img);
+      }
+    };
+    if (actions && actions.length >= 1) {
+      pendingMuseActions = actions.slice(0, 8).map((a) => ({
         id: a.id,
         label: a.label,
         kind: 'option'
       }));
-      const opts = actions.map((a, i) => `${i + 1}. ${a.label}`).join('\n');
-      void feishu.sendText(
-        chatId,
-        `💡 【Muse 主动思考追问】\n${cleaned.slice(0, 1300)}\n\n${opts}\n👉 直接回复序号 1~${actions.length} 或文字即可继续和 Muse 敲定结论！`
-      );
+      const opts = pendingMuseActions
+        .map((a, i) => `${String.fromCharCode(65 + i)}. ${a.label}`)
+        .join('\n');
+      const letterHint = pendingMuseActions
+        .map((_, i) => String.fromCharCode(65 + i))
+        .join(' / ');
+      void (async () => {
+        await feishu.sendText(
+          chatId,
+          `💡 【Muse 主动思考追问】\n${cleaned.slice(0, 1300)}\n\n${opts}\n👉 请直接回复字母 ${letterHint} 选择（也可直接回复补充说明）！`
+        );
+        await sendProactiveImages();
+      })();
     } else {
-      void feishu.sendText(
-        chatId,
-        `💡 【Muse 主动思考追问】\n${cleaned.slice(0, 1400)}\n\n👉 直接在此回复文字即可回传给电脑端 Muse 继续探讨！`
-      );
+      void (async () => {
+        await feishu.sendText(
+          chatId,
+          `💡 【Muse 主动思考追问】\n${cleaned.slice(0, 1400)}\n\n👉 直接在此回复文字或图片即可回传给电脑端 Muse 继续探讨！`
+        );
+        await sendProactiveImages();
+      })();
     }
   }
 }
@@ -897,9 +921,10 @@ async function pollMuseLiveState(): Promise<void> {
           }
         }
 
-        // Also extract latest Muse reply & option buttons so background Feishu auto-reply works even in tray/other tabs
+        // Also extract latest Muse reply, images & option buttons so background Feishu auto-reply works with text + images + ABCD options
         let latestMuseReply = '';
         const bgActions = [];
+        const bgImages = [];
         const allBubbles = Array.from(
           document.querySelectorAll('[class*="message"], [class*="bubble"], [role="article"], main div')
         ).filter((el) => {
@@ -924,9 +949,18 @@ async function pollMuseLiveState(): Promise<void> {
             }
             bgActions.push({ id: aid, label: lbl });
           }
+          for (const im of Array.from(lastEl.querySelectorAll('img'))) {
+            const ir = im.getBoundingClientRect();
+            if (ir.width < 48 || ir.height < 48) continue;
+            const rawImSrc = im.currentSrc || im.src || '';
+            const resolvedIm = await resolveMediaSrc(rawImSrc);
+            if (resolvedIm && (/^https?:\\/\\//i.test(resolvedIm) || resolvedIm.startsWith('data:image/'))) {
+              if (!bgImages.includes(resolvedIm)) bgImages.push(resolvedIm);
+            }
+          }
         }
 
-        return { isBusy, statusText, hasPendingPermission, avatarUrl, avatarKind, latestMuseReply, bgActions };
+        return { isBusy, statusText, hasPendingPermission, avatarUrl, avatarKind, latestMuseReply, bgActions, bgImages };
       })();
     `;
     const res = (await view.webContents.executeJavaScript(js, true)) as {
@@ -937,6 +971,7 @@ async function pollMuseLiveState(): Promise<void> {
       avatarKind?: 'image' | 'video';
       latestMuseReply?: string;
       bgActions?: Array<{ id: string; label: string }>;
+      bgImages?: string[];
     };
 
     const st = store.getState();
@@ -966,6 +1001,12 @@ async function pollMuseLiveState(): Promise<void> {
       avatarKind: res?.avatarKind || undefined
     });
 
+    const proxiedBgImages = (res?.bgImages || []).slice(0, 4).map((u) =>
+      /^https?:\/\//i.test(u) && !u.startsWith(`http://127.0.0.1:${port}/api/v1/muse-media`)
+        ? `http://127.0.0.1:${port}/api/v1/muse-media?token=${token}&url=${encodeURIComponent(u)}`
+        : u
+    );
+
     // Background Feishu auto-forward fallback:
     // If a Feishu message was sent to Muse, and Muse finished replying in chat WITHOUT calling Feishu API
     // (or popped up site-permission / config-choice buttons), push it to Feishu automatically!
@@ -977,7 +1018,7 @@ async function pollMuseLiveState(): Promise<void> {
         if (chatId && feishu?.getStatus().state === 'connected') {
           void feishu.sendText(
             chatId,
-            '🔐 【Muse 站点访问权限确认】\nMuse 正在请求访问你的本地穿透接口。请直接回复「总是允许」或「1」，电脑端将自动为你点击「总是允许此站点」！'
+            '🔐 【Muse 站点访问权限确认】\nMuse 正在请求访问你的本地穿透接口：\nA. 总是允许此站点（推荐）\n👉 请直接回复字母 A 或「总是允许」，电脑端将自动为你点击确认！'
           );
         }
       }
@@ -1003,20 +1044,35 @@ async function pollMuseLiveState(): Promise<void> {
           const chatId = store.getState().feishu.lastChatId || '';
           if (chatId && feishu?.getStatus().state === 'connected') {
             if (res?.bgActions && res.bgActions.length >= 2) {
-              pendingMuseActions = res.bgActions.map((a) => ({
+              pendingMuseActions = res.bgActions.slice(0, 8).map((a) => ({
                 id: a.id,
                 label: a.label,
                 kind: 'option'
               }));
-              const opts = res.bgActions.map((a, i) => `${i + 1}. ${a.label}`).join('\n');
+              const opts = pendingMuseActions
+                .map((a, i) => `${String.fromCharCode(65 + i)}. ${a.label}`)
+                .join('\n');
+              const letterHint = pendingMuseActions
+                .map((_, i) => String.fromCharCode(65 + i))
+                .join(' / ');
               lastDirectFeishuPushAt = Date.now();
-              void feishu.sendText(
-                chatId,
-                `💬 【Muse 回复 · 请选择】\n${latestText.slice(0, 1200)}\n\n${opts}\n👉 直接回复数字 1~${res.bgActions.length} 或选项文字即可确认！`
-              );
+              void (async () => {
+                await feishu.sendText(
+                  chatId,
+                  `💬 【Muse 回复 · 请选择】\n${latestText.slice(0, 1200)}\n\n${opts}\n👉 请直接回复字母 ${letterHint} 选择！`
+                );
+                for (const im of proxiedBgImages) {
+                  await feishu.sendImage(chatId, im);
+                }
+              })();
             } else {
               lastDirectFeishuPushAt = Date.now();
-              void feishu.sendText(chatId, `💬 【Muse 回复】\n${latestText.slice(0, 1500)}`);
+              void (async () => {
+                await feishu.sendText(chatId, `💬 【Muse 回复】\n${latestText.slice(0, 1500)}`);
+                for (const im of proxiedBgImages) {
+                  await feishu.sendImage(chatId, im);
+                }
+              })();
             }
           }
         }
@@ -1037,7 +1093,7 @@ async function pollMuseLiveState(): Promise<void> {
             Math.max(controlServer?.lastFeishuPushAt || 0, lastDirectFeishuPushAt) >
             Date.now() - 15000;
           if (idleMs > 120_000 && !apiRecentlyPushed) {
-            deliverProactiveMuseThought(latestText, res?.bgActions);
+            deliverProactiveMuseThought(latestText, res?.bgActions, proxiedBgImages);
           }
         }
       }
@@ -1466,8 +1522,11 @@ function registerIpcHandlers(): void {
           lastPushedActionsSig = sig;
           const chatId = store.getState().feishu.lastChatId || '';
           if (chatId && feishu?.getStatus().state === 'connected') {
-            const lines = lastWithActions.actions.map((a, idx) => `${idx + 1}. ${a.label}`);
-            const promptText = `🤔 【Muse 等待你做出选择】\n${lastWithActions.text ? `${lastWithActions.text.slice(0, 260)}\n\n` : ''}${lines.join('\n')}\n\n👉 直接回复数字（1~${lastWithActions.actions.length}）或按钮名称，电脑端会自动为你点击对应选项。`;
+            const capped = lastWithActions.actions.slice(0, 8);
+            pendingMuseActions = capped;
+            const lines = capped.map((a, idx) => `${String.fromCharCode(65 + idx)}. ${a.label}`);
+            const letterHint = capped.map((_, idx) => String.fromCharCode(65 + idx)).join(' / ');
+            const promptText = `🤔 【Muse 等待你做出选择】\n${lastWithActions.text ? `${lastWithActions.text.slice(0, 260)}\n\n` : ''}${lines.join('\n')}\n\n👉 请直接回复字母 ${letterHint}（或按钮名称），电脑端会自动为你确认对应选项。`;
             void (async () => {
               await feishu.sendText(chatId, promptText);
               const thumbs = lastWithActions.actions!
@@ -3150,10 +3209,15 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('workflow:status', () => workflow.getStatus());
-  ipcMain.handle('workflow:approveProject', () =>
-    workflow.approveProject(() => broadcast('state:changed', store.getState()))
+  ipcMain.handle('workflow:approveProject', (_ev, forceDefault?: boolean) =>
+    workflow.approveProject(() => broadcast('state:changed', store.getState()), Boolean(forceDefault))
   );
-  ipcMain.handle('workflow:approvePlan', () => workflow.approvePlan());
+  ipcMain.handle('workflow:approvePlan', (_ev, choice?: 'A' | 'B' | 'C') =>
+    workflow.approvePlan(
+      choice === 'B' || choice === 'C' ? choice : 'A',
+      () => broadcast('state:changed', store.getState())
+    )
+  );
   ipcMain.handle('workflow:approve', () => workflow.approveByUser());
   ipcMain.handle('workflow:addBudget', (_ev, extraTokens?: number) =>
     workflow.addBudgetAndResume(extraTokens || 100000)
@@ -3189,8 +3253,17 @@ app.whenReady().then(async () => {
     async (ctx: FeishuIncomingContext) => {
       const trimmed = ctx.text.trim();
       const hasImages = Boolean(ctx.imagePaths && ctx.imagePaths.length > 0);
+      const letterMatch = !hasImages
+        ? trimmed.match(/^(?:选|选择|方案|选项|回复|点|点击)?\s*([A-Ha-h])(?:[。.！!、:：~～\s]*)?$/)
+        : null;
+      const pickedLetter = letterMatch ? letterMatch[1].toUpperCase() : '';
+
       // Stage -1: Remote approve Muse site-access permission prompt directly from Feishu!
-      if (!hasImages && /^(总是允许此站点|总是允许|允许访问)$/i.test(trimmed)) {
+      if (
+        !hasImages &&
+        (/^(总是允许此站点|总是允许|允许访问)$/i.test(trimmed) ||
+          (lastPushedActionsSig === '__site_perm__' && (pickedLetter === 'A' || trimmed === '1')))
+      ) {
         const view = ensureEmbeddedView('muse');
         const clickedPerm = await view.webContents
           .executeJavaScript(
@@ -3209,50 +3282,12 @@ app.whenReady().then(async () => {
           )
           .catch(() => false);
         if (clickedPerm) {
+          lastPushedActionsSig = '';
           const chatId = store.getState().feishu.lastChatId;
           if (chatId) {
             void feishu.sendText(chatId, '✅ 已为你点击「总是允许此站点」，后续不会再重复弹窗！');
           }
           return { ok: true, message: '已远程批准站点访问权限' };
-        }
-      }
-
-      // Stage 0: Remote click on pending Muse interactive choice/permission buttons from Feishu!
-      if (!hasImages && pendingMuseActions.length > 0) {
-        const numMatch = trimmed.match(/^(?:选|选择|点|点击|第)?\s*(\d+)\s*$/);
-        let matchedAction: MuseRichAction | undefined;
-        if (numMatch) {
-          const idx = Number.parseInt(numMatch[1], 10) - 1;
-          if (idx >= 0 && idx < pendingMuseActions.length) {
-            matchedAction = pendingMuseActions[idx];
-          }
-        } else {
-          matchedAction = pendingMuseActions.find(
-            (a) => a.label.toLowerCase() === trimmed.toLowerCase()
-          );
-        }
-        if (matchedAction) {
-          const view = ensureEmbeddedView('muse');
-          const clicked = await view.webContents
-            .executeJavaScript(
-              `(() => {
-                const el = document.querySelector('[data-fmc-action-id=${JSON.stringify(matchedAction.id)}]');
-                if (!el || !(el instanceof HTMLElement)) return false;
-                el.click();
-                return true;
-              })()`,
-              true
-            )
-            .catch(() => false);
-          if (clicked) {
-            syncUserApprovalFromChatOrButton(matchedAction.label);
-            pendingMuseActions = [];
-            const chatId = store.getState().feishu.lastChatId;
-            if (chatId) {
-              void feishu.sendText(chatId, `✅ 已在电脑端为你点击「${matchedAction.label}」！`);
-            }
-            return { ok: true, message: `已远程点击「${matchedAction.label}」` };
-          }
         }
       }
 
@@ -3266,64 +3301,215 @@ app.whenReady().then(async () => {
         }
         return { ok: true, message: '已触发额度恢复立即续跑' };
       }
-      // Stage 1: Natural-language approval from Feishu when awaiting project routing approval
+
+      // Stage 1: Project routing A/B choice from Feishu when awaiting project approval
       if (!hasImages && wfStatus?.phase === 'awaiting_project_approval') {
-        if (/^(批准|同意|通过|开始|可以|好的?|没问题|行|ok|okay|yes|go|lgtm|approve|确认)[！!。.~～\s]*$/i.test(trimmed)) {
-          const nextWf = await workflow.approveProject(() => broadcast('state:changed', store.getState()));
+        if (
+          pickedLetter === 'A' ||
+          /^(1|批准|同意|通过|开始|可以|好的?|没问题|行|ok|okay|yes|go|lgtm|approve|确认)[！!。.~～\s]*$/i.test(trimmed)
+        ) {
+          pendingMuseActions = [];
+          const nextWf = await workflow.approveProject(
+            () => broadcast('state:changed', store.getState()),
+            false
+          );
           const chatId = store.getState().feishu.lastChatId;
           if (chatId) {
             lastDirectFeishuPushAt = Date.now();
             void feishu.sendText(
               chatId,
-              `✅ 已确认项目归属：《${nextWf.approvedProjectName || '默认总控台'}》，Muse 正在为你整理具体执行方案...`
+              `✅ 已选择【A】确认项目归属：《${nextWf.approvedProjectName || '默认总控台'}》，Muse 正在匹配你的自定义预设分组并生成 A/B/C 模型推荐方案...`
             );
           }
-          return { ok: true, message: '项目归属已批准' };
+          return { ok: true, message: '项目归属已批准 (A)' };
+        }
+        if (
+          pickedLetter === 'B' ||
+          /^(2|默认总控台|放入默认总控台|改放默认)[！!。.~～\s]*$/i.test(trimmed)
+        ) {
+          pendingMuseActions = [];
+          const nextWf = await workflow.approveProject(
+            () => broadcast('state:changed', store.getState()),
+            true
+          );
+          const chatId = store.getState().feishu.lastChatId;
+          if (chatId) {
+            lastDirectFeishuPushAt = Date.now();
+            void feishu.sendText(
+              chatId,
+              `✅ 已选择【B】改为放入《${nextWf.approvedProjectName || '默认总控台'}》，Muse 正在匹配你的自定义预设分组并生成 A/B/C 模型推荐方案...`
+            );
+          }
+          return { ok: true, message: '已改为放入默认总控台 (B)' };
         }
         await workflow.reviseProjectFeedback(trimmed);
         return { ok: true, message: '已将项目归属修改意见发给 Muse 调整' };
       }
-      // Stage 2: Natural-language approval or config-choice selection from Feishu when awaiting plan approval
+
+      // Stage 2: Three-way A/B/C model & preset selection when awaiting plan approval
       if (!hasImages && wfStatus?.phase === 'awaiting_plan_approval') {
-        if (/^(批准|同意|通过|开始|开工|启动|可以|好的?|没问题|行|ok|okay|yes|go|lgtm|approve)[！!。.~～\s]*$/i.test(trimmed)) {
-          await workflow.approvePlan();
-          const chatId = store.getState().feishu.lastChatId;
-          if (chatId) {
-            lastDirectFeishuPushAt = Date.now();
-            void feishu.sendText(chatId, '✅ 已批准执行方案，Muse 正在按计划派单开工！');
-          }
-          return { ok: true, message: '执行方案已批准，正在开工' };
+        let chosenPlanOpt: 'A' | 'B' | 'C' | null = null;
+        if (
+          pickedLetter === 'A' ||
+          /^(1|批准|同意|通过|开始|开工|启动|可以|好的?|没问题|行|ok|okay|yes|go|lgtm|approve)[！!。.~～\s]*$/i.test(
+            trimmed
+          ) ||
+          /(muse\s*推荐|amuse\s*推荐|智能推荐|方案\s*a|选\s*a)/i.test(trimmed)
+        ) {
+          chosenPlanOpt = 'A';
+        } else if (
+          pickedLetter === 'B' ||
+          trimmed === '2' ||
+          /(预设推荐|用户预设推荐|自定义分组|匹配分组|方案\s*b|选\s*b)/i.test(trimmed)
+        ) {
+          chosenPlanOpt = 'B';
+        } else if (
+          pickedLetter === 'C' ||
+          trimmed === '3' ||
+          /(当前预设|用户当前预设|保持当前|默认预设|方案\s*c|选\s*c)/i.test(trimmed)
+        ) {
+          chosenPlanOpt = 'C';
         }
-        if (/(推荐配置|默认配置|推荐方案|默认方案|第一套|第二套|方案\s*[12]|选\s*[12])/i.test(trimmed)) {
-          workflow.markApprovedSilently('plan', () => broadcast('state:changed', store.getState()));
+
+        if (chosenPlanOpt) {
+          pendingMuseActions = [];
+          const nextWf = await workflow.approvePlan(chosenPlanOpt, () =>
+            broadcast('state:changed', store.getState())
+          );
+          const planOpts = nextWf.pendingPlanOptions;
+          const choiceTitle =
+            chosenPlanOpt === 'A'
+              ? 'A · Muse 推荐'
+              : chosenPlanOpt === 'B'
+                ? `B · 用户预设推荐${planOpts?.matchedPresetName ? `《${planOpts.matchedPresetName}》` : ''}`
+                : `C · 用户当前预设${planOpts?.activePresetName ? `《${planOpts.activePresetName}》` : ''}`;
           const chatId = store.getState().feishu.lastChatId;
           if (chatId) {
             lastDirectFeishuPushAt = Date.now();
-            void feishu.sendText(chatId, `✅ 已批准方案并选择「${trimmed}」，Muse 正在派单开工！`);
+            void feishu.sendText(chatId, `✅ 已选择【${choiceTitle}】，Muse 正在按该配置派单开工！`);
           }
-          return sendTextToMuseChat(`【用户已批准执行方案】我选择：${trimmed}。请立即按此配置派单执行。`);
+          return { ok: true, message: `执行方案已批准 (${choiceTitle})` };
         }
         await workflow.revisePlanFeedback(trimmed);
         return { ok: true, message: '已将方案修改意见发给 Muse 调整' };
       }
-      // Natural-language approval from Feishu when awaiting user verification
-      if (
-        !hasImages &&
-        wfStatus?.phase === 'awaiting_user' &&
-        /^(满意|通过|可以|ok|没问题|结项|完成|好|好的)[！!。.~～\s]*$/i.test(trimmed)
-      ) {
-        workflow.approveByUser();
-        const chatId = store.getState().feishu.lastChatId;
-        if (chatId) {
-          lastDirectFeishuPushAt = Date.now();
-          void feishu.sendText(chatId, '✅ 已确认验收通过，本次工作流已结项！有新需求随时发我。');
+
+      // Stage 3: Acceptance A/B choice when awaiting user verification
+      if (!hasImages && wfStatus?.phase === 'awaiting_user') {
+        if (
+          pickedLetter === 'A' ||
+          /^(1|满意|通过|可以|ok|没问题|结项|完成|好|好的)[！!。.~～\s]*$/i.test(trimmed)
+        ) {
+          pendingMuseActions = [];
+          workflow.approveByUser();
+          const chatId = store.getState().feishu.lastChatId;
+          if (chatId) {
+            lastDirectFeishuPushAt = Date.now();
+            void feishu.sendText(chatId, '✅ 已选择【A · 满意结项】，本次工作流已完成！有新需求随时发我。');
+          }
+          return { ok: true, message: '工作流已验收结项' };
         }
-        return { ok: true, message: '工作流已验收结项' };
+        if (
+          pickedLetter === 'B' ||
+          /^(2|继续修改|修改|重做|调整)[！!。.~～\s]*$/i.test(trimmed)
+        ) {
+          const chatId = store.getState().feishu.lastChatId;
+          if (chatId) {
+            lastDirectFeishuPushAt = Date.now();
+            void feishu.sendText(
+              chatId,
+              '✍️ 已收到【B · 继续修改】，请直接发送你的具体修改要求（支持发文字或报错截图），我会立即转交 Muse 返工！'
+            );
+          }
+          return { ok: true, message: '等待用户发送具体修改要求' };
+        }
       }
-      if (!hasImages && (wfStatus?.phase === 'awaiting_user' || wfStatus?.phase === 'paused_budget')) {
+
+      if (wfStatus?.phase === 'awaiting_user' || wfStatus?.phase === 'paused_budget') {
+        if (hasImages) {
+          const imgNote = `\n【附带飞书验收反馈截图：${(ctx.imagePaths || []).join(' , ')}】`;
+          await workflow.sendUserFeedback(`${trimmed || '请看截图修复问题'}${imgNote}`);
+          return sendTextToMuseChat(
+            `【用户验收修改意见（含截图）】${trimmed || '请根据截图继续修改完善'}${imgNote}`,
+            ctx.imagePaths
+          );
+        }
         await workflow.sendUserFeedback(trimmed);
         return { ok: true, message: '已将修改意见发给 Muse 继续迭代' };
       }
+
+      // Stage 0: ABCD / 1-N choice on pending Muse interactive options (API-pushed options or DOM buttons)
+      if (!hasImages && pendingMuseActions.length > 0) {
+        const numMatch = trimmed.match(/^(?:选|选择|点|点击|第)?\s*(\d+)\s*$/);
+        let matchedIdx = -1;
+        if (pickedLetter) {
+          const idx = pickedLetter.charCodeAt(0) - 65;
+          if (idx >= 0 && idx < pendingMuseActions.length) matchedIdx = idx;
+        } else if (numMatch) {
+          const idx = Number.parseInt(numMatch[1], 10) - 1;
+          if (idx >= 0 && idx < pendingMuseActions.length) matchedIdx = idx;
+        } else {
+          matchedIdx = pendingMuseActions.findIndex(
+            (a) => a.label.toLowerCase() === trimmed.toLowerCase()
+          );
+        }
+        if (matchedIdx >= 0) {
+          const matchedAction = pendingMuseActions[matchedIdx];
+          const optLetter = String.fromCharCode(65 + matchedIdx);
+          pendingMuseActions = [];
+          if (matchedAction.id.startsWith('fmc-act-')) {
+            const view = ensureEmbeddedView('muse');
+            const clicked = await view.webContents
+              .executeJavaScript(
+                `(() => {
+                  const el = document.querySelector('[data-fmc-action-id=${JSON.stringify(matchedAction.id)}]');
+                  if (!el || !(el instanceof HTMLElement)) return false;
+                  el.click();
+                  return true;
+                })()`,
+                true
+              )
+              .catch(() => false);
+            if (clicked) {
+              syncUserApprovalFromChatOrButton(matchedAction.label);
+              const chatId = store.getState().feishu.lastChatId;
+              if (chatId) {
+                void feishu.sendText(chatId, `✅ 已为你确认选项【${optLetter}. ${matchedAction.label}】！`);
+              }
+              return { ok: true, message: `已远程确认「${optLetter}. ${matchedAction.label}」` };
+            }
+          }
+          // API-pushed option (from /api/v1/feishu/send or /api/v1/proactive/push) or unmounted button: forward choice to Muse without starting a fake "A" goal!
+          const lastMuseMsg = [...museHistoryCache].reverse().find((m) => m.role === 'muse')?.text || '';
+          pendingFeishuTurn = {
+            startedAt: Date.now(),
+            sawBusy: false,
+            baselineMuseText: lastMuseMsg
+          };
+          const chatId = store.getState().feishu.lastChatId;
+          if (chatId) {
+            lastDirectFeishuPushAt = Date.now();
+            void feishu.sendText(chatId, `✅ 已选择【${optLetter}. ${matchedAction.label}】，已转交 Muse 继续处理！`);
+          }
+          return sendTextToMuseChat(
+            `【来自手机飞书的选项确认】我选择 ${optLetter}：${matchedAction.label}。请按此决定继续推进，若需进一步发飞书请保持「精炼文字 + 直观图片 + ABCD 选项」规范。`
+          );
+        }
+      }
+
+      // Guard: if user replied with a standalone letter A~F in response to inline ABCD text from Muse, forward as option reply WITHOUT overwriting workflow goal!
+      if (!hasImages && pickedLetter && /^[A-F]$/.test(pickedLetter)) {
+        const lastMuseMsg = [...museHistoryCache].reverse().find((m) => m.role === 'muse')?.text || '';
+        pendingFeishuTurn = {
+          startedAt: Date.now(),
+          sawBusy: false,
+          baselineMuseText: lastMuseMsg
+        };
+        return sendTextToMuseChat(
+          `【来自手机飞书的选项确认】我选择：${pickedLetter}（原回复：${trimmed}）。请结合你上一条发给飞书的 ABCD 选项继续执行；若进入执行方案确认请调 propose-plan（含 A/B/C 三选一），若直接回复飞书请调 POST /api/v1/feishu/send（精炼文字 + 图片 + ABCD 选项）。`
+        );
+      }
+
       workflow?.startNewGoal(trimmed);
       const lastMuseMsg = [...museHistoryCache].reverse().find((m) => m.role === 'muse')?.text || '';
       pendingFeishuTurn = {
@@ -3336,7 +3522,7 @@ app.whenReady().then(async () => {
         ctx.imagePaths && ctx.imagePaths.length > 0
           ? `\n【附带飞书截图已同步粘贴并保存至本地：${ctx.imagePaths.join(' , ')} —— 你可直接查看图片，若需派发给本地 CLI 看图修 Bug，请将该本地图片路径写进 dispatch 的 prompt！】`
           : '';
-      const prompt = `【来自手机飞书的消息】${threadTag}${trimmed}${imgSuffix}\n（若这是联网查资料、看图解答、云端网页操作、日常探讨或回应你之前的主动思考追问，请直接处理并调用 POST /api/v1/feishu/send 回复飞书；若是需要修改本地代码的新开发需求，再先查 GET /api/v1/projects 并调用 propose-project / propose-plan 派发本地 CLI。若有尚未定论的问题可记入 POST /api/v1/questions。）`;
+      const prompt = `【来自手机飞书的消息】${threadTag}${trimmed}${imgSuffix}\n（飞书沟通规范：发往飞书请尽量用「精炼文字 + 直观图片 images」，凡需用户做选择必须整理为 A / B / C / D 选项问用户选哪个！若这是新开发任务，请先查 GET /api/v1/projects 与 GET /api/v1/clis?goal=任务摘要 按自定义分组名称匹配，依次调用 propose-project 和含 A.Muse推荐 / B.用户预设推荐 / C.用户当前预设 的 propose-plan；若是联网解答或日常探讨，处理后请调 POST /api/v1/feishu/send 回复飞书。）`;
       return sendTextToMuseChat(prompt, ctx.imagePaths);
     }
   );
@@ -3399,9 +3585,16 @@ app.whenReady().then(async () => {
         id: `api-opt-${idx + 1}`,
         label: opt
       }));
-      deliverProactiveMuseThought(proactivePayload.text, syntheticActions);
+      deliverProactiveMuseThought(proactivePayload.text, syntheticActions, proactivePayload.images);
     },
-    localBrowser
+    localBrowser,
+    (feishuOptions) => {
+      pendingMuseActions = feishuOptions.slice(0, 8).map((opt, idx) => ({
+        id: `api-opt-${idx + 1}`,
+        label: opt,
+        kind: 'option'
+      }));
+    }
   );
   tunnel = new TunnelManager(
     store,

@@ -1,5 +1,6 @@
 import { DetectedCli } from './cliScanner';
 import {
+  CliPresetGroup,
   CliUserConfig,
   DecisionPriorityWeights,
   ReasoningEffort,
@@ -353,6 +354,139 @@ Body:
 \`\`\`
 调用成功后简短回复一句已更新即可。`;
 }
+
+export function formatPresetCliSummary(
+  preset: CliPresetGroup,
+  fallbackConfigs?: Record<string, CliUserConfig>
+): string {
+  const source =
+    preset.cliSnapshots && Object.keys(preset.cliSnapshots).length > 0
+      ? preset.cliSnapshots
+      : fallbackConfigs || {};
+  const parts: string[] = [];
+  for (const [cliId, snap] of Object.entries(source)) {
+    if (!snap?.enabled) continue;
+    const rw = snap.roleWeights || {};
+    const topRoles = Object.entries(rw)
+      .filter(([, w]) => w > 0)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 3)
+      .map(([r, w]) => `${r}(${w})`)
+      .join('/');
+    const roleLabel = topRoles || (snap.roles || []).slice(0, 3).join('/') || '通用';
+    parts.push(
+      `${cliId}[${snap.defaultModel || '默认'}, ${snap.reasoningEffort || 'default'} → ${roleLabel}]`
+    );
+  }
+  return parts.join(' + ') || '沿用已启用 CLI';
+}
+
+/**
+ * Matches an incoming user task goal against saved custom presets primarily by preset group name,
+ * then by description and configured role tags.
+ */
+export function matchCustomPresetByTask(
+  goal: string,
+  presets?: CliPresetGroup[],
+  fallbackConfigs?: Record<string, CliUserConfig>
+): {
+  matched: CliPresetGroup | null;
+  matchedByName: boolean;
+  reason: string;
+  summary: string;
+} {
+  const customList = (presets || []).filter((p) => p.kind === 'custom');
+  if (customList.length === 0) {
+    return {
+      matched: null,
+      matchedByName: false,
+      reason: '当前暂未保存自定义预设组合（可在「应用 / CLI 雷达」保存多套自定义组合）',
+      summary: ''
+    };
+  }
+
+  const cleanGoal = (goal || '').trim().toLowerCase();
+  if (!cleanGoal) {
+    const first = customList[0];
+    return {
+      matched: first,
+      matchedByName: false,
+      reason: `候选自定义分组《${first.name}》`,
+      summary: formatPresetCliSummary(first, fallbackConfigs)
+    };
+  }
+
+  let best: CliPresetGroup = customList[0];
+  let bestScore = 0;
+  let bestByName = false;
+
+  for (const p of customList) {
+    let score = 0;
+    let byName = false;
+    const rawName = (p.name || '').trim().toLowerCase();
+    const coreName = rawName.replace(/(预设组合|自定义组合|分工组|组合|分组|预设|模式|组)$/g, '').trim();
+
+    if (rawName && cleanGoal.includes(rawName)) {
+      score += 100;
+      byName = true;
+    } else if (coreName && coreName.length >= 2 && cleanGoal.includes(coreName)) {
+      score += 80;
+      byName = true;
+    } else if (coreName) {
+      // Tokenize CJK 2-grams & English words from preset name
+      const enWords = coreName.match(/[a-z0-9]{2,}/g) || [];
+      for (const w of enWords) {
+        if (cleanGoal.includes(w)) {
+          score += 30;
+          byName = true;
+        }
+      }
+      const cjkChars = coreName.replace(/[^a-z0-9\u4e00-\u9fa5]/g, '');
+      for (let i = 0; i < cjkChars.length - 1; i++) {
+        const bigram = cjkChars.slice(i, i + 2);
+        if (/[\u4e00-\u9fa5]{2}/.test(bigram) && cleanGoal.includes(bigram)) {
+          score += 25;
+          byName = true;
+        }
+      }
+    }
+
+    // Secondary match on description & roleWeights keys
+    const desc = (p.description || '').toLowerCase();
+    for (const snap of Object.values(p.cliSnapshots || {})) {
+      if (!snap?.enabled) continue;
+      for (const [role, w] of Object.entries(snap.roleWeights || {})) {
+        if (w <= 0) continue;
+        const rClean = role.toLowerCase().replace(/\s+/g, '');
+        if (rClean.length >= 2 && cleanGoal.includes(rClean.slice(0, 2))) {
+          score += w * 2;
+        }
+      }
+    }
+    if (desc && cleanGoal.split(/\s+/).some((tok) => tok.length >= 2 && desc.includes(tok))) {
+      score += 10;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      best = p;
+      bestByName = byName;
+    }
+  }
+
+  return {
+    matched: best,
+    matchedByName: bestByName,
+    reason:
+      bestScore > 0
+        ? bestByName
+          ? `按任务与分组名称匹配命中《${best.name}》`
+          : `按任务职能特征匹配最接近分组《${best.name}》`
+        : `未精确命中分组名称，提供你的自定义分组《${best.name}》备选`,
+    summary: formatPresetCliSummary(best, fallbackConfigs)
+  };
+}
+
 
 export function buildMuseRoleRecommendationPrompt(
   baseUrl: string,

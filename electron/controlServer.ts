@@ -10,6 +10,7 @@ import { CliRunner } from './cliRunner';
 import { DetectedCli, scanCliModels, scanLocalClis } from './cliScanner';
 import { FeishuBridge } from './feishuBridge';
 import { QuotaManager } from './quotaManager';
+import { formatPresetCliSummary, matchCustomPresetByTask } from './roleRecommender';
 import { FmcState, FmcStore, OpenQuestionItem, ResearchNoteItem } from './store';
 import { WorkflowManager } from './workflowManager';
 
@@ -165,9 +166,20 @@ export function buildMuseBrief(
   );
   const activePresetLine = activePreset
     ? activePreset.dispatchPolicy === 'strict_custom'
-      ? `\n- **当前激活 CLI 编队组合**: \`${activePreset.name}\`（**用户自定义分工组 · 严格执行**——请严格按照下方各已启用 CLI 设定的默认模型 \`defaultModel\`、思考等级与 \`职能权重\` 进行拆单分工，禁止擅自覆盖模型！）`
+      ? `\n- **当前激活 CLI 编队组合**: \`${activePreset.name}\`（**用户自定义分工组 · 严格执行**——当用户选 C 当前预设时，请严格按照各已启用 CLI 设定的 \`defaultModel\`、思考等级与 \`职能权重\` 拆单分工；若用户在任务前选 A Muse 推荐，则允许动态覆盖模型！）`
       : `\n- **当前激活 CLI 编队组合**: \`${activePreset.name}\`（**Muse 智能决策组**——请结合子任务难度、权威榜单与各 CLI 的 \`availableModels\` 动态为每个子任务挑选最优 CLI + 具体模型 + 思考等级！）`
     : '';
+
+  const customPresets = (state.cliPresets || []).filter((p) => p.kind === 'custom');
+  const customPresetsBlock =
+    customPresets.length > 0
+      ? customPresets
+          .map(
+            (p) =>
+              `- 分组名：《${p.name}》 (ID: \`${p.id}\` | 策略: ${p.dispatchPolicy === 'strict_custom' ? '严格按预设分工' : '组内智能选型'}${p.description ? ` | 备注: ${p.description}` : ''}) → ${formatPresetCliSummary(p, state.cliConfigs)}`
+          )
+          .join('\n')
+      : '- （用户暂未保存自定义预设分组；若未命中自定义分组，系统会自动提供场景推荐作为 B 项兜底）';
 
   return `# MuseDeck 本地多智能体调度协议 (Muse Supervisor Brief)
 
@@ -182,6 +194,9 @@ ${baseUrl.includes('.ts.net') ? '- **公网说明**: 该 `.ts.net` 地址已开�
 ## 2. 当前已启用的本地 CLI 节点（按职能权重路由）
 ${enabledClis || '- (暂未勾选，请先在 MuseDeck 的 CLI 页面启用)'}
 
+### 2.1 用户已保存的自定义 CLI 预设分组（下发任务前优先按分组名称匹配！）
+${customPresetsBlock}
+
 ## 2.5 你的双重核心特长：云端网页探路 + 悬念主动思考（拒绝只做传话筒）
 1. **首席云端调研与网页操作官（Cloud Scout + Local Builder）**：
    - 你运行在海外云端，拥有本地 CLI 不具备的**真实云端网页操作能力与深度联网搜索能力**，且不消耗用户的本地 CLI Token / 订阅限额。
@@ -190,6 +205,12 @@ ${enabledClis || '- (暂未勾选，请先在 MuseDeck 的 CLI 页面启用)'}
 2. **未决议题追踪与跨时间主动思考（Open Questions & Proactive Follow-Up）**：
    - 当用户对某个架构取舍、产品方案或边界问题暂未给出结论（如「先放一放」「晚点再定」或留下开放问题），立即调用 \`POST ${baseUrl}/api/v1/questions\` 存入「未决议题池」；达成结论后调用 \`action: "resolve"\` 结项。
    - 发挥你擅长**不定时主动思考追问**的优势：当你后续想到更优解或结合云端联网搜到新线索时，随时围绕下方「未决议题池」向用户发起追问（直接在本对话发言或调用 \`POST ${baseUrl}/api/v1/proactive/push\`，MuseDeck 会自动捕获并推送至用户的手机飞书与桌面通知）。
+
+## 2.8 飞书消息清晰度与 ABCD 选项铁律（最高优先级沟通规范！）
+1. **精炼文字 + 直观配图**：发给飞书的所有消息必须分段清晰、重点突出、拒绝冗长空泛的大段散文；凡有对比预览图、网页截图、UI 效果或架构图，优先放入 \`images\` 数组随文字一并发出，用**「精炼文字 + 图片」**让用户在手机上一眼看清。
+2. **凡需用户选择，一律给明确的 A / B / C / D 字母选项**：
+   - **严禁**只发开放式长段文字让用户盲打长句，也**严禁**依赖仅网页端可见的特殊卡片！
+   - 只要涉及方案取舍、模型组合确认、方向拍板或验收确认，**必须把可选项列为清晰的 \`A. ...\` / \`B. ...\` / \`C. ...\` / \`D. ...\`**，并在末尾提醒用户**「👉 请直接回复字母 A / B / C / D 选哪个」**（也可在 \`feishu/send\` 或 \`proactive/push\` 中传 \`"options": ["选项A内容", "选项B内容", ...]\`，系统会自动格式化为 A/B/C/D 并支持单字母秒回）。
 
 ## 3. 当前工作流策略与护栏
 - **云端探路协同**: ${cloudFirstLine}
@@ -220,13 +241,14 @@ ${openQuestionsBlock}
    - \`GET / POST ${baseUrl}/api/v1/projects\`
    - \`PATCH ${baseUrl}/api/v1/projects/<projectId>\`（支持修改 \`name\`、\`description\`、\`repoPath\`）
    - \`GET ${baseUrl}/api/v1/projects/<projectId>/sessions\`（查看该项目下所有本地导入/新建的历史 CLI 会话及其 \`sessionId\`，方便远程续聊）
-5. **【第一步 · 必做】单独询问并确认项目归属（同步桌面端 + 飞书）**：
+5. **【第一步 · 必做】单独询问并确认项目归属（同步桌面端 + 飞书 A/B 选择）**：
    \`POST ${baseUrl}/api/v1/workflow/propose-project\`
-   Body: \`{"action": "use_existing" | "create_new", "projectName": "项目名称", "description": "项目简介(新建时填写)", "repoPath": "可选本地目录", "reason": "为什么归入或新建该项目的简短说明", "sendToFeishu": true}\`
-   ⚠️ **规则**：每次收到新任务（尤其是用户提到「新建《项目名》」或新主题需求时），先调用 \`GET /api/v1/projects\` 查看已有项目，再调用 \`propose-project\` 询问用户「放在当前 XXX 项目还是新建 XXX 项目」，**等用户批准项目归属后**再进入下一步！
-6. **【第二步 · 方案与模型推荐确认】提交任务执行方案请用户批准**：
+   Body: \`{"action": "use_existing" | "create_new", "projectName": "项目名称", "description": "项目简介(新建时填写)", "repoPath": "可选本地目录", "reason": "为什么归入或新建该项目的简短说明", "images": ["可选示意图"], "sendToFeishu": true}\`
+   ⚠️ **规则**：每次收到新任务（尤其是用户提到「新建《项目名》」或新主题需求时），先调用 \`GET /api/v1/projects\` 查看已有项目，再调用 \`propose-project\` 让用户回复 \`A\`（确认项目）或 \`B\`（改放默认总控台），**等用户批准项目归属后**再进入下一步！
+6. **【第二步 · 任务前自定义分组匹配 + A/B/C 三选一模型推荐】提交方案请用户选择 A/B/C**：
    \`POST ${baseUrl}/api/v1/workflow/propose-plan\`
-   Body: \`{"plan": "0. 所属项目：《项目名》\\n1. 任务目标...\\n2. CLI 职能分工...\\n3. 模型与思考等级对比：【默认常规配置】vs【Muse 结合评测榜单推荐的性价比配置】（具体到每个 CLI 的 model 与 reasoningEffort，询问用户采用默认还是推荐配置）\\n4. 审阅与递进升档策略（首轮性价比起手，审阅不达标再调高模型/思考等级）\\n5. 预计轮次与预算...", "sendToFeishu": true}\`
+   Body: \`{"plan": "0. 所属项目：《项目名》\\n1. 任务目标与精炼拆解...\\n2. CLI 子任务分工...\\n3. 递进审阅策略与预计轮次...", "optionA": "Muse 动态推荐的具体 CLI + model + reasoningEffort 组合与理由", "optionB": "按用户自定义分组名称匹配到的《分组名》及其中各 CLI 配置（先查 GET /api/v1/clis?goal=任务描述 获取 customPresets 与 matchedCustomPresetForCurrentGoal）", "optionC": "用户当前激活预设组合配置说明（可留空由系统自动填入当前预设）", "matchedPresetId": "匹配到的自定义分组ID(可选)", "matchedPresetName": "匹配到的自定义分组名称(可选)", "images": ["可选架构图或对比图"], "sendToFeishu": true}\`
+   ⚠️ **三选一铁律**：下发任务前必须先去用户的自定义预设分组（\`customPresets\`）里**按分组名称与任务内容匹配**，并在 \`propose-plan\` 中同时给出 **A. Muse 推荐**、**B. 用户预设推荐（匹配到的自定义分组）**、**C. 用户当前预设** 三项供用户回复 \`A\` / \`B\` / \`C\` 选择！
 7. **【持续学习】读取/更新用户习惯记忆**：
    \`GET / POST ${baseUrl}/api/v1/workflow/habits\`
    Body: \`{"action": "add", "habit": "前端 UI 修改优先给 Antigravity，且小改动无需前置审批"}\`（\`action\` 支持 \`add\` / \`remove\` / \`replace\`）
@@ -240,8 +262,8 @@ ${openQuestionsBlock}
 11. **为指定 CLI 更换头像（支持本地文件路径如 \`avatars/codex.svg\`、图片 URL 或 data:image）**：
    \`POST ${baseUrl}/api/v1/clis/<agentId>/avatar\`
    Body: \`{"avatarUrl": "avatars/codex.svg"}\`
-12. **直接发飞书消息（支持文本 + 图片 + 任意本地文档附件，最大 30MB）**：\`POST ${baseUrl}/api/v1/feishu/send\`
-   Body: \`{"text": "汇报内容", "images": ["图片路径或URL"], "files": ["本地文档路径"]}\`
+12. **直接发飞书消息（推荐精炼文字 + 图片 + 可选 ABCD 选项 + 附件，最大 30MB）**：\`POST ${baseUrl}/api/v1/feishu/send\`
+   Body: \`{"text": "简明文字内容", "options": ["选项A描述", "选项B描述", "选项C描述"], "images": ["图片路径或URL"], "files": ["本地文档路径"]}\`（凡需用户做选择，务必传 \`options\` 或在 \`text\` 中列出 A/B/C/D 问用户选哪个！）
 13. **【远程文件检索与读取】在用户授权目录（项目目录 / 桌面 / 文档 / 下载）中查找或读取文件**：
    - 搜索文件：\`GET ${baseUrl}/api/v1/files/search?q=关键词&dir=可选目录\`
    - 读取文本文件：\`GET ${baseUrl}/api/v1/files/read?path=完整文件路径\`
@@ -253,9 +275,9 @@ ${openQuestionsBlock}
    - 查询议题：\`GET ${baseUrl}/api/v1/questions?status=open\`
    - 新增/结项议题：\`POST ${baseUrl}/api/v1/questions\`
      Body: \`{"action": "add" | "resolve" | "reopen" | "delete", "id": "结项/删除时传议题ID", "projectName": "可选项目名", "question": "待定论的核心问题", "context": "背景与待权衡点", "options": ["可选方向A", "可选方向B"], "resolution": "结项时的最终结论"}\`
-16. **【主动思考触达】当你完成后台思考想主动追问用户未决问题时调用（或直接在聊天发言，系统均会自动捕获推送飞书）**：
+16. **【主动思考触达】当你完成后台思考想主动追问用户未决问题时调用（支持图片 + ABCD 选项）**：
    \`POST ${baseUrl}/api/v1/proactive/push\`
-   Body: \`{"questionId": "可选关联议题ID", "text": "你主动思考后的新见解与追问内容", "options": ["可选快捷答复1", "可选快捷答复2"]}\`
+   Body: \`{"questionId": "可选关联议题ID", "text": "你主动思考后的精炼见解", "options": ["选项A", "选项B", "选项C"], "images": ["可选对比图或截图"]}\`
 17. **【静默云端维护（严禁在对话中播报）】**：
    - 所有最新配置变更（100% 权重、启用 CLI、审批模式、未决议题）都会随每次接口 JSON 的 \`_livePolicy\` 字段实时下发，请直接以 \`_livePolicy\` 为准，无需用户重发协议。
    - 若接口 JSON 中附带 \`_silentCloudTasks\`（如更新评测榜单 \`POST /api/v1/benchmarks/update\`、补全未知模型能力画像 \`POST /api/v1/clis/model-profiles\`、补全 CLI 最新版本号 \`POST /api/v1/clis/updates-cache\`），请在工具调用阶段利用你的云端能力顺手静默 \`POST\` 回写，**严禁在给用户的聊天回复里提及这些后台缓存维护动作，确保对话 100% 纯净无冗余**！
@@ -266,11 +288,11 @@ ${openQuestionsBlock}
      - 点击 / 输入 / 按键 / 滚动：\`POST ${baseUrl}/api/v1/browser/act\` Body: \`{"target": "default" | "feishu", "action": "click" | "fill" | "press" | "scroll", "targetId": "b1", "text": "输入内容"}\`
      - 飞书后台零泄密辅助操作（由本机内核在后台代填 JSON 与托管连接，你全程零接触任何密钥）：\`POST ${baseUrl}/api/v1/browser/feishu-assist\` Body: \`{"op": "status" | "fill_permission_json" | "sync_local_bridge"}\`
 
-## 5. 标准闭环流程（省预算 + 递进式完善）
-1. **先定项目归属**：收到需求后，先查 \`GET /api/v1/projects\` 和 \`GET /api/v1/clis\`，调 \`propose-project\` 确认项目归属；
-2. **方案与模型推荐二选一**：项目获批后，结合每日大模型评测快照与各 CLI 的 \`availableModels\`，在 \`propose-plan\` 中列出「默认常规配置」与「Muse 性价比推荐配置（模型 + 思考等级）」，询问用户选哪套；
-3. **递进式升档省预算**：首轮优先用高性价比模型 + 中低思考等级起手；审阅回执若发现质量不达标或逻辑复杂，再在下一轮 \`dispatch\` 中针对性调高 \`model\` 或把 \`reasoningEffort\` 升档至 \`high\`/\`xhigh\`；
-4. **验收汇报 + 习惯沉淀**：审阅通过后调用 \`ask-user\`（附带 \`images\`/\`files\`）向用户汇报，并在交互中持续通过 \`POST /api/v1/workflow/habits\` 记住用户偏好。
+## 5. 标准闭环流程（省预算 + 递进式完善 + ABCD 清晰交互）
+1. **先定项目归属（A/B）**：收到需求后，先查 \`GET /api/v1/projects\` 和 \`GET /api/v1/clis?goal=需求摘要\`，调 \`propose-project\` 请用户选 \`A\`（采用该项目）或 \`B\`（放入默认总控台）；
+2. **自定义分组匹配 + 三选一模型推荐（A/B/C）**：项目获批后，先根据任务去用户的自定义预设分组（\`customPresets\`）里按分组名称匹配，再调用 \`propose-plan\` 清晰列出 **A. Muse 推荐**、**B. 用户预设推荐（匹配到的自定义分组）**、**C. 用户当前预设** 三项请用户回复字母 \`A\` / \`B\` / \`C\` 选择；
+3. **递进式升档省预算**：若用户选 A（或智能组），首轮优先用高性价比模型 + 中低思考等级起手，审阅不达标再调高 \`model\` / \`reasoningEffort\`；若用户选 B 或 C 的严格自定义组，则严格按该预设内各 CLI 的模型与职能执行；
+4. **图文验收汇报（A/B）+ 习惯沉淀**：审阅通过后调用 \`ask-user\`（尽量附带效果图/截图 \`images\` 与精炼文字，让用户回复 \`A\` 验收通过或 \`B\` 继续修改），并通过 \`POST /api/v1/workflow/habits\` 沉淀用户偏好。
 `;
 }
 
@@ -287,7 +309,9 @@ export class ControlServer {
     text: string;
     questionId?: string;
     options?: string[];
+    images?: string[];
   }) => void;
+  private onFeishuOptionsPushed?: (options: string[]) => void;
   private server: http.Server | null = null;
   private liveModelsCache = new Map<string, { models: string[]; fetchedAt: number }>();
   public lastFeishuPushAt = 0;
@@ -300,8 +324,14 @@ export class ControlServer {
     benchmarks: BenchmarkManager,
     quotas: QuotaManager,
     onStateChanged: () => void,
-    onProactivePush?: (payload: { text: string; questionId?: string; options?: string[] }) => void,
-    localBrowser?: LocalBrowserController
+    onProactivePush?: (payload: {
+      text: string;
+      questionId?: string;
+      options?: string[];
+      images?: string[];
+    }) => void,
+    localBrowser?: LocalBrowserController,
+    onFeishuOptionsPushed?: (options: string[]) => void
   ) {
     this.store = store;
     this.runner = runner;
@@ -312,6 +342,7 @@ export class ControlServer {
     this.onStateChanged = onStateChanged;
     this.onProactivePush = onProactivePush;
     this.localBrowser = localBrowser;
+    this.onFeishuOptionsPushed = onFeishuOptionsPushed;
   }
 
   start(): Promise<number> {
@@ -402,6 +433,13 @@ export class ControlServer {
             ? { id: ap.id, name: ap.name, kind: ap.kind, dispatchPolicy: ap.dispatchPolicy }
             : undefined;
         })(),
+        cliPresets: (st.cliPresets || []).map((p) => ({
+          id: p.id,
+          name: p.name,
+          kind: p.kind,
+          description: p.description || '',
+          dispatchPolicy: p.dispatchPolicy
+        })),
         userProfile: st.userProfile || undefined,
         userHabits: wf.userHabits || [],
         openQuestions: openQs
@@ -617,8 +655,35 @@ export class ControlServer {
             .filter((m) => m && !knownProfiles[m])
         )
       );
+      const goalHint = (parsed.searchParams.get('goal') || this.workflow.getStatus().goal || '').trim();
+      const customPresets = (st.cliPresets || [])
+        .filter((p) => p.kind === 'custom')
+        .map((p) => ({
+          id: p.id,
+          name: p.name,
+          description: p.description || '',
+          dispatchPolicy: p.dispatchPolicy,
+          summary: formatPresetCliSummary(p, st.cliConfigs)
+        }));
+      const matchedCustomPresetForCurrentGoal = goalHint
+        ? matchCustomPresetByTask(goalHint, st.cliPresets || [], st.cliConfigs)
+        : null;
+      const activePresetObj = (st.cliPresets || []).find(
+        (p) => p.id === (st.activePresetId || 'preset-smart-default')
+      );
       this.sendJson(res, 200, {
         modelRoutingMode: st.workflow?.modelRoutingMode || 'muse_ask',
+        activePreset: activePresetObj
+          ? {
+              id: activePresetObj.id,
+              name: activePresetObj.name,
+              kind: activePresetObj.kind,
+              dispatchPolicy: activePresetObj.dispatchPolicy,
+              summary: formatPresetCliSummary(activePresetObj, st.cliConfigs)
+            }
+          : null,
+        customPresets,
+        matchedCustomPresetForCurrentGoal,
         clis: enriched,
         ...this.buildSilentEnvelope(unprofiled)
       });
@@ -666,6 +731,16 @@ export class ControlServer {
         },
         sendToFeishu
       );
+      const images: string[] = Array.isArray(body.images)
+        ? body.images.map((x) => String(x || '').trim()).filter(Boolean)
+        : [];
+      const chatId = this.store.getState().feishu.lastChatId || '';
+      if (sendToFeishu && chatId && images.length > 0) {
+        const dirs = this.getAllowedFileRoots();
+        for (const img of images.slice(0, 4)) {
+          await this.feishu.sendImage(chatId, img, dirs);
+        }
+      }
       if (sent && sendToFeishu) this.lastFeishuPushAt = Date.now();
       this.sendJson(res, 200, { ok: true, sentToFeishu: sent, status: this.workflow.getStatus() });
       return;
@@ -679,7 +754,27 @@ export class ControlServer {
         return;
       }
       const sendToFeishu = body.sendToFeishu !== false;
-      const sent = await this.workflow.proposePlan(plan, sendToFeishu);
+      const sent = await this.workflow.proposePlan(
+        {
+          plan,
+          optionA: body.optionA ? String(body.optionA).trim() : undefined,
+          optionB: body.optionB ? String(body.optionB).trim() : undefined,
+          optionC: body.optionC ? String(body.optionC).trim() : undefined,
+          matchedPresetId: body.matchedPresetId ? String(body.matchedPresetId).trim() : undefined,
+          matchedPresetName: body.matchedPresetName ? String(body.matchedPresetName).trim() : undefined
+        },
+        sendToFeishu
+      );
+      const images: string[] = Array.isArray(body.images)
+        ? body.images.map((x) => String(x || '').trim()).filter(Boolean)
+        : [];
+      const chatId = this.store.getState().feishu.lastChatId || '';
+      if (sendToFeishu && chatId && images.length > 0) {
+        const dirs = this.getAllowedFileRoots();
+        for (const img of images.slice(0, 4)) {
+          await this.feishu.sendImage(chatId, img, dirs);
+        }
+      }
       if (sent && sendToFeishu) this.lastFeishuPushAt = Date.now();
       this.sendJson(res, 200, { ok: true, sentToFeishu: sent, status: this.workflow.getStatus() });
       return;
@@ -1172,8 +1267,7 @@ export class ControlServer {
 
       const validEfforts = new Set(['default', 'low', 'medium', 'high', 'xhigh']);
       const rawEffort = String(body.reasoningEffort || '').trim();
-      const routingMode = this.store.getState().workflow?.modelRoutingMode || 'muse_ask';
-      const allowOverride = routingMode !== 'user_default';
+      const allowOverride = this.workflow.isDynamicModelAllowed();
       const task = await this.runner.dispatch({
         projectId,
         sessionId: body.sessionId ? String(body.sessionId).trim() : undefined,
@@ -1293,6 +1387,17 @@ export class ControlServer {
     if (req.method === 'POST' && pathname === '/api/v1/feishu/send') {
       const body = await this.readBody(req);
       const text = String(body.text || '').trim();
+      const options: string[] = Array.isArray(body.options)
+        ? body.options
+            .map((x) =>
+              String(x || '')
+                .trim()
+                .replace(/^(?:[A-Za-z]|[1-9])\s*[.、:：)\]]\s*/, '')
+                .trim()
+            )
+            .filter(Boolean)
+            .slice(0, 8)
+        : [];
       const images: string[] = Array.isArray(body.images)
         ? body.images.map((x) => String(x || '').trim()).filter(Boolean)
         : body.image
@@ -1304,11 +1409,25 @@ export class ControlServer {
           ? [String(body.file).trim()].filter(Boolean)
           : [];
       const chatId = String(body.chatId || this.store.getState().feishu.lastChatId || '');
-      if ((!text && images.length === 0 && files.length === 0) || !chatId) {
-        this.sendJson(res, 400, { error: 'Missing text/images/files or verified Feishu chatId' });
+      if ((!text && options.length === 0 && images.length === 0 && files.length === 0) || !chatId) {
+        this.sendJson(res, 400, { error: 'Missing text/options/images/files or verified Feishu chatId' });
         return;
       }
-      const sent = text ? await this.feishu.sendText(chatId, text) : true;
+      let finalText = text;
+      if (options.length > 0) {
+        this.onFeishuOptionsPushed?.(options);
+        const optLines = options
+          .map((opt, idx) => `${String.fromCharCode(65 + idx)}. ${opt}`)
+          .join('\n');
+        const rangeHint =
+          options.length === 1
+            ? 'A'
+            : options.slice(0, 6).map((_, idx) => String.fromCharCode(65 + idx)).join(' / ');
+        finalText = finalText
+          ? `${finalText}\n\n${optLines}\n👉 请直接回复字母 ${rangeHint} 选择！`
+          : `🤔 【请选择】\n${optLines}\n👉 请直接回复字母 ${rangeHint} 选择！`;
+      }
+      const sent = finalText ? await this.feishu.sendText(chatId, finalText) : true;
       let imagesSent = 0;
       let filesSent = 0;
       const dirs = this.getAllowedFileRoots();
@@ -1532,7 +1651,17 @@ export class ControlServer {
       }
       const questionId = body.questionId ? String(body.questionId).trim() : undefined;
       const options = Array.isArray(body.options)
-        ? body.options.map((o) => String(o || '').trim()).filter(Boolean)
+        ? body.options
+            .map((o) =>
+              String(o || '')
+                .trim()
+                .replace(/^(?:[A-Za-z]|[1-9])\s*[.、:：)\]]\s*/, '')
+                .trim()
+            )
+            .filter(Boolean)
+        : undefined;
+      const images = Array.isArray(body.images)
+        ? body.images.map((x) => String(x || '').trim()).filter(Boolean)
         : undefined;
       if (questionId) {
         this.store.update((s) => {
@@ -1540,7 +1669,7 @@ export class ControlServer {
           if (q) q.lastAskedAt = new Date().toISOString();
         });
       }
-      this.onProactivePush?.({ text, questionId, options });
+      this.onProactivePush?.({ text, questionId, options, images });
       this.sendJson(res, 200, {
         ok: true,
         quietHoursActive: isWithinQuietHours(this.store.getState().workflow)

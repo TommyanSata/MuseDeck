@@ -1,5 +1,6 @@
 import { DispatchRequest, RunningTaskInfo } from './cliRunner';
 import { QuotaManager } from './quotaManager';
+import { formatPresetCliSummary, matchCustomPresetByTask } from './roleRecommender';
 import { FmcStore, WorkflowConfig } from './store';
 
 export type WorkflowPhase =
@@ -22,6 +23,15 @@ export interface PendingProjectProposal {
   reason?: string;
 }
 
+export interface PendingPlanOptions {
+  optionA: string;
+  optionB: string;
+  optionC: string;
+  matchedPresetId?: string;
+  matchedPresetName?: string;
+  activePresetName?: string;
+}
+
 export interface WorkflowRunState {
   id: string;
   phase: WorkflowPhase;
@@ -37,6 +47,8 @@ export interface WorkflowRunState {
   projectApproved?: boolean;
   approvedProjectName?: string;
   pendingPlan?: string;
+  pendingPlanOptions?: PendingPlanOptions;
+  selectedPlanChoice?: 'A' | 'B' | 'C';
   planApproved?: boolean;
   lastSummary?: string;
   pauseReason?: string;
@@ -111,6 +123,14 @@ export class WorkflowManager {
   private quotaResumeTimer: NodeJS.Timeout | null = null;
   private quotaRetryCount = 0;
   private pendingQuotaTasks: PendingQuotaResumeTask[] = [];
+  private dynamicModelOverrideForRun: boolean | null = null;
+
+  isDynamicModelAllowed(): boolean {
+    if (this.dynamicModelOverrideForRun !== null) {
+      return this.dynamicModelOverrideForRun;
+    }
+    return (this.getConfig().modelRoutingMode || 'muse_ask') !== 'user_default';
+  }
 
   constructor(
     store: FmcStore,
@@ -194,6 +214,7 @@ export class WorkflowManager {
     this.batchResults = [];
     this.pendingQuotaTasks = [];
     this.quotaRetryCount = 0;
+    this.dynamicModelOverrideForRun = null;
     const approvalMode = cfg.planApprovalMode || 'adaptive';
     this.run = {
       id: `wf-${Date.now()}`,
@@ -610,28 +631,32 @@ ${nextInstruction}`;
     if (sendToFeishu) {
       const actionLine =
         proposal.action === 'create_new'
-          ? `此次任务建议**新建项目**：《${proposal.projectName}》`
-          : `此次任务适合放在当前已有项目：《${proposal.projectName}》`;
+          ? `建议**新建项目**：《${proposal.projectName}》`
+          : `建议归入**已有项目**：《${proposal.projectName}》`;
       const extraLines = [
-        proposal.description ? `项目简介：${proposal.description}` : '',
-        proposal.repoPath ? `本地目录：${proposal.repoPath}` : '',
-        proposal.reason ? `归类理由：${proposal.reason}` : ''
+        proposal.description ? `· 项目简介：${proposal.description}` : '',
+        proposal.repoPath ? `· 本地目录：${proposal.repoPath}` : '',
+        proposal.reason ? `· 归类理由：${proposal.reason}` : ''
       ]
         .filter(Boolean)
         .join('\n');
-      const msg = `📁 【项目归属确认 · 待你批准】\n${actionLine}${extraLines ? `\n${extraLines}` : ''}\n\n👉 回复「批准 / 同意 / 可以」即确认项目归属并进入下一步任务方案确认，或直接回复想归入/新建的项目名。`;
+      const defaultProjName = this.store.getState().projects[0]?.name || '默认总控台';
+      const msg = `📁 【项目归属确认 · 请回复 A / B】\n${actionLine}${extraLines ? `\n${extraLines}` : ''}\n\nA. 确认采用《${proposal.projectName}》，进入下一步模型与方案选择\nB. 改为放入《${defaultProjName}》\n\n👉 请直接回复字母 A 或 B（也可直接回复你想指定的其他项目名）！`;
       return this.notifyFeishu(msg);
     }
     return true;
   }
 
-  async approveProject(onProjectsChanged?: () => void): Promise<WorkflowRunState> {
+  async approveProject(
+    onProjectsChanged?: () => void,
+    forceDefaultProject = false
+  ): Promise<WorkflowRunState> {
     const prop = this.run.pendingProjectProposal;
     const cfg = this.getConfig();
     const approvalMode = cfg.planApprovalMode || 'adaptive';
     let targetProj = this.store.getState().projects[0];
 
-    if (prop) {
+    if (prop && !forceDefaultProject) {
       if (prop.action === 'create_new' && prop.projectName.trim()) {
         targetProj = this.store.addProject({
           name: prop.projectName.trim(),
@@ -652,18 +677,28 @@ ${nextInstruction}`;
     }
 
     this.run.projectApproved = true;
-    this.run.approvedProjectName = targetProj?.name || prop?.projectName || '默认总控台';
+    this.run.approvedProjectName =
+      targetProj?.name || (forceDefaultProject ? '默认总控台' : prop?.projectName) || '默认总控台';
     this.run.phase = approvalMode === 'never' ? 'running' : 'awaiting_plan_approval';
     this.run.pauseReason = undefined;
     this.emit();
 
+    const st = this.store.getState();
+    const matchInfo = matchCustomPresetByTask(this.run.goal, st.cliPresets, st.cliConfigs);
+    const curPreset = (st.cliPresets || []).find(
+      (p) => p.id === (st.activePresetId || 'preset-smart-default')
+    );
+    const matchHint = matchInfo.matched
+      ? `（系统已按分组名称为你匹配到用户自定义分组：《${matchInfo.matched.name}》[presetId: ${matchInfo.matched.id}]，配置：${matchInfo.summary} —— 请将其放入 optionB！）`
+      : '（用户暂未创建匹配的自定义分组，optionB 可按任务场景给出预设建议）';
+
     const nextStep =
       approvalMode === 'never'
         ? `当前为直接执行模式，请立即向项目《${this.run.approvedProjectName}》(projectId: ${targetProj?.id || 'proj-default'}) 派单执行。`
-        : `现在请制定本次任务的执行方案（务必在方案中再次写明「所属项目：《${this.run.approvedProjectName}》」，并列出各 CLI 职能分工、模型与审阅要求），调用 POST /api/v1/workflow/propose-plan 发给用户做最终确认。`;
+        : `现在请制定精炼的任务方案，调用 POST /api/v1/workflow/propose-plan 提交并附上 A / B / C 三套模型分工选项供用户单字母选择：\n- optionA：你（Muse）结合子任务与榜单智能推荐的 CLI + 模型 + 思考等级方案；\n- optionB：按任务匹配的用户自定义预设推荐 ${matchHint}；\n- optionC：用户当前激活预设（《${curPreset?.name || '当前配置'}》）。`;
 
     await this.wakeMuse(
-      `【用户已批准项目归属】本次任务已确定归属项目：《${this.run.approvedProjectName}》（projectId: ${targetProj?.id || 'proj-default'}）。\n${nextStep}`
+      `【用户已确认项目归属】本次任务归属项目：《${this.run.approvedProjectName}》（projectId: ${targetProj?.id || 'proj-default'}）。\n${nextStep}`
     );
     return this.getStatus();
   }
@@ -679,29 +714,155 @@ ${nextInstruction}`;
   }
 
   /** Stage 2: Called by Muse via POST /api/v1/workflow/propose-plan before dispatching tasks */
-  async proposePlan(plan: string, sendToFeishu = true): Promise<boolean> {
+  async proposePlan(
+    input:
+      | string
+      | {
+          plan: string;
+          optionA?: string;
+          optionB?: string;
+          optionC?: string;
+          matchedPresetId?: string;
+          matchedPresetName?: string;
+        },
+    sendToFeishu = true
+  ): Promise<boolean> {
+    const rawObj = typeof input === 'string' ? { plan: input } : input;
+    const planText = (rawObj.plan || '').trim();
+
+    const st = this.store.getState();
+    const presets = st.cliPresets || [];
+    const activePreset =
+      presets.find((p) => p.id === (st.activePresetId || 'preset-smart-default')) || presets[0];
+    const currentSummary = activePreset
+      ? formatPresetCliSummary(activePreset, st.cliConfigs)
+      : '沿用当前各 CLI 默认模型与职能权重';
+
+    // Match custom preset by task goal (or explicit matchedPresetId / matchedPresetName from Muse)
+    const explicitPreset =
+      (rawObj.matchedPresetId
+        ? presets.find((p) => p.id === rawObj.matchedPresetId)
+        : undefined) ||
+      (rawObj.matchedPresetName
+        ? presets.find(
+            (p) => p.name.trim().toLowerCase() === rawObj.matchedPresetName!.trim().toLowerCase()
+          )
+        : undefined);
+    const autoMatch = matchCustomPresetByTask(
+      `${this.run.goal} ${planText}`,
+      presets,
+      st.cliConfigs
+    );
+    const chosenCustomPreset = explicitPreset || autoMatch.matched || undefined;
+
+    const optionA =
+      (rawObj.optionA || '').trim() ||
+      'Muse 智能推荐（结合子任务难度与评测榜单动态选择最优 CLI + 模型 + 思考等级）';
+    const optionB =
+      (rawObj.optionB || '').trim() ||
+      (chosenCustomPreset
+        ? `匹配自定义分组《${chosenCustomPreset.name}》：${formatPresetCliSummary(chosenCustomPreset, st.cliConfigs)}`
+        : '场景预设推荐（暂未保存同名自定义分组，按本任务类型匹配推荐分工）');
+    const optionC =
+      (rawObj.optionC || '').trim() ||
+      `用户当前预设《${activePreset?.name || '默认配置'}》：${currentSummary}`;
+
+    const optionsMeta: PendingPlanOptions = {
+      optionA,
+      optionB,
+      optionC,
+      matchedPresetId: chosenCustomPreset?.id,
+      matchedPresetName: chosenCustomPreset?.name,
+      activePresetName: activePreset?.name || '当前预设'
+    };
+
     this.run.phase = 'awaiting_plan_approval';
-    this.run.pendingPlan = plan;
+    this.run.pendingPlan = planText;
+    this.run.pendingPlanOptions = optionsMeta;
+    this.run.selectedPlanChoice = undefined;
     this.run.planApproved = false;
     this.run.pauseReason = undefined;
     this.emit();
 
     if (sendToFeishu) {
-      const msg = `📝 【Muse 执行方案确认 · 待你批准】\n${plan}\n\n👉 回复「批准 / 开始 / 可以」即正式开工，或直接回复修改意见调整分工与审阅要求。`;
+      // Avoid repeating A/B/C lines if Muse already wrote explicit "A." & "B." & "C." lines inside planText
+      const alreadyHasAbc =
+        /(?:^|\n)\s*[🅰️A][.、：:\s]/m.test(planText) &&
+        /(?:^|\n)\s*[🅱️B][.、：:\s]/m.test(planText) &&
+        /(?:^|\n)\s*[🅲C][.、：:\s]/m.test(planText);
+
+      const abcBlock = alreadyHasAbc
+        ? ''
+        : `\n\n【请选择本次任务的模型与分工方案】\nA. Muse 推荐：${optionA}\nB. 用户预设推荐：${optionB}\nC. 用户当前预设：${optionC}`;
+
+      const msg = `📝 【执行方案与模型分工选择 · 请回复 A / B / C】\n${planText}${abcBlock}\n\n👉 请直接回复字母 A、B 或 C 立即开工（或直接回复修改意见）！`;
       return this.notifyFeishu(msg);
     }
     return true;
   }
 
-  async approvePlan(): Promise<WorkflowRunState> {
+  async approvePlan(
+    choice: 'A' | 'B' | 'C' = 'A',
+    onStateChanged?: () => void
+  ): Promise<WorkflowRunState> {
     this.run.projectApproved = true;
     this.run.planApproved = true;
+    this.run.selectedPlanChoice = choice;
     this.run.phase = 'running';
     this.run.pauseReason = undefined;
+
+    const opts = this.run.pendingPlanOptions;
+    const st = this.store.getState();
+
+    let instruction = '';
+    if (choice === 'A') {
+      this.dynamicModelOverrideForRun = true;
+      instruction = `【用户已选择 A · Muse 智能推荐方案】\n${opts?.optionA ? `方案详情：${opts.optionA}\n` : ''}请立即按照你推荐的 A 方案（为各子任务动态指定最优 CLI、model 与 reasoningEffort）调用 POST /api/v1/dispatch 派单执行！`;
+    } else if (choice === 'B') {
+      const matchedPreset = opts?.matchedPresetId
+        ? (st.cliPresets || []).find((p) => p.id === opts.matchedPresetId)
+        : matchCustomPresetByTask(this.run.goal, st.cliPresets, st.cliConfigs).matched;
+
+      if (matchedPreset) {
+        // Apply matched custom preset's CLI configs so dispatch strictly uses them
+        this.store.update((s) => {
+          for (const [cid, snap] of Object.entries(matchedPreset.cliSnapshots || {})) {
+            const prev = s.cliConfigs[cid];
+            if (!prev) continue;
+            s.cliConfigs[cid] = {
+              ...prev,
+              enabled: snap.enabled,
+              defaultModel: snap.defaultModel || prev.defaultModel,
+              reasoningEffort: snap.reasoningEffort || prev.reasoningEffort,
+              roleWeights: snap.roleWeights ? { ...snap.roleWeights } : prev.roleWeights,
+              roles: snap.roles ? [...snap.roles] : prev.roles
+            };
+          }
+          s.activePresetId = matchedPreset.id;
+        });
+        onStateChanged?.();
+        this.dynamicModelOverrideForRun = matchedPreset.dispatchPolicy !== 'strict_custom';
+        const summary = formatPresetCliSummary(matchedPreset, this.store.getState().cliConfigs);
+        instruction = `【用户已选择 B · 用户预设推荐（已激活分组：《${matchedPreset.name}》）】\n该分组配置：${summary}\n请严格按照此预设分组的 CLI、模型与职能权重调用 POST /api/v1/dispatch 派单执行！`;
+      } else {
+        this.dynamicModelOverrideForRun = true;
+        instruction = `【用户已选择 B · 预设推荐方案】\n${opts?.optionB ? `方案详情：${opts.optionB}\n` : ''}请立即按 B 方案的预设分工调用 POST /api/v1/dispatch 派单执行！`;
+      }
+    } else {
+      const activePreset = (st.cliPresets || []).find(
+        (p) => p.id === (st.activePresetId || 'preset-smart-default')
+      );
+      this.dynamicModelOverrideForRun = activePreset
+        ? activePreset.dispatchPolicy !== 'strict_custom'
+        : (st.workflow.modelRoutingMode || 'muse_ask') !== 'user_default';
+      const summary = activePreset
+        ? formatPresetCliSummary(activePreset, st.cliConfigs)
+        : '当前各 CLI 默认模型与权重';
+      instruction = `【用户已选择 C · 用户当前预设（《${activePreset?.name || '当前预设'}》）】\n当前配置：${summary}\n请严格按照用户当前预设中各 CLI 的模型与职能权重调用 POST /api/v1/dispatch 派单执行！`;
+    }
+
     this.emit();
-    await this.wakeMuse(
-      '【用户已批准执行方案】请立即按照已批准的职能分工、模型配置与审阅要求开始派单执行。'
-    );
+    await this.wakeMuse(instruction);
     return this.getStatus();
   }
 
@@ -751,7 +912,7 @@ ${nextInstruction}`;
     this.emit();
 
     if (sendToFeishu) {
-      const msg = `📋 【Muse 审阅完成 · 请验收】\n${summary}\n\n（累计 ${this.run.round} 轮 · 约 ${Math.round(this.run.tokensUsed / 1000)}k tokens）\n👉 直接回复「满意」结项，或回复修改意见继续迭代。`;
+      const msg = `📋 【Muse 审阅完成 · 请回复 A / B 验收】\n${summary}\n\n（累计 ${this.run.round} 轮 · 约 ${Math.round(this.run.tokensUsed / 1000)}k tokens）\nA. 验收满意，直接结项 ✅\nB. 需要继续调整（请直接发送修改意见或截图）\n\n👉 回复字母 A 立即结项，或直接发送具体修改要求继续迭代！`;
       return this.notifyFeishu(msg);
     }
     return true;

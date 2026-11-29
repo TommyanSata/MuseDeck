@@ -153,6 +153,15 @@ export interface PendingProjectProposal {
   reason?: string;
 }
 
+export interface PendingPlanOptions {
+  optionA: string;
+  optionB: string;
+  optionC: string;
+  matchedPresetId?: string;
+  matchedPresetName?: string;
+  activePresetName?: string;
+}
+
 export interface WorkflowRunState {
   id: string;
   phase: WorkflowPhase;
@@ -168,6 +177,8 @@ export interface WorkflowRunState {
   projectApproved?: boolean;
   approvedProjectName?: string;
   pendingPlan?: string;
+  pendingPlanOptions?: PendingPlanOptions;
+  selectedPlanChoice?: 'A' | 'B' | 'C';
   planApproved?: boolean;
   lastSummary?: string;
   pauseReason?: string;

@@ -55,8 +55,8 @@ export interface FmcApi {
   }) => Promise<FmcState>;
   updateWorkflowConfig: (patch: Partial<import('./types').WorkflowConfig>) => Promise<FmcState>;
   getWorkflowStatus: () => Promise<import('./types').WorkflowRunState>;
-  approveProject: () => Promise<import('./types').WorkflowRunState>;
-  approvePlan: () => Promise<import('./types').WorkflowRunState>;
+  approveProject: (forceDefaultProject?: boolean) => Promise<import('./types').WorkflowRunState>;
+  approvePlan: (choice?: 'A' | 'B' | 'C') => Promise<import('./types').WorkflowRunState>;
   approveWorkflow: () => Promise<import('./types').WorkflowRunState>;
   resumeWorkflowBudget: (extraTokens?: number) => Promise<import('./types').WorkflowRunState>;
   retryWorkflowQuota: () => Promise<import('./types').WorkflowRunState>;

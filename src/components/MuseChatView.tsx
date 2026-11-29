@@ -399,22 +399,50 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
 
               <div className="flex shrink-0 items-center gap-1.5">
                 {workflowStatus.phase === 'awaiting_project_approval' && (
-                  <button
-                    onClick={() => void window.fmc.approveProject()}
-                    className="inline-flex items-center gap-1 rounded-lg bg-[#18181b] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#27272a]"
-                  >
-                    <Check className="h-3 w-3" />
-                    批准项目归属
-                  </button>
+                  <>
+                    <button
+                      onClick={() => void window.fmc.approveProject(false)}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#18181b] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#27272a]"
+                    >
+                      <Check className="h-3 w-3" />
+                      选 A · 确认项目归属
+                    </button>
+                    <button
+                      onClick={() => void window.fmc.approveProject(true)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#d4d4d8] bg-white px-2.5 py-1 text-[11px] font-medium text-[#27272a] hover:bg-[#f4f4f5]"
+                    >
+                      选 B · 放入默认总控台
+                    </button>
+                  </>
                 )}
                 {workflowStatus.phase === 'awaiting_plan_approval' && (
-                  <button
-                    onClick={() => void window.fmc.approvePlan()}
-                    className="inline-flex items-center gap-1 rounded-lg bg-[#18181b] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#27272a]"
-                  >
-                    <Check className="h-3 w-3" />
-                    批准并开工
-                  </button>
+                  <>
+                    <button
+                      onClick={() => void window.fmc.approvePlan('A')}
+                      title={workflowStatus.pendingPlanOptions?.optionA || '采用 Muse 动态推荐配置开工'}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#18181b] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#27272a]"
+                    >
+                      <Check className="h-3 w-3" />
+                      选 A · Muse 推荐
+                    </button>
+                    <button
+                      onClick={() => void window.fmc.approvePlan('B')}
+                      title={workflowStatus.pendingPlanOptions?.optionB || '采用匹配到的用户预设推荐开工'}
+                      className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-medium text-indigo-800 hover:bg-indigo-100"
+                    >
+                      选 B ·{' '}
+                      {workflowStatus.pendingPlanOptions?.matchedPresetName
+                        ? `预设《${workflowStatus.pendingPlanOptions.matchedPresetName}》`
+                        : '用户预设推荐'}
+                    </button>
+                    <button
+                      onClick={() => void window.fmc.approvePlan('C')}
+                      title={workflowStatus.pendingPlanOptions?.optionC || '保持用户当前激活预设开工'}
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#d4d4d8] bg-white px-2.5 py-1 text-[11px] font-medium text-[#27272a] hover:bg-[#f4f4f5]"
+                    >
+                      选 C · 当前预设
+                    </button>
+                  </>
                 )}
                 {workflowStatus.phase === 'paused_quota' && (
                   <button

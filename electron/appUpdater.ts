@@ -31,6 +31,14 @@ export interface WhatsNewInfo {
 }
 
 export const BUILTIN_RELEASE_HIGHLIGHTS: Record<string, { title: string; highlights: string[] }> = {
+  '0.8.2': {
+    title: '任务前自定义分组匹配与 A/B/C 三选一推荐 · 飞书图文 + ABCD 极简选择规范',
+    highlights: [
+      '任务下发前自动按用户保存的自定义分组名称智能匹配，并在方案审批阶段提供清晰的「A. Muse 推荐 / B. 用户预设推荐 / C. 用户当前预设」三选一决策（飞书回复单字母 A/B/C 或桌面一键点击即刻切换生效）',
+      '全面规范 Muse 发往飞书的消息格式：强制采用「精炼文字 + 直观图片」沟通，所有需要用户拍板的节点统一整理为 A / B / C / D 字母选项，告别冗长散文与网页专属卡片',
+      '主进程全面打通飞书单字母（A/B/C/D）快捷回复识别与 Muse 聊天气泡配图自动同步推送，回复单个字母不再误触发新建任务'
+    ]
+  },
   '0.8.1': {
     title: '顶置免打字一键代填栏 · 单 CLI 换模型智能推荐 · 多套编队预设组合',
     highlights: [
