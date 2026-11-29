@@ -617,6 +617,11 @@ ${nextInstruction}`;
     await this.wakeMuse(wakeupPrompt);
   }
 
+  private getDefaultProject() {
+    const projects = this.store.getState().projects;
+    return projects.find((p) => p.id === 'proj-default') || projects[projects.length - 1] || projects[0];
+  }
+
   /** Stage 1: Called by Muse via POST /api/v1/workflow/propose-project before plan & dispatch */
   async proposeProject(
     proposal: PendingProjectProposal,
@@ -631,8 +636,8 @@ ${nextInstruction}`;
     if (sendToFeishu) {
       const actionLine =
         proposal.action === 'create_new'
-          ? `建议**新建项目**：《${proposal.projectName}》`
-          : `建议归入**已有项目**：《${proposal.projectName}》`;
+          ? `建议新建项目：《${proposal.projectName}》`
+          : `建议归入已有项目：《${proposal.projectName}》`;
       const extraLines = [
         proposal.description ? `· 项目简介：${proposal.description}` : '',
         proposal.repoPath ? `· 本地目录：${proposal.repoPath}` : '',
@@ -640,8 +645,15 @@ ${nextInstruction}`;
       ]
         .filter(Boolean)
         .join('\n');
-      const defaultProjName = this.store.getState().projects[0]?.name || '默认总控台';
-      const msg = `📁 【项目归属确认 · 请回复 A / B】\n${actionLine}${extraLines ? `\n${extraLines}` : ''}\n\nA. 确认采用《${proposal.projectName}》，进入下一步模型与方案选择\nB. 改为放入《${defaultProjName}》\n\n👉 请直接回复字母 A 或 B（也可直接回复你想指定的其他项目名）！`;
+      const defaultProj = this.getDefaultProject();
+      const defaultProjName = defaultProj?.name || '默认总控台';
+      const isAlreadyDefault =
+        proposal.projectId === 'proj-default' ||
+        proposal.projectName.trim() === defaultProjName;
+      const optionBLine = isAlreadyDefault
+        ? 'B. 改为新建独立项目（请直接回复你想新建的项目名）'
+        : `B. 改为放入《${defaultProjName}》`;
+      const msg = `📁 【项目归属确认 · 请回复 A / B】\n${actionLine}${extraLines ? `\n${extraLines}` : ''}\n\nA. 确认采用《${proposal.projectName}》，进入下一步模型与方案选择\n${optionBLine}\n\n👉 请直接回复字母 A${isAlreadyDefault ? '' : ' 或 B'}（也可直接回复你想指定的其他项目名）！`;
       return this.notifyFeishu(msg);
     }
     return true;
@@ -654,7 +666,7 @@ ${nextInstruction}`;
     const prop = this.run.pendingProjectProposal;
     const cfg = this.getConfig();
     const approvalMode = cfg.planApprovalMode || 'adaptive';
-    let targetProj = this.store.getState().projects[0];
+    let targetProj = this.getDefaultProject();
 
     if (prop && !forceDefaultProject) {
       if (prop.action === 'create_new' && prop.projectName.trim()) {
@@ -671,7 +683,7 @@ ${nextInstruction}`;
             (p) =>
               (prop.projectId && p.id === prop.projectId) ||
               p.name.trim().toLowerCase() === prop.projectName.trim().toLowerCase()
-          ) || this.store.getState().projects[0];
+          ) || this.getDefaultProject();
         targetProj = matched;
       }
     }

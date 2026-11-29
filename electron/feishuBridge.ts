@@ -486,7 +486,8 @@ export class FeishuBridge {
       if (imagePaths.length > 0) {
         prompt += `\n\n[附带本地截图文件路径，请直接读取查看图片内容]\n${imagePaths.map((p) => `- ${p}`).join('\n')}`;
       }
-      const defaultProj = this.store.getState().projects[0];
+      const projects = this.store.getState().projects;
+      const defaultProj = projects.find((p) => p.id === 'proj-default') || projects[0];
       const info = await this.runner.dispatch({
         projectId: defaultProj.id,
         agentId,
@@ -504,7 +505,8 @@ export class FeishuBridge {
     }
 
     // Otherwise record into default project timeline AND auto-forward to Muse Supervisor!
-    const defaultProj = this.store.getState().projects[0];
+    const allProjs = this.store.getState().projects;
+    const defaultProj = allProjs.find((p) => p.id === 'proj-default') || allProjs[0];
     this.store.addMessage({
       projectId: defaultProj.id,
       source: 'feishu',
@@ -550,12 +552,23 @@ export class FeishuBridge {
     return ctx;
   }
 
+  private cleanPlainTextForFeishu(raw: string): string {
+    return (raw || '')
+      .replace(/```[a-zA-Z0-9_-]*\n?([\s\S]*?)```/g, (_m, code) => `\n${String(code).trim()}\n`)
+      .replace(/^#{1,4}\s+(.+)$/gm, '▍$1')
+      .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+      .replace(/`([^`\n]+)`/g, '$1')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
   async sendText(
     chatId: string,
     text: string,
     opts?: { replyToMessageId?: string; replyInThread?: boolean }
   ): Promise<boolean> {
     if (!this.client || !chatId) return false;
+    const cleanText = this.cleanPlainTextForFeishu(text);
     const threadCtx = this.getActiveThreadTarget(chatId);
     const replyMsgId = opts?.replyToMessageId || (threadCtx?.rootId ? threadCtx.messageId : undefined);
     const replyInThread = opts?.replyInThread ?? Boolean(threadCtx?.rootId);
@@ -566,7 +579,7 @@ export class FeishuBridge {
           path: { message_id: replyMsgId },
           data: {
             msg_type: 'text',
-            content: JSON.stringify({ text }),
+            content: JSON.stringify({ text: cleanText }),
             reply_in_thread: true
           }
         });
@@ -582,7 +595,7 @@ export class FeishuBridge {
         data: {
           receive_id: chatId,
           msg_type: 'text',
-          content: JSON.stringify({ text })
+          content: JSON.stringify({ text: cleanText })
         }
       });
       return true;
