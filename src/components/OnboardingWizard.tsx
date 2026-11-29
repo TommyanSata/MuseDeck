@@ -38,6 +38,7 @@ import { CliBrandIcon } from './CliBrandIcon';
 import { CliManagerView } from './CliManagerView';
 import { EmbeddedBrowserSlot } from './EmbeddedBrowserSlot';
 import { FeishuSetupGuide } from './FeishuSetupGuide';
+import { PublicAccessPanel } from './PublicAccessPanel';
 
 export const PROFESSION_OPTIONS = [
   '科研人员 / 高校师生',
@@ -644,153 +645,27 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
           </div>
         )}
 
-        {/* ================= STEP 2: HTTPS 443 TUNNEL ================= */}
+        {/* ================= STEP 2: PUBLIC ACCESS / TUNNEL / OWN SERVER ================= */}
         {step === 2 && (
           <div className="flex h-full flex-col bg-[#fafafa]">
             <div className="min-h-0 flex-1 overflow-y-auto px-6 py-6">
-              <div className="mx-auto max-w-[740px] space-y-4 text-[12.5px]">
+              <div className="mx-auto max-w-[820px] space-y-4 text-[12.5px]">
                 <div>
                   <h2 className="text-[15px] font-semibold text-[#111827]">
-                    第 2 步：开启 443 HTTPS 公网穿透（让云端 Meta Muse 能访问你的本机接口）
+                    第 2 步：配置公网访问方式（支持内置免费隧道、自有云服务器 SSH、或已有公网反代/frp）
                   </h2>
                   <p className="mt-0.5 text-[12px] text-[#71717a]">
-                    推荐使用内置的 <strong>Tailscale Funnel</strong>：无需安装客户端、无需云服务器，完成一次免费网页授权即可获得<strong>永久不变的 .ts.net 域名</strong>。
+                    由于 Meta Muse 运行在海外云端，需要一个公网入口访问你的本机控制端。没有服务器可直接用内置免费永久域名；如果你有<strong>自己的云服务器、frp、Cloudflare 隧道或宽带公网 IP</strong>，可直接切到右侧标签使用！
                   </p>
                 </div>
 
-                <section className="rounded-2xl border border-[#eaecef] bg-white p-5">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <div className="text-[13.5px] font-semibold text-[#111827]">
-                        内嵌 Tailscale 永久 443 隧道
-                      </div>
-                      <div className="mt-0.5 text-[11.5px] text-[#71717a]">
-                        本地控制端口 127.0.0.1:{state.controlApi.port}（带随机 Bearer Token 鉴权保护）
-                      </div>
-                    </div>
-                    <span
-                      className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-medium ${
-                        tunnelStatus.state === 'running'
-                          ? 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200'
-                          : tunnelStatus.state === 'starting'
-                            ? 'bg-amber-50 text-amber-800 ring-1 ring-amber-200'
-                            : 'bg-[#f4f4f5] text-[#52525b]'
-                      }`}
-                    >
-                      <span
-                        className={`h-2 w-2 rounded-full ${
-                          tunnelStatus.state === 'running'
-                            ? 'bg-emerald-500'
-                            : tunnelStatus.state === 'starting'
-                              ? 'animate-pulse bg-amber-500'
-                              : 'bg-[#a1a1aa]'
-                        }`}
-                      />
-                      {tunnelStatus.state === 'running'
-                        ? '永久域名已在线'
-                        : tunnelStatus.state === 'starting'
-                          ? '等待浏览器网页授权...'
-                          : '尚未启动'}
-                    </span>
-                  </div>
-
-                  <div className="mt-4 flex flex-wrap gap-2.5">
-                    <button
-                      onClick={() => void handleToggleTailscale()}
-                      className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl px-4 py-2.5 text-[12.5px] font-medium transition-colors ${
-                        tunnelStatus.state === 'running' || tunnelStatus.state === 'starting'
-                          ? 'border border-[#e4e4e7] bg-[#f4f4f5] text-[#111827] hover:bg-[#e4e4e7]'
-                          : 'bg-[#18181b] text-white hover:bg-[#27272a]'
-                      }`}
-                    >
-                      {tunnelStatus.state === 'starting' ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <Cloud className="h-4 w-4" />
-                      )}
-                      {tunnelStatus.state === 'running'
-                        ? '停止内嵌隧道'
-                        : tunnelStatus.state === 'starting'
-                          ? '正在等待网页授权（点击可取消）'
-                          : '一键启动 Tailscale 永久 443 域名（推荐）'}
-                    </button>
-
-                    {tunnelStatus.state !== 'running' && (
-                      <button
-                        type="button"
-                        onClick={() => void handleStartServeo()}
-                        className="rounded-xl border border-[#e4e4e7] bg-white px-3.5 py-2.5 text-[12px] font-medium text-[#52525b] hover:bg-[#f4f4f5] hover:text-[#111827]"
-                        title="无需注册账号的临时备用 HTTPS 隧道"
-                      >
-                        改用免注册临时隧道 (Serveo)
-                      </button>
-                    )}
-                  </div>
-
-                  {tunnelStatus.authUrl && tunnelStatus.state !== 'running' && (
-                    <div className="mt-3.5 rounded-xl border border-amber-200 bg-amber-50/80 p-3 text-[12px] text-amber-950">
-                      <div className="flex items-center justify-between gap-2 font-semibold">
-                        <span>已弹出 Tailscale 自动授权小窗（若未看到请点击右侧打开）：</span>
-                        <button
-                          type="button"
-                          onClick={() => void window.fmc.openExternal(tunnelStatus.authUrl!)}
-                          className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-[#18181b] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#27272a]"
-                        >
-                          <ExternalLink className="h-3 w-3" />
-                          打开授权网页
-                        </button>
-                      </div>
-                      <div className="mt-1 break-all font-mono text-[11px] text-amber-800">
-                        {tunnelStatus.authUrl}
-                      </div>
-                    </div>
-                  )}
-
-                  {tunnelStatus.message && (
-                    <p
-                      className={`mt-2.5 text-[11.5px] ${
-                        tunnelStatus.state === 'error'
-                          ? 'text-red-600'
-                          : tunnelStatus.state === 'running'
-                            ? 'font-medium text-emerald-700'
-                            : 'text-[#71717a]'
-                      }`}
-                    >
-                      {tunnelStatus.message}
-                    </p>
-                  )}
-
-                  <div className="mt-3">
-                    <label className="mb-1 block text-[11.5px] font-medium text-[#52525b]">
-                      当前公网 HTTPS 地址（成功后自动填入，也可手动粘贴自定义反代域名）：
-                    </label>
-                    <input
-                      value={tunnelUrl}
-                      onChange={(e) => setTunnelUrl(e.target.value)}
-                      placeholder="https://fmc-hub.tailxxxx.ts.net"
-                      className="w-full rounded-xl border border-[#e4e4e7] bg-[#fafafa] px-3 py-2 font-mono text-[12px] text-[#111827] outline-none focus:border-[#18181b] focus:bg-white"
-                    />
-                  </div>
-                </section>
-
-                <section className="rounded-2xl border border-[#eaecef] bg-white p-5">
-                  <h3 className="text-[13px] font-semibold text-[#111827]">
-                    Tailscale 自动授权说明（内置本地自动点击助手）
-                  </h3>
-                  <ol className="mt-2.5 list-decimal space-y-2 pl-4 text-[12px] leading-relaxed text-[#52525b]">
-                    <li>
-                      <strong>自动弹出本地授权窗口：</strong>点击上方启动按钮后，使用{' '}
-                      <strong>Google / GitHub / Microsoft</strong> 登录一次，内置助手会<strong>自动点击「Connect」与「Enable Funnel」</strong>。
-                    </li>
-                    <li>
-                      <strong>首次若提示需先开 HTTPS：</strong>进入顶部 <strong>DNS</strong> 标签页，滑到底部开启{' '}
-                      <strong>MagicDNS</strong> 与 <strong>Enable HTTPS</strong> 即可。
-                    </li>
-                    <li>
-                      <strong>自动预热证书并回填：</strong>授权通过后自动完成 Let’s Encrypt 证书预签发并关闭小窗。
-                    </li>
-                  </ol>
-                </section>
+                <PublicAccessPanel
+                  state={state}
+                  tunnelStatus={tunnelStatus}
+                  onTunnelStatusChange={setTunnelStatus}
+                  tunnelUrl={tunnelUrl}
+                  onTunnelUrlChange={setTunnelUrl}
+                />
               </div>
             </div>
 
@@ -803,7 +678,10 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                 上一步
               </button>
               <button
-                onClick={() => goStep(3)}
+                onClick={() => {
+                  void window.fmc.updateControlApi({ tunnelUrl });
+                  goStep(3);
+                }}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[#18181b] px-4 py-2 text-[12.5px] font-medium text-white hover:bg-[#27272a]"
               >
                 下一步：登录并连通 Muse
@@ -1178,12 +1056,12 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                     )}
                   </div>
 
-                  {/* Friendly Reminder + Quick Preset Squad Explanation */}
+                  {/* Friendly Reminder + Pure Smart Group vs Fixed Group Explanation */}
                   <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#f4f4f5] px-3 py-2 text-[11.5px] text-[#3f3f46]">
                     <div className="flex items-start gap-2">
                       <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#18181b]" />
                       <span>
-                        <strong>支持多套预设组合 & 随时修改：</strong>当前已存入默认的「<strong>🤖 Muse 智能决策组</strong>」；进入软件后可在「应用 / CLI 雷达」保存多套自定义组合（既可让 Muse 动态选模型，也可一键切到你的自定义组合严格按你设定的模型分工），切换单个 CLI 模型时也支持一键智能推荐职能！
+                        <strong>智能组 vs 固定分组清晰隔离：</strong>默认启用「<strong>🤖 Muse 智能决策组</strong>」（全权交由 Muse 动态选模型与分工，无固定限制）；上方的智能推荐结果会自动为你保存为一套专属「<strong>🛠️ 固定分工分组</strong>」，进入软件后还可在「应用 / CLI 雷达」随时点击「<strong>+ 添加固定分组</strong>」创建更多固定分工组合！
                       </span>
                     </div>
                   </div>

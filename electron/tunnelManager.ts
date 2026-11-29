@@ -1,5 +1,6 @@
 import { ChildProcess, execFile, spawn } from 'child_process';
 import fs from 'fs';
+import http from 'http';
 import https from 'https';
 import path from 'path';
 import { promisify } from 'util';
@@ -10,10 +11,21 @@ const execFileAsync = promisify(execFile);
 
 export interface TunnelStatusPayload {
   state: 'stopped' | 'starting' | 'running' | 'error';
-  mode?: 'tailscale' | 'serveo' | 'cloudflared' | 'ssh';
+  mode?: 'tailscale' | 'serveo' | 'cloudflared' | 'ssh' | 'custom';
   url?: string;
   authUrl?: string;
   message?: string;
+}
+
+export interface PublicVerifyResult {
+  ok: boolean;
+  url: string;
+  isHttps: boolean;
+  statusCode?: number;
+  latencyMs?: number;
+  authenticated?: boolean;
+  message: string;
+  hint?: string;
 }
 
 export class TunnelManager {
@@ -22,6 +34,8 @@ export class TunnelManager {
   private onStateChanged: () => void;
   private onAuthUrl?: (url: string, eventType: string) => void;
   private proc: ChildProcess | null = null;
+  private sshReconnectTimer: NodeJS.Timeout | null = null;
+  private manualStopped = false;
   private currentStatus: TunnelStatusPayload = { state: 'stopped' };
 
   constructor(
@@ -467,26 +481,33 @@ export class TunnelManager {
 
   async startSsh(override?: Partial<SshTunnelConfig>): Promise<TunnelStatusPayload> {
     this.stop();
+    this.manualStopped = false;
     const state = this.store.getState();
     const port = state.controlApi.port || 18787;
-    const saved = state.controlApi.sshTunnel || {
+    const saved: SshTunnelConfig = state.controlApi.sshTunnel || {
       host: '',
-      user: 'azureuser',
+      sshPort: 22,
+      user: 'root',
       keyPath: '',
-      remotePort: 18787
+      remotePort: 18787,
+      bindMode: 'local_proxy',
+      publicUrl: ''
     };
     const cfg: SshTunnelConfig = {
-      host: (override?.host ?? saved.host).trim(),
-      user: (override?.user ?? saved.user).trim() || 'azureuser',
-      keyPath: (override?.keyPath ?? saved.keyPath).trim(),
-      remotePort: Number(override?.remotePort ?? saved.remotePort) || 18787
+      host: (override?.host ?? saved.host ?? '').trim(),
+      sshPort: Number(override?.sshPort ?? saved.sshPort) || 22,
+      user: (override?.user ?? saved.user ?? '').trim() || 'root',
+      keyPath: (override?.keyPath ?? saved.keyPath ?? '').trim(),
+      remotePort: Number(override?.remotePort ?? saved.remotePort) || 18787,
+      bindMode: (override?.bindMode ?? saved.bindMode) === 'public_port' ? 'public_port' : 'local_proxy',
+      publicUrl: (override?.publicUrl ?? saved.publicUrl ?? '').trim().replace(/\/+$/, '')
     };
 
     if (!cfg.host) {
       const st: TunnelStatusPayload = {
         state: 'error',
         mode: 'ssh',
-        message: '请先填写 VPS 公网 IP 或域名'
+        message: '请先填写你的云服务器公网 IP 或域名'
       };
       this.setStatus(st);
       return st;
@@ -494,23 +515,35 @@ export class TunnelManager {
 
     this.store.update((s) => {
       s.controlApi.sshTunnel = cfg;
+      s.controlApi.preferredTunnelMode = 'ssh';
     });
     this.onStateChanged();
 
-    const isIpv6 = cfg.host.includes(':');
-    const bindSpec = isIpv6
-      ? `[::]:${cfg.remotePort}:127.0.0.1:${port}`
-      : `0.0.0.0:${cfg.remotePort}:127.0.0.1:${port}`;
-    const publicUrl = isIpv6
-      ? `http://[${cfg.host}]:${cfg.remotePort}`
-      : `http://${cfg.host}:${cfg.remotePort}`;
+    const isIpv6 = cfg.host.includes(':') && !cfg.host.startsWith('[');
+    const cleanHost = cfg.host.replace(/^\[|\]$/g, '');
+    const bindSpec =
+      cfg.bindMode === 'local_proxy'
+        ? `127.0.0.1:${cfg.remotePort}:127.0.0.1:${port}`
+        : isIpv6
+          ? `[::]:${cfg.remotePort}:127.0.0.1:${port}`
+          : `0.0.0.0:${cfg.remotePort}:127.0.0.1:${port}`;
+    const defaultDirectUrl = isIpv6
+      ? `http://[${cleanHost}]:${cfg.remotePort}`
+      : `http://${cleanHost}:${cfg.remotePort}`;
+    const effectivePublicUrl = cfg.publicUrl || defaultDirectUrl;
 
-    this.setStatus({ state: 'starting', mode: 'ssh', message: `正在建立到 ${cfg.host} 的 SSH 反向隧道...` });
+    this.setStatus({
+      state: 'starting',
+      mode: 'ssh',
+      message: `正在建立到自有服务器 ${cleanHost}:${cfg.sshPort} 的 SSH 反向隧道...`
+    });
 
     const args: string[] = [
       '-N',
+      '-p', String(cfg.sshPort || 22),
       '-o', 'StrictHostKeyChecking=no',
-      '-o', 'ServerAliveInterval=30',
+      '-o', 'BatchMode=yes',
+      '-o', 'ServerAliveInterval=25',
       '-o', 'ServerAliveCountMax=3',
       '-o', 'ExitOnForwardFailure=yes',
       '-o', 'ConnectTimeout=10'
@@ -525,7 +558,7 @@ export class TunnelManager {
         args.push('-o', `ProxyCommand=python ${posixPath} %h %p`);
       }
     }
-    args.push('-R', bindSpec, `${cfg.user}@${cfg.host}`);
+    args.push('-R', bindSpec, `${cfg.user}@${cleanHost}`);
 
     return new Promise((resolve) => {
       let settled = false;
@@ -534,24 +567,30 @@ export class TunnelManager {
       const child = spawn('ssh', args, { windowsHide: true });
       this.proc = child;
 
-      // If ssh stays alive for 2.8 seconds with ExitOnForwardFailure=yes, the remote port bind succeeded!
+      // If ssh stays alive for 2.6 seconds with ExitOnForwardFailure=yes, the remote port bind succeeded!
       const okTimer = setTimeout(() => {
         if (!settled && this.proc && !this.proc.killed) {
           settled = true;
           this.store.update((s) => {
-            s.controlApi.tunnelUrl = publicUrl;
+            s.controlApi.tunnelUrl = effectivePublicUrl;
+            s.controlApi.preferredTunnelMode = 'ssh';
           });
           this.onStateChanged();
           const st: TunnelStatusPayload = {
             state: 'running',
             mode: 'ssh',
-            url: publicUrl,
-            message: `VPS 专属 SSH 反向隧道已在线（无 Cloudflare WAF 拦截）！`
+            url: effectivePublicUrl,
+            message:
+              cfg.bindMode === 'local_proxy'
+                ? cfg.publicUrl
+                  ? `✅ 自有服务器 SSH 隧道已连通（远端 127.0.0.1:${cfg.remotePort} → ${cfg.publicUrl}）`
+                  : `✅ SSH 隧道已映射至服务器 127.0.0.1:${cfg.remotePort}！建议在服务器上配 Caddy/Nginx HTTPS 反代域名填入下方公网地址`
+                : `✅ 自有服务器 SSH 反向隧道已在线（${effectivePublicUrl}）！`
           };
           this.setStatus(st);
           resolve(st);
         }
-      }, 2800);
+      }, 2600);
 
       child.stderr?.on('data', (b: Buffer) => {
         errBuf += b.toString('utf-8');
@@ -576,17 +615,202 @@ export class TunnelManager {
         this.proc = null;
         if (!settled) {
           settled = true;
+          const rawErr = errBuf.trim().slice(-240);
+          const permHint = /permission denied/i.test(rawErr)
+            ? 'SSH 免密认证失败：请选择正确的私钥文件（或将本机 ~/.ssh/id_ed25519.pub 加入服务器 ~/.ssh/authorized_keys）'
+            : /remote port forwarding failed/i.test(rawErr)
+              ? `远端端口 ${cfg.remotePort} 被占用，或公网直连模式需在服务器 /etc/ssh/sshd_config 开启 GatewayPorts yes（改用「127.0.0.1 反代模式」可免改配置！）`
+              : rawErr || '请检查服务器 IP、SSH 端口与私钥权限';
           const st: TunnelStatusPayload = {
             state: 'error',
             mode: 'ssh',
-            message: `SSH 隧道断开 (code=${code})：${errBuf.trim().slice(-240) || '请检查 Clash IPv6 开关或密钥路径'}`
+            message: `SSH 隧道未连上 (code=${code})：${permHint}`
           };
           this.setStatus(st);
           resolve(st);
         } else if (this.currentStatus.state === 'running') {
-          this.setStatus({ state: 'stopped', mode: 'ssh', message: 'SSH 隧道已断开' });
+          if (!this.manualStopped) {
+            this.setStatus({
+              state: 'starting',
+              mode: 'ssh',
+              url: effectivePublicUrl,
+              message: '检测到 SSH 网络波动断开，5 秒后自动重连服务器...'
+            });
+            this.sshReconnectTimer = setTimeout(() => {
+              this.sshReconnectTimer = null;
+              if (!this.manualStopped) {
+                void this.startSsh();
+              }
+            }, 5000);
+          } else {
+            this.setStatus({ state: 'stopped', mode: 'ssh', message: 'SSH 隧道已断开' });
+          }
         }
       });
+    });
+  }
+
+  /**
+   * Verifies whether an external public URL (Tailscale, own VPS Nginx/Caddy, frp, DDNS, etc.)
+   * reaches this local MuseDeck ControlServer and passes Bearer Token authentication.
+   */
+  async verifyPublicEndpoint(rawUrl?: string): Promise<PublicVerifyResult> {
+    const st = this.store.getState();
+    const candidate = (rawUrl ?? st.controlApi.tunnelUrl ?? '').trim().replace(/\/+$/, '');
+    if (!candidate) {
+      return {
+        ok: false,
+        url: '',
+        isHttps: false,
+        message: '请先填写或启动一个公网访问地址'
+      };
+    }
+    const normalized = /^https?:\/\//i.test(candidate) ? candidate : `https://${candidate}`;
+    let parsed: URL;
+    try {
+      parsed = new URL(normalized);
+    } catch {
+      return {
+        ok: false,
+        url: normalized,
+        isHttps: false,
+        message: '公网地址格式无效，请输入完整的 https://域名 或 http://IP:端口'
+      };
+    }
+
+    const isHttps = parsed.protocol === 'https:';
+    const hostname = parsed.hostname.replace(/^\[|\]$/g, '');
+    const port = parsed.port ? Number(parsed.port) : isHttps ? 443 : 80;
+    const basePath = parsed.pathname.replace(/\/+$/, '');
+    const reqPath = `${basePath}/api/v1/clis`;
+    const token = st.controlApi.token;
+
+    // Resolve real IPv4 via DoH if domain name (avoids local Clash Fake-IP / Hairpin NAT false negatives)
+    let targetHost = hostname;
+    const isLiteralIp = /^\d+\.\d+\.\d+\.\d+$/.test(hostname) || hostname.includes(':');
+    if (!isLiteralIp && hostname !== 'localhost') {
+      for (const dohUrl of [
+        `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(hostname)}&type=A`,
+        `https://dns.google/resolve?name=${encodeURIComponent(hostname)}&type=A`
+      ]) {
+        try {
+          const ctrl = new AbortController();
+          const t = setTimeout(() => ctrl.abort(), 3500);
+          const r = await fetch(dohUrl, {
+            headers: { accept: 'application/dns-json' },
+            signal: ctrl.signal
+          });
+          clearTimeout(t);
+          if (r.ok) {
+            const j = (await r.json()) as { Answer?: Array<{ type?: number; data?: string }> };
+            const a = (j.Answer || []).find(
+              (rec) => rec.type === 1 && rec.data && /^\d+\.\d+\.\d+\.\d+$/.test(rec.data)
+            );
+            if (a?.data) {
+              targetHost = a.data;
+              break;
+            }
+          }
+        } catch {
+          // ignore DoH error
+        }
+      }
+    }
+
+    const startedAt = Date.now();
+    return new Promise((resolve) => {
+      const client = isHttps ? https : http;
+      const req = client.request(
+        {
+          host: targetHost,
+          port,
+          ...(isHttps ? { servername: hostname } : {}),
+          path: reqPath,
+          method: 'GET',
+          headers: {
+            Host: parsed.host,
+            Authorization: `Bearer ${token}`,
+            'User-Agent': 'MuseDeck-Public-Verifier/1.0'
+          },
+          timeout: 12000
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c: Buffer) => chunks.push(c));
+          res.on('end', () => {
+            const latencyMs = Date.now() - startedAt;
+            const statusCode = res.statusCode || 0;
+            const rawText = Buffer.concat(chunks).toString('utf-8');
+            let isMuseDeckJson = false;
+            try {
+              const j = JSON.parse(rawText) as Record<string, unknown>;
+              isMuseDeckJson = Array.isArray(j.clis);
+            } catch {
+              isMuseDeckJson = false;
+            }
+
+            if (statusCode === 200 && isMuseDeckJson) {
+              resolve({
+                ok: true,
+                url: normalized,
+                isHttps,
+                statusCode,
+                latencyMs,
+                authenticated: true,
+                message: `✅ 公网入口验证通过（HTTP 200 · 延迟 ${latencyMs}ms · 鉴权正常）！`,
+                hint: !isHttps
+                  ? '⚠️ 当前为明文 HTTP 地址：云端 Meta Muse 通常要求标准 443 HTTPS 域名，建议在你的服务器上用 Caddy / Nginx / 宝塔包一层免费 HTTPS 证书'
+                  : undefined
+              });
+              return;
+            }
+
+            const hint =
+              statusCode === 502 || statusCode === 504
+                ? `服务器反代已响应（HTTP ${statusCode}），但未能连上本机 ${st.controlApi.port} 端口：请确认 SSH 隧道 / frpc 已启动且反代目标端口一致`
+                : statusCode === 401 || statusCode === 403
+                  ? `返回 HTTP ${statusCode}：该公网地址可能指向了别的进程，或反代丢失了 Authorization 请求头`
+                  : `返回 HTTP ${statusCode}（未识别到本机 MuseDeck 控制接口响应），请检查反代转发路径是否保留了根路径 /`;
+            resolve({
+              ok: false,
+              url: normalized,
+              isHttps,
+              statusCode,
+              latencyMs,
+              authenticated: false,
+              message: `公网地址返回异常状态 HTTP ${statusCode}`,
+              hint
+            });
+          });
+        }
+      );
+
+      req.on('timeout', () => {
+        req.destroy();
+        resolve({
+          ok: false,
+          url: normalized,
+          isHttps,
+          message: '连接公网地址超时（12 秒无响应）',
+          hint: '请检查云服务器安全组/防火墙是否已放行对应端口（推荐 443），或本机代理是否拦截了回环访问'
+        });
+      });
+
+      req.on('error', (err) => {
+        const msg = err.message || String(err);
+        const certErr = /cert|ssl|tls|self signed/i.test(msg);
+        resolve({
+          ok: false,
+          url: normalized,
+          isHttps,
+          message: `公网探测失败：${msg}`,
+          hint: certErr
+            ? 'HTTPS 证书校验未通过（Meta Muse 云端拒绝自签名或过期证书，请使用 Caddy / Let’s Encrypt / Cloudflare 签发的正规证书）'
+            : '请确认域名 DNS 已解析生效，且服务器防火墙/安全组已开放端口'
+        });
+      });
+
+      req.end();
     });
   }
 
@@ -694,6 +918,11 @@ export class TunnelManager {
   }
 
   stop(): TunnelStatusPayload {
+    this.manualStopped = true;
+    if (this.sshReconnectTimer) {
+      clearTimeout(this.sshReconnectTimer);
+      this.sshReconnectTimer = null;
+    }
     if (this.proc && !this.proc.killed) {
       this.proc.kill('SIGTERM');
     }

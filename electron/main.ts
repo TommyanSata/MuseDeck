@@ -1137,21 +1137,52 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'controlApi:update',
-    (
+    async (
       _ev,
       patch: {
         tunnelUrl?: string;
+        preferredTunnelMode?: import('./store').PublicAccessMode;
+        allowLanAccess?: boolean;
         regenerateToken?: boolean;
         autoStartTunnel?: boolean;
         autoSyncToMuse?: boolean;
+        sshTunnel?: Partial<import('./store').SshTunnelConfig>;
       }
     ) => {
+      const prevLan = Boolean(store.getState().controlApi.allowLanAccess);
       const st = store.update((s) => {
-        if (patch.tunnelUrl !== undefined) s.controlApi.tunnelUrl = patch.tunnelUrl;
+        if (patch.tunnelUrl !== undefined) {
+          s.controlApi.tunnelUrl = patch.tunnelUrl.trim().replace(/\/+$/, '');
+        }
+        if (patch.preferredTunnelMode !== undefined) {
+          s.controlApi.preferredTunnelMode = patch.preferredTunnelMode;
+        }
+        if (patch.allowLanAccess !== undefined) {
+          s.controlApi.allowLanAccess = patch.allowLanAccess;
+        }
+        if (patch.sshTunnel) {
+          s.controlApi.sshTunnel = {
+            host: '',
+            sshPort: 22,
+            user: 'root',
+            keyPath: '',
+            remotePort: 18787,
+            bindMode: 'local_proxy',
+            publicUrl: '',
+            ...(s.controlApi.sshTunnel || {}),
+            ...patch.sshTunnel
+          };
+        }
         if (patch.autoStartTunnel !== undefined) s.controlApi.autoStartTunnel = patch.autoStartTunnel;
         if (patch.autoSyncToMuse !== undefined) s.controlApi.autoSyncToMuse = patch.autoSyncToMuse;
         if (patch.regenerateToken) s.controlApi.token = crypto.randomBytes(16).toString('hex');
       });
+      if (patch.allowLanAccess !== undefined && Boolean(patch.allowLanAccess) !== prevLan) {
+        await controlServer?.restart();
+      }
+      if (patch.preferredTunnelMode === 'custom' && tunnel?.getStatus().state !== 'stopped') {
+        tunnel?.stop();
+      }
       broadcast('state:changed', st);
       if (patch.tunnelUrl !== undefined || patch.regenerateToken) {
         scheduleBriefAutoSync(1800);
@@ -1758,17 +1789,19 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('muse:testSitePermission', async () => {
-    // Auto-start Tailscale if tunnel process isn't running yet when saved URL is .ts.net!
+    // Auto-start configured built-in tunnel if not running yet (never hijack 'custom' external servers!)
     let curTun = tunnel?.getStatus();
-    const savedUrl = (store.getState().controlApi.tunnelUrl || '').trim();
-    if (
-      curTun?.state !== 'running' &&
-      (!savedUrl || savedUrl.includes('.ts.net')) &&
-      tunnel
-    ) {
-      const tsStateDir = path.join(app.getPath('userData'), 'fmc-data', 'tsnet-state');
-      if (fs.existsSync(tsStateDir)) {
-        curTun = await tunnel.startTailscale();
+    const apiCfg = store.getState().controlApi;
+    const savedUrl = (apiCfg.tunnelUrl || '').trim();
+    const prefMode = apiCfg.preferredTunnelMode;
+    if (curTun?.state !== 'running' && tunnel && prefMode !== 'custom') {
+      if (prefMode === 'ssh' && apiCfg.sshTunnel?.host) {
+        curTun = await tunnel.startSsh();
+      } else if ((!savedUrl || savedUrl.includes('.ts.net')) && prefMode !== 'serveo') {
+        const tsStateDir = path.join(app.getPath('userData'), 'fmc-data', 'tsnet-state');
+        if (fs.existsSync(tsStateDir)) {
+          curTun = await tunnel.startTailscale();
+        }
       }
     }
 
@@ -2009,7 +2042,7 @@ function registerIpcHandlers(): void {
       s.cliConfigs[cliId] = cfg;
       const activeId = s.activePresetId || 'preset-smart-default';
       const targetPreset = (s.cliPresets || []).find((p) => p.id === activeId);
-      if (targetPreset) {
+      if (targetPreset && targetPreset.kind === 'custom') {
         targetPreset.cliSnapshots = {
           ...(targetPreset.cliSnapshots || {}),
           [cliId]: {
@@ -2271,6 +2304,15 @@ function registerIpcHandlers(): void {
     if (!mainWindow) return '';
     const res = await dialog.showOpenDialog(mainWindow, {
       properties: ['openDirectory']
+    });
+    return res.canceled ? '' : res.filePaths[0] || '';
+  });
+
+  ipcMain.handle('dialog:pickFile', async (_ev, options?: { title?: string }) => {
+    if (!mainWindow) return '';
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: options?.title || '选择文件',
+      properties: ['openFile', 'showHiddenFiles']
     });
     return res.canceled ? '' : res.filePaths[0] || '';
   });
@@ -2708,6 +2750,9 @@ function registerIpcHandlers(): void {
   ipcMain.handle('tunnel:startSsh', async (_ev, cfg?: Record<string, unknown>) =>
     tunnel.startSsh(cfg as Partial<import('./store').SshTunnelConfig>)
   );
+  ipcMain.handle('tunnel:verifyPublicUrl', async (_ev, targetUrl?: string) =>
+    tunnel.verifyPublicEndpoint(targetUrl)
+  );
   ipcMain.handle('tunnel:stop', () => tunnel.stop());
   ipcMain.handle('shell:openExternal', async (_ev, url: string) => {
     if (url && /^https?:\/\//i.test(url)) {
@@ -2842,25 +2887,47 @@ function registerIpcHandlers(): void {
             lastRecommendationSummary: plan.summary,
             cliReasons: reasonsMap
           };
-          // Update smart preset snapshot as well
+          // Save into active fixed group, or auto-create a dedicated fixed group (keep Smart Group pure!)
           const presets = Array.isArray(s.cliPresets) ? s.cliPresets : [];
           const activeId = s.activePresetId || 'preset-smart-default';
-          for (const p of presets) {
-            if (p.id === activeId || p.id === 'preset-smart-default') {
-              const snaps: Record<string, CliPresetCliSnapshot> = { ...(p.cliSnapshots || {}) };
-              for (const [cid, c] of Object.entries(s.cliConfigs)) {
-                snaps[cid] = {
-                  enabled: Boolean(c.enabled),
-                  defaultModel: c.defaultModel || '',
-                  reasoningEffort: c.reasoningEffort,
-                  roleWeights: c.roleWeights ? { ...c.roleWeights } : undefined,
-                  roles: c.roles ? [...c.roles] : undefined
-                };
-              }
-              p.cliSnapshots = snaps;
-              p.decisionWeights = { ...plan.decisionWeights };
-              p.updatedAt = new Date().toISOString();
+          const snaps: Record<string, CliPresetCliSnapshot> = {};
+          for (const [cid, c] of Object.entries(s.cliConfigs)) {
+            snaps[cid] = {
+              enabled: Boolean(c.enabled),
+              defaultModel: c.defaultModel || '',
+              reasoningEffort: c.reasoningEffort,
+              roleWeights: c.roleWeights ? { ...c.roleWeights } : undefined,
+              roles: c.roles ? [...c.roles] : undefined
+            };
+          }
+          const activeObj = presets.find((p) => p.id === activeId);
+          if (activeObj && activeObj.kind === 'custom') {
+            activeObj.cliSnapshots = snaps;
+            activeObj.dispatchPolicy = 'strict_custom';
+            activeObj.decisionWeights = { ...plan.decisionWeights };
+            activeObj.updatedAt = new Date().toISOString();
+          } else {
+            const fixedName = `${(profile.profession || '智能推荐').slice(0, 10)}固定组`;
+            let fixedGrp = presets.find((p) => p.kind === 'custom' && p.name === fixedName);
+            if (!fixedGrp) {
+              fixedGrp = {
+                id: `preset-${crypto.randomBytes(4).toString('hex')}`,
+                name: fixedName,
+                kind: 'custom',
+                dispatchPolicy: 'strict_custom',
+                description: plan.summary,
+                decisionWeights: { ...plan.decisionWeights },
+                cliSnapshots: snaps,
+                updatedAt: new Date().toISOString()
+              };
+              presets.push(fixedGrp);
+            } else {
+              fixedGrp.cliSnapshots = snaps;
+              fixedGrp.dispatchPolicy = 'strict_custom';
+              fixedGrp.decisionWeights = { ...plan.decisionWeights };
+              fixedGrp.updatedAt = new Date().toISOString();
             }
+            s.cliPresets = presets;
           }
         });
         broadcast('state:changed', nextSt);
@@ -2961,7 +3028,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'cli:mutatePreset',
-    (
+    async (
       _ev,
       payload: {
         action: 'activate' | 'save_new' | 'update_current' | 'delete';
@@ -2969,8 +3036,14 @@ function registerIpcHandlers(): void {
         name?: string;
         dispatchPolicy?: 'muse_decide' | 'strict_custom';
         description?: string;
+        autoPopulateByGroupName?: boolean;
       }
     ) => {
+      const detectedClis =
+        payload.action === 'save_new' && payload.autoPopulateByGroupName
+          ? await getFastClis(store.getState())
+          : [];
+
       const captureAllSnapshots = (
         configs: Record<string, CliUserConfig>
       ): Record<string, CliPresetCliSnapshot> => {
@@ -2988,6 +3061,13 @@ function registerIpcHandlers(): void {
       };
 
       const applyPresetToState = (s: ReturnType<FmcStore['getState']>, preset: CliPresetGroup) => {
+        if (preset.kind === 'smart') {
+          // Pure Muse Smart Group:全权由 Muse 决策，不锁定用户默认模型
+          if (s.workflow.modelRoutingMode === 'user_default') {
+            s.workflow.modelRoutingMode = 'muse_ask';
+          }
+          return;
+        }
         for (const [cid, snap] of Object.entries(preset.cliSnapshots || {})) {
           const prev = s.cliConfigs[cid] || {
             enabled: snap.enabled,
@@ -3009,11 +3089,7 @@ function registerIpcHandlers(): void {
         if (preset.decisionWeights) {
           s.workflow.decisionWeights = { ...preset.decisionWeights };
         }
-        if (preset.dispatchPolicy === 'strict_custom') {
-          s.workflow.modelRoutingMode = 'user_default';
-        } else if (s.workflow.modelRoutingMode === 'user_default') {
-          s.workflow.modelRoutingMode = 'muse_ask';
-        }
+        s.workflow.modelRoutingMode = 'user_default';
       };
 
       const nextSt = store.update((s) => {
@@ -3024,8 +3100,8 @@ function registerIpcHandlers(): void {
               name: 'Muse 智能决策组',
               kind: 'smart',
               dispatchPolicy: 'muse_decide',
-              description: '由 Muse 结合任务难度、评测榜单与可用模型池动态选择最优模型与分工',
-              cliSnapshots: captureAllSnapshots(s.cliConfigs),
+              description: '全权交由 Muse 动态挑选 CLI、模型与思考等级（无固定分工限制）',
+              cliSnapshots: {},
               updatedAt: new Date().toISOString()
             }
           ];
@@ -3034,10 +3110,11 @@ function registerIpcHandlers(): void {
         const nowIso = new Date().toISOString();
 
         if (payload.action === 'activate' && payload.presetId) {
-          // 1. Save outgoing active preset's latest CLI states first
+          // 1. Save outgoing custom fixed preset's latest CLI states first
           const outgoing = s.cliPresets.find((p) => p.id === curActiveId);
-          if (outgoing) {
+          if (outgoing && outgoing.kind === 'custom') {
             outgoing.cliSnapshots = captureAllSnapshots(s.cliConfigs);
+            outgoing.dispatchPolicy = 'strict_custom';
             outgoing.decisionWeights = s.workflow.decisionWeights
               ? { ...s.workflow.decisionWeights }
               : undefined;
@@ -3050,22 +3127,51 @@ function registerIpcHandlers(): void {
             applyPresetToState(s, target);
           }
         } else if (payload.action === 'save_new') {
-          const cleanName = (payload.name || '').trim() || `自定义组合 ${s.cliPresets.length}`;
-          const policy = payload.dispatchPolicy || 'strict_custom';
+          // Save outgoing custom preset first if currently editing one
+          const outgoing = s.cliPresets.find((p) => p.id === curActiveId);
+          if (outgoing && outgoing.kind === 'custom') {
+            outgoing.cliSnapshots = captureAllSnapshots(s.cliConfigs);
+            outgoing.updatedAt = nowIso;
+          }
+
+          const cleanName = (payload.name || '').trim() || `固定分组 ${s.cliPresets.length}`;
+          let initSnapshots = captureAllSnapshots(s.cliConfigs);
+
+          // Optionally populate tailored fixed models & roles based on the new group's name!
+          if (payload.autoPopulateByGroupName && detectedClis.length > 0) {
+            const synthPlan = computeSmartRoleRecommendations(
+              {
+                profession: s.userProfile?.profession || cleanName,
+                purposes: s.userProfile?.purposes || [cleanName],
+                customNote: `${cleanName} ${payload.description || ''} ${s.userProfile?.customNote || ''}`.trim()
+              },
+              detectedClis
+            );
+            for (const rec of synthPlan.recommendations) {
+              const activeRoles = Object.entries(rec.roleWeights)
+                .filter(([, w]) => w > 0)
+                .map(([r]) => r);
+              initSnapshots[rec.cliId] = {
+                enabled: true,
+                defaultModel: rec.defaultModel || initSnapshots[rec.cliId]?.defaultModel || '',
+                reasoningEffort: rec.reasoningEffort || 'medium',
+                roleWeights: rec.roleWeights,
+                roles: activeRoles
+              };
+            }
+          }
+
           const newPreset: CliPresetGroup = {
             id: `preset-${crypto.randomBytes(4).toString('hex')}`,
             name: cleanName,
             kind: 'custom',
-            dispatchPolicy: policy,
+            dispatchPolicy: 'strict_custom',
             description:
-              payload.description?.trim() ||
-              (policy === 'strict_custom'
-                ? '严格按此自定义组合设定的模型与职能权重进行分工'
-                : '按此自定义职能分工，并允许 Muse 动态挑选具体模型'),
+              payload.description?.trim() || '固定按此分组设定的各 CLI 模型与职能权重进行拆单分工',
             decisionWeights: s.workflow.decisionWeights
               ? { ...s.workflow.decisionWeights }
               : undefined,
-            cliSnapshots: captureAllSnapshots(s.cliConfigs),
+            cliSnapshots: initSnapshots,
             updatedAt: nowIso
           };
           s.cliPresets.push(newPreset);
@@ -3074,13 +3180,11 @@ function registerIpcHandlers(): void {
         } else if (payload.action === 'update_current') {
           const targetId = payload.presetId || curActiveId;
           const target = s.cliPresets.find((p) => p.id === targetId);
-          if (target) {
-            if (payload.name && payload.name.trim() && target.kind !== 'smart') {
+          if (target && target.kind === 'custom') {
+            if (payload.name && payload.name.trim()) {
               target.name = payload.name.trim();
             }
-            if (payload.dispatchPolicy) {
-              target.dispatchPolicy = payload.dispatchPolicy;
-            }
+            target.dispatchPolicy = 'strict_custom';
             if (payload.description !== undefined) {
               target.description = payload.description.trim();
             }
@@ -3629,9 +3733,18 @@ app.whenReady().then(async () => {
     void feishu.connect(savedState.feishu.appId, savedState.feishu.appSecret);
   }
 
-  // Auto-start embedded permanent Tailscale Funnel tunnel on app launch if onboarding completed
+  // Auto-start preferred tunnel on app launch if onboarding completed (never overwrite 'custom' own-server URLs!)
   if (savedState.onboardingCompleted && savedState.controlApi.autoStartTunnel !== false) {
-    void tunnel.startTailscale();
+    const pref = savedState.controlApi.preferredTunnelMode;
+    if (pref === 'custom') {
+      // User provides their own public reverse proxy / frp / DDNS — keep their saved tunnelUrl untouched!
+    } else if (pref === 'ssh' && savedState.controlApi.sshTunnel?.host) {
+      void tunnel.startSsh();
+    } else if (pref === 'serveo') {
+      void tunnel.startServeo();
+    } else {
+      void tunnel.startTailscale();
+    }
   }
   // Pre-warm hidden Muse web session in background so first click on Sync / Send is instant
   if (savedState.onboardingCompleted) {

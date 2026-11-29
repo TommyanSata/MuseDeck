@@ -232,16 +232,33 @@ export interface MuseConfig {
 
 export interface SshTunnelConfig {
   host: string;
+  sshPort?: number;
   user: string;
   keyPath: string;
   remotePort: number;
+  bindMode?: 'local_proxy' | 'public_port';
+  publicUrl?: string;
+}
+
+export type PublicAccessMode = 'tailscale' | 'ssh' | 'custom' | 'serveo' | 'cloudflared';
+
+export interface PublicTunnelVerifyResult {
+  ok: boolean;
+  url: string;
+  isHttps: boolean;
+  statusCode?: number;
+  latencyMs?: number;
+  authenticated?: boolean;
+  message: string;
+  hint?: string;
 }
 
 export interface ControlApiConfig {
   port: number;
+  allowLanAccess?: boolean;
   token: string;
   tunnelUrl: string;
-  preferredTunnelMode?: 'tailscale' | 'serveo' | 'cloudflared' | 'ssh';
+  preferredTunnelMode?: PublicAccessMode;
   autoStartTunnel?: boolean;
   autoSyncToMuse?: boolean;
   sshTunnel?: SshTunnelConfig;

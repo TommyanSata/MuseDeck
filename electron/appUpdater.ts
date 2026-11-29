@@ -31,6 +31,14 @@ export interface WhatsNewInfo {
 }
 
 export const BUILTIN_RELEASE_HIGHLIGHTS: Record<string, { title: string; highlights: string[] }> = {
+  '0.8.3': {
+    title: '纯 Muse 智能组与「+ 添加固定分组」清晰重构 · 自有服务器 SSH / 自建公网全面接入',
+    highlights: [
+      '重构编队分组逻辑：「🤖 Muse 智能决策组」纯粹全由 Muse 动态决策分工与模型（彻底移除固定分工干扰）；分组栏右侧新增直观的「+ 添加固定分组」按钮，所有自定义组统一为固定分工',
+      '全新三合一「公网接入中心」（向导第 2 步与桥接页同步支持）：除内置免费永久域名外，新增「🖥️ 自有云服务器 SSH 反向隧道」（免装 frps、支持 127.0.0.1 反代模式与断线自动重连，内置 Caddy/Nginx 模板）与「🔗 已有公网域名 / frp / 路由器端口映射（0.0.0.0 局域网监听开关）」',
+      '新增「🔍 一键测试公网连通性」探测工具：实时校验公网 HTTPS 证书、反向代理转发、延迟与 Bearer Token 鉴权状态，且自定义公网模式在重启软件时绝不被内置隧道覆盖'
+    ]
+  },
   '0.8.2': {
     title: '任务前自定义分组匹配与 A/B/C 三选一推荐 · 飞书图文 + ABCD 极简选择规范',
     highlights: [

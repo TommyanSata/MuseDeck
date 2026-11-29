@@ -393,7 +393,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <Sliders className="h-4 w-4 text-[#52525b]" />
           <h2 className="text-[13.5px] font-semibold text-[#111827]">软件设置</h2>
         </div>
-        <span className="font-mono text-[11px] text-[#8a8f98]">MuseDeck v0.7.3</span>
+        <span className="font-mono text-[11px] text-[#8a8f98]">MuseDeck v0.8.3</span>
       </header>
 
       <div className="flex-1 overflow-y-auto px-6 py-6">
@@ -1143,7 +1143,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="flex items-center gap-2 font-medium text-[#111827]">
                       <span>软件版本与在线更新</span>
                       <span className="rounded-md bg-[#f4f4f5] px-2 py-0.5 font-mono text-[11px] text-[#52525b]">
-                        v0.7.3
+                        v0.8.3
                       </span>
                     </div>
                     <div className="mt-0.5 text-[11.5px] text-[#71717a]">
@@ -1368,9 +1368,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
               <div className="flex items-center justify-between gap-4 px-5 py-4">
                 <div>
-                  <div className="font-medium text-[#111827]">启动软件时自动挂起内嵌 Tailscale 永久域名</div>
+                  <div className="font-medium text-[#111827]">启动软件时自动恢复公网隧道连接</div>
                   <div className="mt-0.5 text-[11.5px] text-[#71717a]">
-                    纯用户态运行，完全退出 MuseDeck 时自动停止，不驻留系统服务
+                    根据你选择的模式自动重连内嵌 Tailscale 或自有服务器 SSH 隧道（若使用已有公网域名/自建 frp 则保持静态地址不覆盖）
                   </div>
                 </div>
                 <button

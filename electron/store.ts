@@ -155,16 +155,22 @@ export interface MuseConfig {
 
 export interface SshTunnelConfig {
   host: string;
+  sshPort?: number;
   user: string;
   keyPath: string;
   remotePort: number;
+  bindMode?: 'local_proxy' | 'public_port';
+  publicUrl?: string;
 }
+
+export type PublicAccessMode = 'tailscale' | 'ssh' | 'custom' | 'serveo' | 'cloudflared';
 
 export interface ControlApiConfig {
   port: number;
+  allowLanAccess?: boolean;
   token: string;
   tunnelUrl: string;
-  preferredTunnelMode?: 'tailscale' | 'serveo' | 'cloudflared' | 'ssh';
+  preferredTunnelMode?: PublicAccessMode;
   autoStartTunnel?: boolean;
   autoSyncToMuse?: boolean;
   sshTunnel?: SshTunnelConfig;
@@ -378,10 +384,39 @@ export class FmcStore {
           ...(parsed.userProfile || {})
         },
         activePresetId: parsed.activePresetId || 'preset-smart-default',
-        cliPresets:
-          Array.isArray(parsed.cliPresets) && parsed.cliPresets.length > 0
-            ? parsed.cliPresets
-            : base.cliPresets,
+        cliPresets: (() => {
+          const rawList =
+            Array.isArray(parsed.cliPresets) && parsed.cliPresets.length > 0
+              ? parsed.cliPresets
+              : base.cliPresets!;
+          const normalized: CliPresetGroup[] = [];
+          let hasSmart = false;
+          for (const item of rawList) {
+            if (item.id === 'preset-smart-default' || item.kind === 'smart') {
+              if (hasSmart) continue;
+              hasSmart = true;
+              normalized.unshift({
+                ...item,
+                id: 'preset-smart-default',
+                name: 'Muse 智能决策组',
+                kind: 'smart',
+                dispatchPolicy: 'muse_decide',
+                description: '全权交由 Muse 动态挑选 CLI、模型与思考等级（无固定分工限制）'
+              });
+            } else {
+              normalized.push({
+                ...item,
+                kind: 'custom',
+                dispatchPolicy: 'strict_custom',
+                description: item.description || '固定按此分组设定的各 CLI 模型与职能分工执行'
+              });
+            }
+          }
+          if (!hasSmart) {
+            normalized.unshift(base.cliPresets![0]);
+          }
+          return normalized;
+        })(),
         settings: { ...base.settings, ...(parsed.settings || {}) },
         workflow: { ...base.workflow, ...(parsed.workflow || {}) },
         feishu: { ...base.feishu, ...(parsed.feishu || {}) },

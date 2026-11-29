@@ -9,9 +9,12 @@ contextBridge.exposeInMainWorld('fmc', {
     ipcRenderer.invoke('muse:updateConfig', patch),
   updateControlApi: (patch: {
     tunnelUrl?: string;
+    preferredTunnelMode?: string;
+    allowLanAccess?: boolean;
     regenerateToken?: boolean;
     autoStartTunnel?: boolean;
     autoSyncToMuse?: boolean;
+    sshTunnel?: Record<string, unknown>;
   }) => ipcRenderer.invoke('controlApi:update', patch),
   setPermissionLevel: (level: 'ask_review' | 'default' | 'auto' | 'turbo') =>
     ipcRenderer.invoke('permission:set', level),
@@ -90,6 +93,7 @@ contextBridge.exposeInMainWorld('fmc', {
   refreshBenchmarks: () => ipcRenderer.invoke('benchmarks:refresh'),
   openPath: (targetPath: string) => ipcRenderer.invoke('shell:openPath', targetPath),
   pickDirectory: () => ipcRenderer.invoke('dialog:pickDirectory'),
+  pickFile: (options?: { title?: string }) => ipcRenderer.invoke('dialog:pickFile', options),
   dispatchTask: (req: Record<string, unknown>) => ipcRenderer.invoke('task:dispatch', req),
   cancelTask: (taskId: string) => ipcRenderer.invoke('task:cancel', taskId),
   getMuseBrief: () => ipcRenderer.invoke('muse:getBrief'),
@@ -137,6 +141,7 @@ contextBridge.exposeInMainWorld('fmc', {
   startServeoTunnel: () => ipcRenderer.invoke('tunnel:startServeo'),
   startTunnel: () => ipcRenderer.invoke('tunnel:start'),
   startSshTunnel: (cfg?: Record<string, unknown>) => ipcRenderer.invoke('tunnel:startSsh', cfg),
+  verifyPublicTunnel: (targetUrl?: string) => ipcRenderer.invoke('tunnel:verifyPublicUrl', targetUrl),
   stopTunnel: () => ipcRenderer.invoke('tunnel:stop'),
   openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', url),
 

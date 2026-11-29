@@ -18,9 +18,12 @@ export interface FmcApi {
   updateMuseConfig: (patch: { webUrl?: string; autoBriefSynced?: boolean }) => Promise<FmcState>;
   updateControlApi: (patch: {
     tunnelUrl?: string;
+    preferredTunnelMode?: import('./types').PublicAccessMode;
+    allowLanAccess?: boolean;
     regenerateToken?: boolean;
     autoStartTunnel?: boolean;
     autoSyncToMuse?: boolean;
+    sshTunnel?: Partial<import('./types').SshTunnelConfig>;
   }) => Promise<FmcState>;
   setPermissionLevel: (level: import('./types').PermissionLevel) => Promise<FmcState>;
   updateSettings: (patch: Partial<import('./types').AppSettings>) => Promise<FmcState>;
@@ -52,6 +55,7 @@ export interface FmcApi {
     name?: string;
     dispatchPolicy?: 'muse_decide' | 'strict_custom';
     description?: string;
+    autoPopulateByGroupName?: boolean;
   }) => Promise<FmcState>;
   updateWorkflowConfig: (patch: Partial<import('./types').WorkflowConfig>) => Promise<FmcState>;
   getWorkflowStatus: () => Promise<import('./types').WorkflowRunState>;
@@ -136,6 +140,7 @@ export interface FmcApi {
   refreshBenchmarks: () => Promise<import('./types').BenchmarkCache>;
   openPath: (targetPath: string) => Promise<boolean>;
   pickDirectory: () => Promise<string>;
+  pickFile: (options?: { title?: string }) => Promise<string>;
   dispatchTask: (req: {
     projectId: string;
     agentId: string;
@@ -211,7 +216,8 @@ export interface FmcApi {
   startTailscaleTunnel: () => Promise<TunnelStatusEvent>;
   startServeoTunnel: () => Promise<TunnelStatusEvent>;
   startTunnel: () => Promise<TunnelStatusEvent>;
-  startSshTunnel: (cfg?: Record<string, unknown>) => Promise<TunnelStatusEvent>;
+  startSshTunnel: (cfg?: Partial<import('./types').SshTunnelConfig>) => Promise<TunnelStatusEvent>;
+  verifyPublicTunnel: (targetUrl?: string) => Promise<import('./types').PublicTunnelVerifyResult>;
   stopTunnel: () => Promise<TunnelStatusEvent>;
   openExternal: (url: string) => Promise<boolean>;
 

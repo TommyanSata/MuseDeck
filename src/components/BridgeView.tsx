@@ -25,6 +25,7 @@ import {
   TunnelStatusEvent
 } from '../types';
 import { FeishuSetupGuide } from './FeishuSetupGuide';
+import { PublicAccessPanel } from './PublicAccessPanel';
 
 interface BridgeViewProps {
   state: FmcState;
@@ -155,14 +156,20 @@ export const BridgeView: React.FC<BridgeViewProps> = ({ state, feishuStatus }) =
           <span className="inline-flex items-center gap-1.5 rounded-md bg-[#f4f4f5] px-2 py-0.5 font-medium text-[#52525b]">
             <span
               className={`h-1.5 w-1.5 rounded-full ${
-                tunnelStatus.state === 'running'
+                tunnelStatus.state === 'running' || state.controlApi.preferredTunnelMode === 'custom'
                   ? 'bg-emerald-500'
                   : tunnelStatus.state === 'starting'
                     ? 'animate-pulse bg-amber-400'
                     : 'bg-[#a1a1aa]'
               }`}
             />
-            Tailscale {tunnelStatus.state === 'running' ? '443 在线' : '未开启'}
+            {state.controlApi.preferredTunnelMode === 'custom'
+              ? '自定义公网已配置'
+              : tunnelStatus.mode === 'ssh' && tunnelStatus.state === 'running'
+                ? '自有服务器 SSH 在线'
+                : tunnelStatus.state === 'running'
+                  ? '内置公网在线'
+                  : '公网未开启'}
           </span>
         </div>
       </header>
@@ -363,155 +370,19 @@ export const BridgeView: React.FC<BridgeViewProps> = ({ state, feishuStatus }) =
               </div>
             </section>
 
-            {/* Control API & Embedded Tailscale Card */}
+            {/* Control API & Multi-Mode Public Access Card */}
             <section className="rounded-2xl border border-[#eaecef] bg-white p-5">
               <h3 className="mb-3.5 text-[13.5px] font-semibold text-[#111827]">
-                本地控制 API 与内嵌 Tailscale
+                公网接入方式与本地控制 API（内置隧道 / 自有服务器 SSH / 自建反代）
               </h3>
-              <div className="space-y-3.5 text-[12.5px]">
-                <div>
-                  <label className="mb-1 block font-medium text-[#3f3f46]">API 地址</label>
-                  <div className="flex items-center gap-2 rounded-xl border border-[#f1f1f3] bg-[#fafafa] px-3 py-2 font-mono text-[11.5px] text-[#3f3f46]">
-                    <span className="flex-1 truncate">{apiBase}</span>
-                    <button
-                      onClick={() => void copy('api', apiBase)}
-                      className="text-[11.5px] font-sans font-medium text-[#111827] hover:underline"
-                    >
-                      {copied === 'api' ? '已复制' : '复制'}
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="mb-1 block font-medium text-[#3f3f46]">Bearer Token</label>
-                  <div className="flex items-center gap-2 rounded-xl border border-[#f1f1f3] bg-[#fafafa] px-3 py-2 font-mono text-[11.5px] text-[#3f3f46]">
-                    <KeyRound className="h-3.5 w-3.5 shrink-0 text-[#8a8f98]" />
-                    <span className="flex-1 truncate">{state.controlApi.token}</span>
-                    <button
-                      onClick={() => void copy('token', state.controlApi.token)}
-                      className="text-[11.5px] font-sans font-medium text-[#111827] hover:underline"
-                    >
-                      {copied === 'token' ? '已复制' : '复制'}
-                    </button>
-                    <button
-                      onClick={() => void window.fmc.updateControlApi({ regenerateToken: true })}
-                      className="text-[#8a8f98] transition-colors hover:text-[#111827]"
-                      title="重新生成 Token"
-                    >
-                      <RefreshCw className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <div className="mb-1 flex items-center justify-between">
-                    <label className="font-medium text-[#3f3f46]">公网永久域名 (Tailscale Funnel)</label>
-                    {tunnelStatus.state === 'running' && (
-                      <span className="text-[11px] font-medium text-emerald-600">永久域名在线</span>
-                    )}
-                  </div>
-                  <div className="flex gap-2">
-                    <input
-                      value={tunnelUrl}
-                      onChange={(e) => setTunnelUrl(e.target.value)}
-                      placeholder="https://fmc-hub.tailxxxx.ts.net"
-                      className="min-w-0 flex-1 rounded-xl border border-[#e4e4e7] bg-white px-3 py-2 font-mono text-[11.5px] text-[#111827] outline-none focus:border-[#18181b]"
-                    />
-                    <button
-                      onClick={() => void window.fmc.updateControlApi({ tunnelUrl })}
-                      className="rounded-xl border border-[#e4e4e7] bg-white px-3 py-2 text-[12px] font-medium text-[#3f3f46] transition-colors hover:bg-[#f4f4f5]"
-                    >
-                      保存
-                    </button>
-                    <button
-                      onClick={() => void handleToggleTunnel()}
-                      disabled={tunnelStatus.state === 'starting'}
-                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-[12px] font-medium text-white transition-colors disabled:opacity-60 ${
-                        tunnelStatus.state === 'running'
-                          ? 'bg-red-600 hover:bg-red-700'
-                          : 'bg-[#18181b] hover:bg-[#27272a]'
-                      }`}
-                      title="纯用户态内嵌 Tailscale，免装客户端、永久固定 443 域名"
-                    >
-                      {tunnelStatus.state === 'starting' ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : tunnelStatus.state === 'running' ? (
-                        <XCircle className="h-3.5 w-3.5" />
-                      ) : (
-                        <Cloud className="h-3.5 w-3.5" />
-                      )}
-                      {tunnelStatus.state === 'starting'
-                        ? '启动中'
-                        : tunnelStatus.state === 'running'
-                          ? '停止'
-                          : '启动永久域名'}
-                    </button>
-                  </div>
-
-                  {tunnelStatus.authUrl && tunnelStatus.state === 'starting' && (
-                    <div className="mt-2.5 rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-[11.5px] text-amber-950">
-                      <div className="font-semibold">正在等待浏览器完成一次性 Tailscale 网页授权：</div>
-                      <button
-                        onClick={() => void window.fmc.openExternal(tunnelStatus.authUrl!)}
-                        className="mt-1 break-all text-left font-mono text-[11px] font-medium text-[#111827] underline"
-                      >
-                        {tunnelStatus.authUrl}
-                      </button>
-                      <ol className="mt-2 list-decimal space-y-1 pl-4 text-[11px] leading-relaxed text-amber-900">
-                        <li>
-                          <strong>设备绑定页面（/a/...）</strong>：使用 Google / GitHub / Microsoft 登录免费账号，点击页面上的 <strong>Connect（连接设备）</strong> 按钮。
-                        </li>
-                        <li>
-                          <strong>开启 Funnel 公网转发（/f/funnel）</strong>：若随后再次弹出开启 Funnel 页面，点击 <strong>Enable Funnel</strong> 即可（如提示需先开 HTTPS，点击进入{' '}
-                          <button
-                            type="button"
-                            onClick={() => void window.fmc.openExternal('https://login.tailscale.com/admin/dns')}
-                            className="font-medium underline"
-                          >
-                            DNS 设置页
-                          </button>{' '}
-                          开启 MagicDNS 与 <strong>Enable HTTPS</strong>）。
-                        </li>
-                        <li>完成后无需手动复制，MuseDeck 会在几秒内自动获取并填入永久 <code>https://...ts.net</code> 域名。</li>
-                      </ol>
-                    </div>
-                  )}
-
-                  {tunnelStatus.state !== 'running' && !tunnelStatus.authUrl && (
-                    <div className="mt-2 rounded-xl border border-[#f1f1f3] bg-[#fafafa] px-3 py-2 text-[11px] leading-relaxed text-[#52525b]">
-                      首次点击「启动永久域名」会自动打开 Tailscale 网页：① 登录后点 <strong>Connect</strong> 绑定本机虚拟节点 → ② 若弹出 Funnel 确认页再点 <strong>Enable Funnel</strong> → ③ 自动生成永久 443 域名（免装客户端，以后静默秒连）。
-                    </div>
-                  )}
-
-                  {tunnelStatus.message && (
-                    <p
-                      className={`mt-1.5 text-[11.5px] ${
-                        tunnelStatus.state === 'error'
-                          ? 'text-red-600'
-                          : tunnelStatus.state === 'running'
-                            ? 'text-emerald-700'
-                            : 'text-[#71717a]'
-                      }`}
-                    >
-                      {tunnelStatus.message}
-                    </p>
-                  )}
-
-                  <div className="mt-3 border-t border-[#f1f1f3] pt-3 text-[11.5px] text-[#52525b]">
-                    <label className="inline-flex cursor-pointer items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={state.controlApi.autoStartTunnel !== false}
-                        onChange={(e) =>
-                          void window.fmc.updateControlApi({ autoStartTunnel: e.target.checked })
-                        }
-                        className="accent-[#18181b]"
-                      />
-                      启动 MuseDeck 时自动挂起内嵌 Tailscale 永久域名（退出应用自动关闭）
-                    </label>
-                  </div>
-                </div>
-              </div>
+              <PublicAccessPanel
+                state={state}
+                tunnelStatus={tunnelStatus}
+                onTunnelStatusChange={setTunnelStatus}
+                tunnelUrl={tunnelUrl}
+                onTunnelUrlChange={setTunnelUrl}
+                showTokenRow
+              />
             </section>
           </div>
 

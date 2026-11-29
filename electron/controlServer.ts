@@ -140,18 +140,27 @@ export function buildMuseBrief(
       ? '已开启（凡涉及联网搜索、查阅最新官方文档/SDK 变更、GitHub Issue、竞品网页分析与云端真实网页操作，优先由你在云端直接完成，零本地额度消耗；查清后再通过 POST /api/v1/research/save 落盘给本地 CLI 施工）'
       : '常规模式（按需使用你的云端联网能力辅助本地 CLI）';
 
+  const activePreset = (state.cliPresets || []).find(
+    (p) => p.id === (state.activePresetId || 'preset-smart-default')
+  );
+  const isSmartActive = !activePreset || activePreset.kind === 'smart';
+
   const enabledClis = clis
     .filter((c) => c.config.enabled)
     .map((c) => {
       const defProf = defaultCliProfile(c.id);
+      const tier = (c.config.costTier || defProf.costTier) === 'subscription' ? '订阅制' : '按量计费';
+      if (isSmartActive) {
+        const sampleModels = (c.models || []).slice(0, 6).join(', ') || '自动识别';
+        return `- \`${c.id}\` (${c.name}) | ${tier} | 可选模型池: \`${sampleModels}\` | 分工与模型全由 Muse 动态决策`;
+      }
       const rw = resolveRoleWeights(c.id, c.config);
       const roleStr =
         Object.entries(rw)
           .sort((a, b) => b[1] - a[1])
           .map(([role, w]) => `${role}(${w}/5)`)
           .join('、') || '通用开发(3/5)';
-      const tier = (c.config.costTier || defProf.costTier) === 'subscription' ? '订阅制' : '按量计费';
-      return `- \`${c.id}\` (${c.name}) | 职能权重: ${roleStr} | ${tier} | 模型: \`${c.config.defaultModel || 'default'}\``;
+      return `- \`${c.id}\` (${c.name}) | 固定职能权重: ${roleStr} | ${tier} | 固定模型: \`${c.config.defaultModel || 'default'}\``;
     })
     .join('\n');
 
@@ -161,14 +170,9 @@ export function buildMuseBrief(
       ? `\n## 1.5 用户身份与使用目的画像（派单与沟通时请贴合用户背景）\n- **职业 / 身份**: ${uProf.profession || '未指定'}\n- **核心用途**: ${(uProf.purposes || []).join('、') || '日常开发与自动化'}\n${uProf.customNote ? `- **补充说明**: ${uProf.customNote}\n` : ''}`
       : '';
 
-  const activePreset = (state.cliPresets || []).find(
-    (p) => p.id === (state.activePresetId || 'preset-smart-default')
-  );
-  const activePresetLine = activePreset
-    ? activePreset.dispatchPolicy === 'strict_custom'
-      ? `\n- **当前激活 CLI 编队组合**: \`${activePreset.name}\`（**用户自定义分工组 · 严格执行**——当用户选 C 当前预设时，请严格按照各已启用 CLI 设定的 \`defaultModel\`、思考等级与 \`职能权重\` 拆单分工；若用户在任务前选 A Muse 推荐，则允许动态覆盖模型！）`
-      : `\n- **当前激活 CLI 编队组合**: \`${activePreset.name}\`（**Muse 智能决策组**——请结合子任务难度、权威榜单与各 CLI 的 \`availableModels\` 动态为每个子任务挑选最优 CLI + 具体模型 + 思考等级！）`
-    : '';
+  const activePresetLine = isSmartActive
+    ? `\n- **当前激活编队模式**: \`🤖 Muse 智能决策组\`（**全由 Muse 决策 · 无固定分工限制**——请结合每次任务特点、权威评测榜单、实时额度与各已启用 CLI 的完整 \`availableModels\` 自主挑选每个子任务最优的 CLI + 模型 + 思考等级！）`
+    : `\n- **当前激活固定分组**: \`🛠️ ${activePreset.name}\`（**用户自定义固定分工组**——当用户在任务前选 C 当前预设时，请严格按下方各 CLI 锁定的固定模型与固定职能权重拆单；若用户选 A Muse 推荐，则由你动态覆盖最优模型！）`;
 
   const customPresets = (state.cliPresets || []).filter((p) => p.kind === 'custom');
   const customPresetsBlock =
@@ -176,25 +180,25 @@ export function buildMuseBrief(
       ? customPresets
           .map(
             (p) =>
-              `- 分组名：《${p.name}》 (ID: \`${p.id}\` | 策略: ${p.dispatchPolicy === 'strict_custom' ? '严格按预设分工' : '组内智能选型'}${p.description ? ` | 备注: ${p.description}` : ''}) → ${formatPresetCliSummary(p, state.cliConfigs)}`
+              `- 固定分组：《${p.name}》 (ID: \`${p.id}\`${p.description ? ` | 场景: ${p.description}` : ''}) → ${formatPresetCliSummary(p, state.cliConfigs)}`
           )
           .join('\n')
-      : '- （用户暂未保存自定义预设分组；若未命中自定义分组，系统会自动提供场景推荐作为 B 项兜底）';
+      : '- （用户暂未添加固定分组；若未命中固定分组，系统会自动提供场景推荐作为 B 项兜底）';
 
   return `# MuseDeck 本地多智能体调度协议 (Muse Supervisor Brief)
 
 你现在是我电脑本地 **MuseDeck** 的总控监督者（Supervisor & Evaluator）。
-当你收到我的开发需求时，请按各 CLI 的**职能与权重**智能分配任务，并在自动回推结果后进行凝练审阅与验收汇报：
+当你收到我的开发需求时，请先根据任务去我的「固定分组」里按分组名称匹配，在开工前给出 A(Muse推荐) / B(匹配固定分组) / C(当前预设) 三选一，并在结果回推后凝练审阅与汇报：
 
 ## 1. 控制接口信息
 - **Base URL**: \`${baseUrl}\`
 - **Authorization Header**: \`Authorization: Bearer ${state.controlApi.token}\`${activePresetLine}${userProfileBlock}
 ${baseUrl.includes('.ts.net') ? '- **公网说明**: 该 `.ts.net` 地址已开启 **Tailscale Funnel 公网 443 HTTPS 暴露**，**不需要**加入我的 Tailscale 内网，请直接用普通 HTTPS 请求访问（无需引导我批准入网）。\n' : ''}
 
-## 2. 当前已启用的本地 CLI 节点（按职能权重路由）
+## 2. 当前已启用的本地 CLI 节点${isSmartActive ? '（智能组：全由 Muse 动态分工选模型）' : `（固定分组《${activePreset.name}》：严格按固定模型与职能路由）`}
 ${enabledClis || '- (暂未勾选，请先在 MuseDeck 的 CLI 页面启用)'}
 
-### 2.1 用户已保存的自定义 CLI 预设分组（下发任务前优先按分组名称匹配！）
+### 2.1 用户已添加的固定分工分组（下发任务前优先按分组名称匹配！）
 ${customPresetsBlock}
 
 ## 2.5 你的双重核心特长：云端网页探路 + 悬念主动思考（拒绝只做传话筒）
@@ -347,17 +351,29 @@ export class ControlServer {
 
   start(): Promise<number> {
     return new Promise((resolve) => {
-      const port = this.store.getState().controlApi.port || 18787;
+      const apiCfg = this.store.getState().controlApi;
+      const port = apiCfg.port || 18787;
+      const bindHost = apiCfg.allowLanAccess ? '0.0.0.0' : '127.0.0.1';
       this.server = http.createServer((req, res) => {
         void this.handleRequest(req, res);
       });
       this.server.on('error', () => {
         resolve(port);
       });
-      this.server.listen(port, '127.0.0.1', () => {
+      this.server.listen(port, bindHost, () => {
         resolve(port);
       });
     });
+  }
+
+  async restart(): Promise<number> {
+    if (this.server) {
+      await new Promise<void>((r) => {
+        this.server?.close(() => r());
+      });
+      this.server = null;
+    }
+    return this.start();
   }
 
   stop(): void {
@@ -1016,24 +1032,50 @@ export class ControlServer {
           cliReasons: reasonsMap
         };
 
-        // Sync updated CLI snapshots into the active preset (and always keep smart preset updated when in smart mode)
+        // Sync updated CLI snapshots into a FIXED custom preset (never pollute pure Muse Smart Group!)
         const presets = Array.isArray(s.cliPresets) ? s.cliPresets : [];
         const activeId = s.activePresetId || 'preset-smart-default';
-        for (const p of presets) {
-          if (p.id === activeId || p.id === 'preset-smart-default') {
-            const snaps = { ...(p.cliSnapshots || {}) };
-            for (const [cid, cfg] of Object.entries(s.cliConfigs)) {
-              snaps[cid] = {
-                enabled: Boolean(cfg.enabled),
-                defaultModel: cfg.defaultModel || '',
-                reasoningEffort: cfg.reasoningEffort,
-                roleWeights: cfg.roleWeights ? { ...cfg.roleWeights } : undefined,
-                roles: cfg.roles ? [...cfg.roles] : undefined
-              };
-            }
-            p.cliSnapshots = snaps;
-            p.updatedAt = new Date().toISOString();
+        const buildSnaps = () => {
+          const snaps: Record<string, import('./store').CliPresetCliSnapshot> = {};
+          for (const [cid, cfg] of Object.entries(s.cliConfigs)) {
+            snaps[cid] = {
+              enabled: Boolean(cfg.enabled),
+              defaultModel: cfg.defaultModel || '',
+              reasoningEffort: cfg.reasoningEffort,
+              roleWeights: cfg.roleWeights ? { ...cfg.roleWeights } : undefined,
+              roles: cfg.roles ? [...cfg.roles] : undefined
+            };
           }
+          return snaps;
+        };
+        const activeObj = presets.find((p) => p.id === activeId);
+        if (activeObj && activeObj.kind === 'custom') {
+          activeObj.cliSnapshots = buildSnaps();
+          activeObj.dispatchPolicy = 'strict_custom';
+          activeObj.updatedAt = new Date().toISOString();
+        } else if (rawRecs.length > 1) {
+          // Recommended while on Smart Group: save/update a dedicated Fixed Group so Smart Group stays pure!
+          const requestedName =
+            (typeof body.presetName === 'string' && body.presetName.trim()) ||
+            `${(s.userProfile?.profession || '智能推荐').slice(0, 10)}固定组`;
+          let fixedTarget = presets.find((p) => p.kind === 'custom' && p.name === requestedName);
+          if (!fixedTarget) {
+            fixedTarget = {
+              id: `preset-${Date.now().toString(36).slice(-6)}`,
+              name: requestedName,
+              kind: 'custom',
+              dispatchPolicy: 'strict_custom',
+              description: summary || '由 Muse 结合职业与用途定制的固定分工组合',
+              cliSnapshots: buildSnaps(),
+              updatedAt: new Date().toISOString()
+            };
+            presets.push(fixedTarget);
+          } else {
+            fixedTarget.cliSnapshots = buildSnaps();
+            fixedTarget.dispatchPolicy = 'strict_custom';
+            fixedTarget.updatedAt = new Date().toISOString();
+          }
+          s.cliPresets = presets;
         }
       });
 

@@ -139,11 +139,15 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
   const [scannedModels, setScannedModels] = useState<string[]>([]);
   const [scanHint, setScanHint] = useState('');
 
-  // Preset Squad Saver Modal state
+  // Add Fixed Group Modal state
   const [showSavePresetModal, setShowSavePresetModal] = useState(false);
   const [newPresetName, setNewPresetName] = useState('');
-  const [newPresetPolicy, setNewPresetPolicy] = useState<'strict_custom' | 'muse_decide'>('strict_custom');
+  const [newPresetDesc, setNewPresetDesc] = useState('');
+  const [newPresetAutoInit, setNewPresetAutoInit] = useState(true);
   const [presetToast, setPresetToast] = useState('');
+
+  const activePresetObj = cliPresets.find((p) => p.id === activePresetId);
+  const isSmartGroupActive = !activePresetObj || activePresetObj.kind === 'smart';
 
   // Smart Role Recommendation Modal state (available anytime in CLI Manager!)
   const [showRecommendModal, setShowRecommendModal] = useState(false);
@@ -425,10 +429,18 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[13px] font-medium text-[#111827]">{cli.name}</span>
-              {cli.config.defaultModel && (
-                <span className="rounded-md bg-[#f4f4f5] px-1.5 py-0.5 font-mono text-[11px] text-[#52525b]">
-                  {cli.config.defaultModel}
-                </span>
+              {!compact && isSmartGroupActive ? (
+                cli.config.enabled && (
+                  <span className="rounded-md bg-[#f4f4f5] px-1.5 py-0.5 text-[10.5px] font-medium text-[#52525b]">
+                    🤖 全由 Muse 决策模型与分工
+                  </span>
+                )
+              ) : (
+                cli.config.defaultModel && (
+                  <span className="rounded-md bg-[#f4f4f5] px-1.5 py-0.5 font-mono text-[11px] text-[#52525b]">
+                    {cli.config.defaultModel}
+                  </span>
+                )
               )}
               {cli.config.authMode === 'api_key' && cli.config.apiKey && (
                 <span className="rounded-md border border-[#eaecef] bg-white px-1.5 py-0.5 text-[10.5px] font-medium text-[#52525b]">
@@ -444,28 +456,29 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
             <p className="mt-0.5 truncate font-mono text-[11px] text-[#8a8f98]">
               {cli.installed ? cli.executablePath : cli.installCmd}
             </p>
-            {(() => {
-              const rw = cli.config.roleWeights || {};
-              const activePairs = Object.entries(rw)
-                .filter(([, w]) => w > 0)
-                .sort((a, b) => b[1] - a[1]);
-              if (activePairs.length === 0) return null;
-              return (
-                <div className="mt-1 flex flex-wrap items-center gap-1">
-                  {activePairs.slice(0, 5).map(([role, w]) => (
-                    <span
-                      key={role}
-                      className="rounded bg-[#f4f4f5] px-1.5 py-0.2 text-[10px] font-medium text-[#3f3f46]"
-                    >
-                      {role} {w}/5
-                    </span>
-                  ))}
-                  {activePairs.length > 5 && (
-                    <span className="text-[10px] text-[#8a8f98]">+{activePairs.length - 5}</span>
-                  )}
-                </div>
-              );
-            })()}
+            {(!isSmartGroupActive || compact) &&
+              (() => {
+                const rw = cli.config.roleWeights || {};
+                const activePairs = Object.entries(rw)
+                  .filter(([, w]) => w > 0)
+                  .sort((a, b) => b[1] - a[1]);
+                if (activePairs.length === 0) return null;
+                return (
+                  <div className="mt-1 flex flex-wrap items-center gap-1">
+                    {activePairs.slice(0, 5).map(([role, w]) => (
+                      <span
+                        key={role}
+                        className="rounded bg-[#f4f4f5] px-1.5 py-0.2 text-[10px] font-medium text-[#3f3f46]"
+                      >
+                        {role} {w}/5
+                      </span>
+                    ))}
+                    {activePairs.length > 5 && (
+                      <span className="text-[10px] text-[#8a8f98]">+{activePairs.length - 5}</span>
+                    )}
+                  </div>
+                );
+              })()}
           </div>
         </div>
 
@@ -571,17 +584,19 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
             )}
           </div>
           <div className="flex items-center gap-2">
-            <button
-              onClick={() => {
-                setRecommendMsg('');
-                setShowRecommendModal(true);
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181b] px-2.5 py-1 text-[12px] font-medium text-white transition-colors hover:bg-[#27272a]"
-              title="根据你的职业与软件用途，让 Muse 智能推荐各 CLI 的职能分工与思考等级"
-            >
-              <Sparkles className="h-3.5 w-3.5 text-amber-400" />
-              智能职能推荐
-            </button>
+            {!isSmartGroupActive && (
+              <button
+                onClick={() => {
+                  setRecommendMsg('');
+                  setShowRecommendModal(true);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181b] px-2.5 py-1 text-[12px] font-medium text-white transition-colors hover:bg-[#27272a]"
+                title="结合你的职业与用途，智能推荐当前固定分组内各 CLI 的模型与职能"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+                智能推荐本组分工
+              </button>
+            )}
             <button
               onClick={() => void handleCheckUpdates()}
               disabled={checkingUpdates}
@@ -606,27 +621,13 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
         <div className={compact ? 'space-y-4' : 'mx-auto max-w-[940px] space-y-6'}>
           {!compact && (
             <div className="space-y-3">
-              {/* CLI Squad Presets Switcher: Smart Group vs User Custom Combinations */}
+              {/* CLI Squad Presets Switcher: Pure Muse Smart Group vs Fixed Custom Groups */}
               <section className="rounded-2xl border border-[#eaecef] bg-[#fafafa] p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Layers className="h-4 w-4 text-[#18181b]" />
-                    <span className="text-[13px] font-semibold text-[#111827]">
-                      预设编队组合（支持一键切换「Muse 智能决策组」与「自定义分工组合」）
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setNewPresetName('');
-                      setNewPresetPolicy('strict_custom');
-                      setShowSavePresetModal(true);
-                    }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[#18181b] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[#111827] transition-colors hover:bg-[#18181b] hover:text-white"
-                  >
-                    <BookmarkPlus className="h-3.5 w-3.5" />
-                    保存当前配置为新组合
-                  </button>
+                <div className="flex items-center gap-2">
+                  <Layers className="h-4 w-4 text-[#18181b]" />
+                  <span className="text-[13px] font-semibold text-[#111827]">
+                    编队模式与固定分组（智能组全由 Muse 决策；固定分组严格按你指定的模型与职能分工）
+                  </span>
                 </div>
 
                 <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -662,11 +663,11 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
                               presetId: preset.id
                             });
                             setPresetToast(
-                              preset.dispatchPolicy === 'strict_custom'
-                                ? `已切换至「${preset.name}」：Muse 将严格按此自定义组合的模型与职能权重分工！`
-                                : `已切换至「${preset.name}」：Muse 将根据子任务动态选择最优模型与分工！`
+                              isSmart
+                                ? '已切换至「🤖 Muse 智能决策组」：无需固定分工，所有模型与子任务分配全由 Muse 自动决策！'
+                                : `已切换至固定分组「🛠️ ${preset.name}」：将严格按下方各 CLI 的固定模型与职能分工执行！`
                             );
-                            setTimeout(() => setPresetToast(''), 5000);
+                            setTimeout(() => setPresetToast(''), 4500);
                           }}
                           className="inline-flex items-center gap-1.5 text-left"
                         >
@@ -679,7 +680,7 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
                                 : 'bg-[#f4f4f5] text-[#71717a]'
                             }`}
                           >
-                            {preset.dispatchPolicy === 'strict_custom' ? '固定分工' : 'Muse 选模型'}
+                            {isSmart ? '全由 Muse 决策' : '固定分工'}
                           </span>
                         </button>
                         {!isSmart && (
@@ -687,7 +688,7 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
                             type="button"
                             onClick={async (e) => {
                               e.stopPropagation();
-                              if (!window.confirm(`确定删除预设组合「${preset.name}」吗？`)) return;
+                              if (!window.confirm(`确定删除固定分组「${preset.name}」吗？`)) return;
                               await window.fmc.mutateCliPreset({
                                 action: 'delete',
                                 presetId: preset.id
@@ -698,7 +699,7 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
                                 ? 'text-white/70 hover:bg-white/20 hover:text-white'
                                 : 'text-[#a1a1aa] hover:bg-red-50 hover:text-red-600'
                             }`}
-                            title="删除此预设组合"
+                            title="删除此固定分组"
                           >
                             <X className="h-3 w-3" />
                           </button>
@@ -706,40 +707,50 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
                       </div>
                     );
                   })}
+
+                  {/* Direct "+ 添加固定分组" button right next to group pills */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewPresetName('');
+                      setNewPresetDesc('');
+                      setNewPresetAutoInit(true);
+                      setShowSavePresetModal(true);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-xl border border-dashed border-[#18181b]/55 bg-white px-3 py-1.5 text-[12px] font-medium text-[#111827] transition-all hover:border-solid hover:border-[#18181b] hover:bg-[#18181b] hover:text-white"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    添加固定分组
+                  </button>
                 </div>
 
-                {/* Active Preset Policy Toggle */}
-                {(() => {
-                  const curPreset = cliPresets.find((p) => p.id === activePresetId);
-                  if (!curPreset) return null;
-                  return (
-                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#e4e4e7]/70 pt-2.5 text-[11.5px] text-[#52525b]">
+                {/* Clear Active Mode Description (Pure Muse vs Fixed Group) */}
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#e4e4e7]/70 pt-2.5 text-[11.5px] text-[#52525b]">
+                  {isSmartGroupActive ? (
+                    <span>
+                      当前生效：<strong>🤖 Muse 智能决策组</strong> —{' '}
+                      全权交由 Muse 根据任务特点、实时额度与评测榜单动态选择 CLI、模型与思考等级（无需配置固定分工；下方仅需勾选哪些已装 CLI 参与调度）
+                    </span>
+                  ) : (
+                    <>
                       <span>
-                        当前生效：<strong>{curPreset.name}</strong> —{' '}
-                        {curPreset.dispatchPolicy === 'strict_custom'
-                          ? 'Muse 严格按下方各 CLI 设定的模型与职能权重派单（适合精细固定分工）'
-                          : 'Muse 结合下方职能倾向，按子任务难度从可用模型池动态选模型（适合智能省心）'}
+                        当前生效：<strong>🛠️ {activePresetObj?.name}（固定分工）</strong> —{' '}
+                        严格按下方你为各 CLI 锁定的模型、思考等级与职能权重派单（修改任意 CLI 配置自动存入本分组；发任务前也会按分组名自动匹配推荐）
                       </span>
                       <button
                         type="button"
-                        onClick={async () => {
-                          const nextPol =
-                            curPreset.dispatchPolicy === 'strict_custom'
-                              ? 'muse_decide'
-                              : 'strict_custom';
-                          await window.fmc.mutateCliPreset({
-                            action: 'update_current',
-                            presetId: curPreset.id,
-                            dispatchPolicy: nextPol
-                          });
+                        onClick={() => {
+                          setRecommendMsg('');
+                          setShowRecommendModal(true);
                         }}
-                        className="rounded-lg border border-[#e4e4e7] bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#111827] hover:bg-[#f4f4f5]"
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#e4e4e7] bg-white px-2.5 py-0.5 text-[11px] font-medium text-[#111827] hover:bg-[#f4f4f5]"
                       >
-                        切换为：{curPreset.dispatchPolicy === 'strict_custom' ? '允许 Muse 动态选模型' : '固定按我设定的模型分工'}
+                        <Sparkles className="h-3 w-3 text-amber-500" />
+                        智能推荐本组分工
                       </button>
-                    </div>
-                  );
-                })()}
+                    </>
+                  )}
+                </div>
 
                 {presetToast && (
                   <div className="mt-2 rounded-lg bg-emerald-50 px-3 py-1.5 text-[11px] font-medium text-emerald-900 ring-1 ring-emerald-200">
@@ -748,7 +759,7 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
                 )}
               </section>
 
-              {userProfile?.lastRecommendationSummary && (
+              {!isSmartGroupActive && userProfile?.lastRecommendationSummary && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200/80 bg-emerald-50/60 px-3.5 py-2 text-[11.5px] text-emerald-950">
                   <span>✨ {userProfile.lastRecommendationSummary}</span>
                   <button
@@ -1023,9 +1034,34 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
                 </>
               )}
 
+              {!compact && isSmartGroupActive ? (
+                <div className="rounded-xl border border-[#e4e4e7] bg-[#fafafa] p-3.5 text-[11.5px] leading-relaxed text-[#3f3f46]">
+                  <div className="font-semibold text-[#111827]">
+                    🤖 当前处于「Muse 智能决策组」（全由 Muse 动态决策）
+                  </div>
+                  <p className="mt-1 text-[#52525b]">
+                    智能组模式下无需为单个 CLI 绑定固定模型或固定职能权重，Muse 会根据每次任务的真实需求与剩余额度从可用模型池中动态择优。如需锁定某套固定模型与分工，请添加或切换到「固定分组」。
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingCli(null);
+                      setNewPresetName('');
+                      setNewPresetDesc('');
+                      setNewPresetAutoInit(true);
+                      setShowSavePresetModal(true);
+                    }}
+                    className="mt-2 inline-flex items-center gap-1 rounded-lg bg-[#18181b] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#27272a]"
+                  >
+                    <Plus className="h-3 w-3" />
+                    去添加固定分组
+                  </button>
+                </div>
+              ) : (
+                <>
               <div>
                 <div className="mb-1 flex items-center justify-between">
-                  <label className="font-medium text-[#3f3f46]">调度时默认模型</label>
+                  <label className="font-medium text-[#3f3f46]">固定模型（本分组内使用）</label>
                   <button
                     type="button"
                     onClick={() => void handleScanModels()}
@@ -1269,6 +1305,8 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
                   )}
                 </div>
               </div>
+                </>
+              )}
 
               <div>
                 <div className="mb-1.5 flex items-center justify-between">
@@ -1541,13 +1579,13 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
         </div>
       )}
 
-      {/* Save New Custom Preset Squad Modal */}
+      {/* Create New Fixed Group Modal */}
       {showSavePresetModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4 backdrop-blur-[1px]">
           <div className="w-full max-w-md rounded-2xl border border-[#e4e4e7] bg-white p-5 shadow-popover">
             <div className="mb-3 flex items-center justify-between">
               <h3 className="text-[14px] font-semibold text-[#111827]">
-                保存当前 CLI 配置为新预设组合
+                🛠️ 添加固定分工分组
               </h3>
               <button
                 onClick={() => setShowSavePresetModal(false)}
@@ -1556,53 +1594,83 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="space-y-3 text-[12.5px]">
-              <p className="text-[11.5px] text-[#52525b]">
-                将保存当前所有 CLI 的启用开关、默认模型、思考等级与职能权重，方便你随时在「Muse 智能组」与多套自定义组合之间一键切换。
+            <div className="space-y-3.5 text-[12.5px]">
+              <p className="text-[11.5px] leading-relaxed text-[#52525b]">
+                固定分组用于锁定每个 CLI 的<strong>具体模型、思考等级与固定职能权重</strong>。当你下发新任务时，Muse 会优先按分组名称自动匹配并放到任务前的 <strong>B 项（用户预设推荐）</strong>供你一键选择！
               </p>
+
               <div>
-                <label className="mb-1 block font-medium text-[#3f3f46]">预设组合名称</label>
+                <label className="mb-1.5 block font-medium text-[#3f3f46]">
+                  固定分组名称（点选快捷词或直接输入）
+                </label>
+                <div className="mb-2 flex flex-wrap gap-1.5">
+                  {['科研论文组', '前端冲刺组', '性价比组合', '深度架构攻坚组'].map((tag) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => setNewPresetName(tag)}
+                      className={`rounded-lg border px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                        newPresetName === tag
+                          ? 'border-[#18181b] bg-[#18181b] text-white'
+                          : 'border-[#e4e4e7] bg-[#fafafa] text-[#52525b] hover:bg-[#f4f4f5] hover:text-[#111827]'
+                      }`}
+                    >
+                      {tag}
+                    </button>
+                  ))}
+                </div>
                 <input
                   autoFocus
                   value={newPresetName}
                   onChange={(e) => setNewPresetName(e.target.value)}
-                  placeholder="例如：科研攻坚组 / 日常省钱组合 / 全栈主力分工"
+                  placeholder="例如：科研论文绘图组 / 前端组件开发组 / 日常省钱组合"
                   className="w-full rounded-xl border border-[#e4e4e7] px-3 py-2 text-[12px] text-[#111827] outline-none focus:border-[#18181b]"
                 />
               </div>
+
               <div>
-                <label className="mb-1.5 block font-medium text-[#3f3f46]">该组合下的 Muse 调度方式</label>
+                <label className="mb-1 block font-medium text-[#3f3f46]">适用场景关键词（可选，辅助自动匹配）</label>
+                <input
+                  value={newPresetDesc}
+                  onChange={(e) => setNewPresetDesc(e.target.value)}
+                  placeholder="例如：论文图表、Python 数据处理、LaTeX 排版"
+                  className="w-full rounded-xl border border-[#e4e4e7] px-3 py-1.5 text-[12px] text-[#111827] outline-none focus:border-[#18181b]"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1.5 block font-medium text-[#3f3f46]">初始固定分工配置方式</label>
                 <div className="space-y-1.5">
                   <button
                     type="button"
-                    onClick={() => setNewPresetPolicy('strict_custom')}
+                    onClick={() => setNewPresetAutoInit(true)}
                     className={`w-full rounded-xl border p-2.5 text-left transition-colors ${
-                      newPresetPolicy === 'strict_custom'
+                      newPresetAutoInit
                         ? 'border-[#18181b] bg-[#fafafa]'
                         : 'border-[#eaecef] hover:bg-[#fafafa]'
                     }`}
                   >
                     <div className="text-[12px] font-semibold text-[#111827]">
-                      🛠️ 严格按此自定义组合分工（推荐）
+                      ✨ 按分组名称智能预填初始分工（推荐）
                     </div>
                     <div className="mt-0.5 text-[11px] text-[#71717a]">
-                      锁定使用你在此组合里为每个 CLI 指定的模型、思考等级与职能权重进行拆单派发
+                      结合分组名称与画像自动为各 CLI 预填契合的模型与职能权重，进入后可随时微调
                     </div>
                   </button>
                   <button
                     type="button"
-                    onClick={() => setNewPresetPolicy('muse_decide')}
+                    onClick={() => setNewPresetAutoInit(false)}
                     className={`w-full rounded-xl border p-2.5 text-left transition-colors ${
-                      newPresetPolicy === 'muse_decide'
+                      !newPresetAutoInit
                         ? 'border-[#18181b] bg-[#fafafa]'
                         : 'border-[#eaecef] hover:bg-[#fafafa]'
                     }`}
                   >
                     <div className="text-[12px] font-semibold text-[#111827]">
-                      🤖 参考此组合职能 + 允许 Muse 动态选模型
+                      ⚙️ 创建后我自己逐个配置固定模型与职能
                     </div>
                     <div className="mt-0.5 text-[11px] text-[#71717a]">
-                      沿用此组合启用的 CLI 与职能倾向，但允许 Muse 按子任务难度从模型池动态选模型
+                      创建并立即切入该固定分组，在下方列表逐个点击 CLI「配置」设定固定分工
                     </div>
                   </button>
                 </div>
@@ -1619,19 +1687,24 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
               <button
                 type="button"
                 onClick={async () => {
-                  const name = newPresetName.trim() || `自定义组合 ${cliPresets.length}`;
+                  const customCount = cliPresets.filter((p) => p.kind === 'custom').length + 1;
+                  const name = newPresetName.trim() || `固定分组 ${customCount}`;
                   await window.fmc.mutateCliPreset({
                     action: 'save_new',
                     name,
-                    dispatchPolicy: newPresetPolicy
+                    description: newPresetDesc.trim(),
+                    dispatchPolicy: 'strict_custom',
+                    autoPopulateByGroupName: newPresetAutoInit
                   });
                   setShowSavePresetModal(false);
-                  setPresetToast(`✅ 已保存并激活预设组合：「${name}」`);
-                  setTimeout(() => setPresetToast(''), 4000);
+                  setPresetToast(
+                    `✅ 已创建并进入固定分组「🛠️ ${name}」——现在你可以随时点击下方任意 CLI 的「配置」微调固定模型与职能！`
+                  );
+                  setTimeout(() => setPresetToast(''), 5000);
                 }}
                 className="rounded-xl bg-[#18181b] px-4 py-1.5 text-[12px] font-medium text-white hover:bg-[#27272a]"
               >
-                保存组合
+                创建并进入固定分组
               </button>
             </div>
           </div>
