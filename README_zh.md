@@ -20,6 +20,30 @@
 
 ---
 
+## 界面预览
+
+### 1. Muse 总管原生指挥台 & A/B/C 三选一审批卡片
+> 原生桌面对话流支持 Markdown/代码块排版、与手机飞书同步的 **A/B/C 模型分工审批卡片**、像素小人动态舞台，以及右侧「未决议题池 + 云端调研情报 + 调度记录」实时概览。
+
+![Muse 总管原生指挥台](docs/screenshots/01-muse-command-deck.png)
+
+### 2. 多 CLI 雷达、Muse 智能决策组与工作细分固定分组
+> 统一管理 `Claude Code`、`Codex`、`Gemini CLI`、`Antigravity CLI`、`OpenCode`、`DeepSeek` 等本地 CLI；自由切换「**Muse 智能决策组**（支持扫模型并确认模型池范围）」与「**自定义工作固定分组**」，顶部常驻全局用户画像。
+
+![多 CLI 雷达与智能分组](docs/screenshots/02-cli-radar-smart-groups.png)
+
+### 3. 飞书长连接桥接 & 多种公网接入方案
+> 内置飞书开放平台 6 步实景高亮指引；支持内置 Tailscale/Serveo 永久域名、自有 VPS SSH 反向穿透以及 frp/Cloudflare/DDNS 自建公网，右侧实时生成 Muse 监督接入协议。
+
+![飞书与公网桥接](docs/screenshots/03-feishu-public-access.png)
+
+### 4. 4 维智能路由权重与自治工作流护栏
+> 精确到 1% 的四维权重滑块（能力 / 价格 / 剩余额度 / 响应速度）、三种审阅验收策略、最大自动返工轮次与单次需求 Token 预算熔断护栏。
+
+![智能路由与工作流护栏](docs/screenshots/04-settings-routing-benchmarks.png)
+
+---
+
 ## 为什么选择 MuseDeck？
 
 现在很多开发者同时在本地使用多个 AI 编程 CLI——`Claude Code`、`Codex`、`Gemini CLI`、`Antigravity CLI (agy)`、`Pi`、`OpenCode`、`DeepSeek`、`Kimi`——但每个工具的模型强项、限额节奏和计费方式各不相同。
