@@ -49,6 +49,9 @@ contextBridge.exposeInMainWorld('fmc', {
   openDataDir: () => ipcRenderer.invoke('shell:openDataDir'),
   sendMuseChat: (text: string) => ipcRenderer.invoke('muse:sendChat', text),
   readMuseMessages: () => ipcRenderer.invoke('muse:readMessages'),
+  getMuseActivity: () => ipcRenderer.invoke('muse:getActivity'),
+  startMuseVoice: () => ipcRenderer.invoke('muse:voiceStart'),
+  stopMuseVoice: (cancel?: boolean) => ipcRenderer.invoke('muse:voiceStop', cancel),
   clickMuseAction: (actionId: string) => ipcRenderer.invoke('muse:clickAction', actionId),
   saveMediaFile: (url: string, suggestedName?: string) =>
     ipcRenderer.invoke('muse:saveMediaFile', url, suggestedName),
@@ -178,6 +181,20 @@ contextBridge.exposeInMainWorld('fmc', {
     ipcRenderer.invoke('mddocs:sendToFeishu', docId, mode),
   deleteMdDoc: (docId: string) => ipcRenderer.invoke('mddocs:delete', docId),
   openMuseMdCard: (domId: string) => ipcRenderer.invoke('mddocs:openCardInMuse', domId),
+
+  // Mobile Direct Workbench (/m PWA pairing & device management)
+  getMobilePairingInfo: (options?: { regenerate?: boolean }) =>
+    ipcRenderer.invoke('mobile:getPairingInfo', options),
+  updateMobileConfig: (patch: { preferredMode?: string; enabled?: boolean; customPasscode?: string }) =>
+    ipcRenderer.invoke('mobile:updateConfig', patch),
+  revokeMobileDevice: (deviceId: string) => ipcRenderer.invoke('mobile:revokeDevice', deviceId),
+  sendArtifactToCli: (payload: {
+    kind: 'space' | 'md';
+    id: string;
+    projectId?: string;
+    agentId: string;
+    instruction?: string;
+  }) => ipcRenderer.invoke('artifacts:sendToCli', payload),
 
   // Event subscriptions from Main Process
   onEvent: (channel: string, cb: (payload: unknown) => void) => {

@@ -25,6 +25,7 @@ import {
   TunnelStatusEvent
 } from '../types';
 import { FeishuSetupGuide } from './FeishuSetupGuide';
+import { MobilePairCard } from './MobilePairCard';
 import { PublicAccessPanel } from './PublicAccessPanel';
 
 interface BridgeViewProps {
@@ -143,15 +144,23 @@ export const BridgeView: React.FC<BridgeViewProps> = ({ state, feishuStatus }) =
     <div className="flex h-full flex-col overflow-hidden bg-white">
       {/* Slim Top Header */}
       <header className="flex h-11 shrink-0 items-center justify-between border-b border-[#eaecef] bg-white px-5">
-        <h2 className="text-[13.5px] font-semibold text-[#111827]">飞书 & Muse 桥接</h2>
+        <h2 className="text-[13.5px] font-semibold text-[#111827]">手机直连 (/m) & 飞书桥接</h2>
         <div className="flex items-center gap-2 text-[11.5px]">
+          <span className="inline-flex items-center gap-1.5 rounded-md bg-[#f4f4f5] px-2 py-0.5 font-medium text-[#52525b]">
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                (state.mobile?.pairedDevices?.length || 0) > 0 ? 'bg-emerald-500' : 'bg-[#a1a1aa]'
+              }`}
+            />
+            手机 /m {(state.mobile?.pairedDevices?.length || 0) > 0 ? `已绑 ${state.mobile?.pairedDevices?.length} 台` : '待扫码'}
+          </span>
           <span className="inline-flex items-center gap-1.5 rounded-md bg-[#f4f4f5] px-2 py-0.5 font-medium text-[#52525b]">
             <span
               className={`h-1.5 w-1.5 rounded-full ${
                 feishuStatus.state === 'connected' ? 'bg-emerald-500' : 'bg-[#a1a1aa]'
               }`}
             />
-            飞书 {feishuStatus.state === 'connected' ? '在线' : '未连接'}
+            飞书 {feishuStatus.state === 'connected' ? '在线' : '可选未连'}
           </span>
           <span className="inline-flex items-center gap-1.5 rounded-md bg-[#f4f4f5] px-2 py-0.5 font-medium text-[#52525b]">
             <span
@@ -177,12 +186,20 @@ export const BridgeView: React.FC<BridgeViewProps> = ({ state, feishuStatus }) =
       {/* Main Content */}
       <div className="flex-1 overflow-y-auto px-6 py-6">
         <div className="mx-auto grid max-w-[1120px] grid-cols-12 gap-5">
-          {/* Left Column: Feishu + Control API & Tailscale */}
+          {/* Left Column: Mobile Direct (/m) + Feishu (Optional) + Control API & Tailscale */}
           <div className="col-span-12 space-y-5 lg:col-span-5">
-            {/* Feishu WebSocket Card */}
+            {/* MuseDeck Mobile Direct (/m PWA) Card */}
+            <MobilePairCard state={state} compact />
+
+            {/* Feishu WebSocket Card (Optional / Lock-Screen Push Channel) */}
             <section className="rounded-2xl border border-[#eaecef] bg-white p-5">
               <div className="mb-4 flex items-center justify-between gap-2">
-                <h3 className="text-[13.5px] font-semibold text-[#111827]">飞书 WebSocket 长连接</h3>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-[13.5px] font-semibold text-[#111827]">飞书 WebSocket 长连接</h3>
+                  <span className="rounded bg-[#f4f4f5] px-1.5 py-0.5 text-[10px] font-medium text-[#71717a]">
+                    可选 · 锁屏强提醒
+                  </span>
+                </div>
                 <div className="flex items-center gap-2">
                   <button
                     onClick={() => setShowGuide(true)}

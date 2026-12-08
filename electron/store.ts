@@ -35,6 +35,7 @@ export interface WorkflowConfig {
   userHabits?: string[];
   autoFetchBenchmarks?: boolean;
   cloudResearchFirst?: boolean;
+  autonomousThinkingEnabled?: boolean;
   proactivePushEnabled?: boolean;
   quietHoursEnabled?: boolean;
   quietHoursStart?: string;
@@ -103,6 +104,23 @@ export interface FeishuConfig {
   lastSenderOpenId?: string;
   lastPingMessage?: string;
   allowOpenIds: string[];
+}
+
+export type MobileAccessMode = 'mobile_web' | 'feishu' | 'both';
+
+export interface MobilePairedDevice {
+  id: string;
+  name: string;
+  token: string;
+  createdAt: string;
+  lastSeenAt: string;
+}
+
+export interface MobileConfig {
+  preferredMode: MobileAccessMode;
+  enabled: boolean;
+  customPasscode?: string;
+  pairedDevices: MobilePairedDevice[];
 }
 
 export interface ModelCapabilityProfile {
@@ -245,6 +263,7 @@ export interface FmcState {
   settings: AppSettings;
   workflow: WorkflowConfig;
   feishu: FeishuConfig;
+  mobile: MobileConfig;
   muse: MuseConfig;
   controlApi: ControlApiConfig;
   cliConfigs: Record<string, CliUserConfig>;
@@ -296,6 +315,7 @@ function defaultState(): FmcState {
       userHabits: [],
       autoFetchBenchmarks: true,
       cloudResearchFirst: true,
+      autonomousThinkingEnabled: true,
       proactivePushEnabled: true,
       quietHoursEnabled: true,
       quietHoursStart: '23:00',
@@ -310,6 +330,11 @@ function defaultState(): FmcState {
       appSecret: '',
       verified: false,
       allowOpenIds: []
+    },
+    mobile: {
+      preferredMode: 'mobile_web',
+      enabled: true,
+      pairedDevices: []
     },
     muse: {
       webUrl: 'https://muse.ai',
@@ -424,6 +449,19 @@ export class FmcStore {
         settings: { ...base.settings, ...(parsed.settings || {}) },
         workflow: { ...base.workflow, ...(parsed.workflow || {}) },
         feishu: { ...base.feishu, ...(parsed.feishu || {}) },
+        mobile: {
+          preferredMode:
+            parsed.mobile?.preferredMode ||
+            (parsed.feishu?.verified ? 'feishu' : 'mobile_web'),
+          enabled: parsed.mobile?.enabled !== false,
+          customPasscode:
+            typeof parsed.mobile?.customPasscode === 'string'
+              ? parsed.mobile.customPasscode.trim()
+              : '',
+          pairedDevices: Array.isArray(parsed.mobile?.pairedDevices)
+            ? parsed.mobile!.pairedDevices
+            : []
+        },
         muse: { ...base.muse, ...(parsed.muse || {}) },
         controlApi: { ...base.controlApi, ...(parsed.controlApi || {}) },
         cliConfigs: { ...base.cliConfigs, ...(parsed.cliConfigs || {}) },

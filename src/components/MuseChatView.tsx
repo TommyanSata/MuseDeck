@@ -18,11 +18,14 @@ import {
   Loader2,
   Maximize2,
   MessageSquare,
+  Mic,
   PanelRight,
   Plus,
   Radio,
   Send,
+  Smartphone,
   Sparkles,
+  Square,
   Terminal,
   Trash2,
   X,
@@ -32,6 +35,7 @@ import {
   DetectedCli,
   FeishuStatusEvent,
   FmcState,
+  MuseActivityTrace,
   MuseChatMessage,
   PermissionLevel,
   PublishedMdDocItem,
@@ -40,6 +44,7 @@ import {
   WorkflowRunState
 } from '../types';
 import { EmbeddedBrowserSlot } from './EmbeddedBrowserSlot';
+import { MobilePairCard } from './MobilePairCard';
 import { MusePixelStage } from './MusePixelStage';
 import { PermissionMenu } from './PermissionMenu';
 
@@ -318,6 +323,28 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
 }) => {
   const [viewMode, setViewMode] = useState<'native' | 'web'>('native');
   const [showInspector, setShowInspector] = useState(true);
+  const [rightWidth, setRightWidth] = useState<number>(() => {
+    try {
+      const saved = Number.parseInt(window.localStorage.getItem('musedeck:right-sidebar-width') || '', 10);
+      if (Number.isFinite(saved) && saved >= 236 && saved <= 460) return saved;
+    } catch {
+      // ignore
+    }
+    return 296;
+  });
+  const [draggingRight, setDraggingRight] = useState(false);
+  const [showAllFiles, setShowAllFiles] = useState(false);
+  const [showAllBgTasks, setShowAllBgTasks] = useState(false);
+  const [showMobilePairModal, setShowMobilePairModal] = useState(false);
+  const [sendToCliTarget, setSendToCliTarget] = useState<{
+    kind: 'space' | 'md';
+    id: string;
+    title: string;
+  } | null>(null);
+  const [sendCliProjectId, setSendCliProjectId] = useState('');
+  const [sendCliAgentId, setSendCliAgentId] = useState('');
+  const [sendCliInstruction, setSendCliInstruction] = useState('');
+  const [sendingToCli, setSendingToCli] = useState(false);
   const [messages, setMessages] = useState<MuseChatMessage[]>(() => cachedNativeMessages);
   const [lightboxImg, setLightboxImg] = useState<{ src: string; alt?: string } | null>(null);
   const [saveTip, setSaveTip] = useState('');
@@ -353,7 +380,184 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
   const [readingMdDoc, setReadingMdDoc] = useState<{ doc: PublishedMdDocItem; content: string } | null>(null);
   const [mdBusyId, setMdBusyId] = useState('');
   const [mdTip, setMdTip] = useState('');
+  const [activity, setActivity] = useState<MuseActivityTrace | null>(null);
+  const [activityExpanded, setActivityExpanded] = useState(true);
+  const [activityNow, setActivityNow] = useState(() => Date.now());
+  const lastActivityRunRef = useRef('');
+  const [voiceRecording, setVoiceRecording] = useState(false);
+  const [voiceBusy, setVoiceBusy] = useState(false);
+  const [voiceSec, setVoiceSec] = useState(0);
+  const [voiceTip, setVoiceTip] = useState('');
   const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    void window.fmc.getMuseActivity().then((tr) => {
+      if (tr) {
+        setActivity(tr);
+        lastActivityRunRef.current = tr.runId;
+        setActivityExpanded(tr.active);
+      }
+    }).catch(() => {});
+    const offActivity = window.fmc.onEvent('muse:activity', (payload) => {
+      const tr = payload as MuseActivityTrace | null;
+      if (!tr) return;
+      setActivity(tr);
+      if (tr.runId !== lastActivityRunRef.current) {
+        lastActivityRunRef.current = tr.runId;
+        setActivityExpanded(true);
+      } else if (!tr.active) {
+        setActivityExpanded(false);
+        // Immediately pull fresh Muse messages (and once more 1.2s later in case Muse finishes mounting the bubble slightly after spinner stops)
+        const pullFresh = () =>
+          void window.fmc.readMuseMessages().then((res) => {
+            if (res?.messages?.length) {
+              cachedNativeMessages = res.messages;
+              setMessages(res.messages);
+            }
+          }).catch(() => {});
+        pullFresh();
+        window.setTimeout(pullFresh, 1200);
+      }
+    });
+    return () => offActivity();
+  }, []);
+
+  useEffect(() => {
+    if (!activity?.active) return;
+    const t = window.setInterval(() => setActivityNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [activity?.active]);
+
+  useEffect(() => {
+    if (!voiceRecording) {
+      setVoiceSec(0);
+      return;
+    }
+    const t = window.setInterval(() => setVoiceSec((s) => s + 1), 1000);
+    return () => window.clearInterval(t);
+  }, [voiceRecording]);
+
+  const handleToggleVoice = async () => {
+    if (voiceBusy) return;
+    if (!voiceRecording) {
+      setVoiceBusy(true);
+      setVoiceTip('');
+      try {
+        const res = await window.fmc.startMuseVoice();
+        if (res.ok) {
+          setVoiceRecording(true);
+        } else {
+          setVoiceTip(res.message);
+          setTimeout(() => setVoiceTip(''), 4000);
+        }
+      } finally {
+        setVoiceBusy(false);
+      }
+      return;
+    }
+    setVoiceBusy(true);
+    try {
+      const res = await window.fmc.stopMuseVoice(false);
+      setVoiceRecording(false);
+      if (res.transcript && !res.autoSent) {
+        setInput((prev) => (prev ? `${prev} ${res.transcript}` : res.transcript || ''));
+      }
+      if (res.message) {
+        setVoiceTip(res.message);
+        setTimeout(() => setVoiceTip(''), 3200);
+      }
+    } finally {
+      setVoiceBusy(false);
+    }
+  };
+
+  const handleCancelVoice = async () => {
+    if (!voiceRecording || voiceBusy) return;
+    setVoiceBusy(true);
+    try {
+      await window.fmc.stopMuseVoice(true);
+      setVoiceRecording(false);
+      setVoiceTip('已取消本次语音录制');
+      setTimeout(() => setVoiceTip(''), 2500);
+    } finally {
+      setVoiceBusy(false);
+    }
+  };
+
+  const handleStartResizeRight = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = rightWidth;
+    setDraggingRight(true);
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    let latestW = startW;
+    const onMove = (ev: MouseEvent) => {
+      latestW = Math.max(236, Math.min(460, Math.round(startW - (ev.clientX - startX))));
+      setRightWidth(latestW);
+    };
+    const onUp = () => {
+      setDraggingRight(false);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      try {
+        window.localStorage.setItem('musedeck:right-sidebar-width', String(latestW));
+      } catch {
+        // ignore
+      }
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const openSendArtifactToCli = (target: { kind: 'space' | 'md'; id: string; title: string }) => {
+    setSendToCliTarget(target);
+    const defaultProj =
+      state.projects.find((p) => p.id !== 'proj-default') ||
+      state.projects[0];
+    setSendCliProjectId(defaultProj?.id || 'proj-default');
+    setSendCliAgentId(enabledClis[0]?.id || 'codex');
+    setSendCliInstruction(
+      target.kind === 'space'
+        ? '请阅读这份 Muse 生成的交互式 HTML 空间文件，理解其中的页面结构与核心内容，并按需整合或继续开发。'
+        : '请阅读这份 Muse 生成的 Markdown 文档，理解核心方案与结论，并基于此在当前项目中落实执行。'
+    );
+  };
+
+  const handleConfirmSendArtifactToCli = async () => {
+    if (!sendToCliTarget || !sendCliAgentId || sendingToCli) return;
+    setSendingToCli(true);
+    try {
+      const res = await window.fmc.sendArtifactToCli({
+        kind: sendToCliTarget.kind,
+        id: sendToCliTarget.id,
+        projectId: sendCliProjectId || undefined,
+        agentId: sendCliAgentId,
+        instruction: sendCliInstruction.trim() || undefined
+      });
+      if (sendToCliTarget.kind === 'space') flashSpaceTip(res.message);
+      else flashMdTip(res.message);
+      if (res.ok) {
+        setSendToCliTarget(null);
+      }
+    } finally {
+      setSendingToCli(false);
+    }
+  };
+
+  const autonomousThinkingEnabled = state.workflow?.autonomousThinkingEnabled !== false;
+  const handleToggleAutonomousThinking = async () => {
+    const next = !autonomousThinkingEnabled;
+    await window.fmc.updateWorkflowConfig({ autonomousThinkingEnabled: next });
+    setVoiceTip(
+      next
+        ? '已开启 Muse 自主思考（允许后台延伸思考与主动追问）'
+        : '已暂停 Muse 自主思考（不再后台继续思考或主动追问）'
+    );
+    setTimeout(() => setVoiceTip(''), 3200);
+  };
 
   useEffect(() => {
     void window.fmc.listSpaces().then(setSpaces).catch(() => {});
@@ -615,6 +819,15 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
           >
             {copiedBrief ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
             {copiedBrief ? '已复制协议' : '复制协议'}
+          </button>
+
+          <button
+            onClick={() => setShowMobilePairModal(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] font-medium text-[#52525b] transition-colors hover:bg-[#f4f4f5] hover:text-[#111827]"
+            title="手机免 VPN 扫码直连 MuseDeck (/m 随身工作台)"
+          >
+            <Smartphone className="h-3.5 w-3.5" />
+            手机扫码
           </button>
 
           <button
@@ -983,89 +1196,166 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                           </div>
                         )}
 
-                        {m.spaceCard ? (
-                          <div className="mt-2.5 rounded-xl border border-indigo-200/80 bg-indigo-50/40 p-3">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-indigo-950">
-                                <Layers className="h-3.5 w-3.5 text-indigo-600" />
-                                {m.spaceCard.title}
-                              </span>
-                              <span className="rounded-md bg-indigo-100 px-1.5 py-0.5 text-[10px] font-medium text-indigo-800">
-                                Muse 交互空间
-                              </span>
+                        {m.spaceCard ? (() => {
+                          const matchedSp =
+                            spaces.find((s) =>
+                              s.title.includes(m.spaceCard!.title.slice(0, 8)) ||
+                              m.spaceCard!.title.includes(s.title.slice(0, 8))
+                            ) || null;
+                          return (
+                            <div className="mt-2.5 overflow-hidden rounded-xl border border-indigo-200/80 bg-indigo-50/35">
+                              {matchedSp?.previewUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewSpace(matchedSp)}
+                                  className="block w-full overflow-hidden border-b border-indigo-100 bg-white"
+                                  title="点击直接在原生对话全屏交互浏览"
+                                >
+                                  <img
+                                    src={matchedSp.previewUrl}
+                                    alt={matchedSp.title}
+                                    className="max-h-44 w-full object-cover object-top transition-transform hover:scale-[1.01]"
+                                  />
+                                </button>
+                              )}
+                              <div className="p-3">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-indigo-950">
+                                    <Layers className="h-3.5 w-3.5 text-indigo-600" />
+                                    {matchedSp?.title || m.spaceCard.title}
+                                  </span>
+                                  <span className="rounded-md bg-indigo-100 px-1.5 py-0.5 text-[10px] font-medium text-indigo-800">
+                                    {matchedSp ? '已托管 · 可直接交互' : 'Muse 交互空间'}
+                                  </span>
+                                </div>
+                                <div className="mt-2 flex flex-wrap gap-1.5">
+                                  {matchedSp ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => setPreviewSpace(matchedSp)}
+                                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181b] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#27272a]"
+                                      >
+                                        <Maximize2 className="h-3 w-3" />
+                                        直接全屏交互预览
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          const r = await window.fmc.sendSpaceToFeishu(matchedSp.id, 'link');
+                                          flashSpaceTip(r.message);
+                                        }}
+                                        className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11.5px] font-medium text-indigo-800 hover:bg-indigo-50"
+                                      >
+                                        <Send className="h-3 w-3" />
+                                        发手机交互链接
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <button
+                                        type="button"
+                                        disabled={capturingSpace}
+                                        onClick={async () => {
+                                          setCapturingSpace(true);
+                                          try {
+                                            const res = await window.fmc.captureMuseSpace(false);
+                                            if (res.ok && res.space) {
+                                              setPreviewSpace(res.space);
+                                            } else {
+                                              setViewMode('web');
+                                              setTimeout(() => {
+                                                void window.fmc.openMuseSpaceCard(m.spaceCard!.id);
+                                              }, 300);
+                                            }
+                                          } finally {
+                                            setCapturingSpace(false);
+                                          }
+                                        }}
+                                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181b] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#27272a] disabled:opacity-60"
+                                      >
+                                        {capturingSpace ? (
+                                          <Loader2 className="h-3 w-3 animate-spin" />
+                                        ) : (
+                                          <Maximize2 className="h-3 w-3" />
+                                        )}
+                                        一键捕获并直接交互
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setViewMode('web');
+                                          setTimeout(() => {
+                                            void window.fmc.openMuseSpaceCard(m.spaceCard!.id);
+                                          }, 300);
+                                        }}
+                                        className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11.5px] font-medium text-indigo-800 hover:bg-indigo-50"
+                                      >
+                                        <Globe className="h-3 w-3" />
+                                        网页视图打开
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
                             </div>
-                            <p className="mt-1 text-[11px] leading-relaxed text-[#52525b]">
-                              包含动态筛选 / 切换按钮等网页交互组件；打开后点击空间内下载图标或顶栏「捕获空间发飞书」，即可一键托管成手机飞书可交互链接。
-                            </p>
-                            <div className="mt-2 flex flex-wrap gap-1.5">
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  setViewMode('web');
-                                  setTimeout(() => {
-                                    void window.fmc.openMuseSpaceCard(m.spaceCard!.id);
-                                  }, 300);
-                                }}
-                                className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181b] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#27272a]"
-                              >
-                                <Maximize2 className="h-3 w-3" />
-                                打开交互空间
-                              </button>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  const res = await window.fmc.importHtmlSpace(true);
-                                  if (res.message) flashSpaceTip(res.message);
-                                }}
-                                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11.5px] font-medium text-indigo-800 hover:bg-indigo-50"
-                              >
-                                <Send className="h-3 w-3" />
-                                导入已下载 HTML 发飞书
-                              </button>
+                          );
+                        })() : m.mdCard ? (() => {
+                          const matchedMd =
+                            mdDocs.find((d) =>
+                              d.title.includes(m.mdCard!.title.slice(0, 8)) ||
+                              m.mdCard!.title.includes(d.title.slice(0, 8))
+                            ) || null;
+                          return (
+                            <div className="mt-2.5 rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-3">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-emerald-950">
+                                  <FileText className="h-3.5 w-3.5 text-emerald-600" />
+                                  {matchedMd?.title || m.mdCard.title}
+                                </span>
+                                <span className="rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800">
+                                  {matchedMd ? '已收录 · 可直接阅读' : 'Markdown 文档'}
+                                </span>
+                              </div>
+                              {matchedMd?.excerpt && (
+                                <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-[#52525b]">
+                                  {matchedMd.excerpt}
+                                </p>
+                              )}
+                              <div className="mt-2 flex flex-wrap gap-1.5">
+                                {matchedMd ? (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const r = await window.fmc.readMdDoc(matchedMd.id);
+                                      if (r.ok && r.doc && typeof r.content === 'string') {
+                                        setReadingMdDoc({ doc: r.doc, content: r.content });
+                                      }
+                                    }}
+                                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181b] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#27272a]"
+                                  >
+                                    <FileText className="h-3 w-3" />
+                                    直接排版阅读
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setViewMode('web');
+                                      setTimeout(() => {
+                                        void window.fmc.openMuseMdCard(m.mdCard!.id);
+                                      }, 300);
+                                    }}
+                                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181b] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#27272a]"
+                                  >
+                                    <ExternalLink className="h-3 w-3" />
+                                    打开并收录 MD 文档
+                                  </button>
+                                )}
+                              </div>
                             </div>
-                          </div>
-                        ) : m.mdCard ? (
-                          <div className="mt-2.5 rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-3">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-emerald-950">
-                                <FileText className="h-3.5 w-3.5 text-emerald-600" />
-                                {m.mdCard.title}
-                              </span>
-                              <span className="rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800">
-                                Markdown 文档
-                              </span>
-                            </div>
-                            <p className="mt-1 text-[11px] leading-relaxed text-[#52525b]">
-                              点击打开后在文档内点一下下载，MuseDeck 会自动把该 `.md` 文件收录到右侧「Markdown 文档 (MD)」专栏并支持一键发飞书。
-                            </p>
-                            <div className="mt-2 flex flex-wrap gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setViewMode('web');
-                                  setTimeout(() => {
-                                    void window.fmc.openMuseMdCard(m.mdCard!.id);
-                                  }, 300);
-                                }}
-                                className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181b] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#27272a]"
-                              >
-                                <ExternalLink className="h-3 w-3" />
-                                打开 MD 文档
-                              </button>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  const res = await window.fmc.importMdDoc(true);
-                                  if (res.message) flashMdTip(res.message);
-                                }}
-                                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-2.5 py-1 text-[11.5px] font-medium text-emerald-800 hover:bg-emerald-50"
-                              >
-                                <Send className="h-3 w-3" />
-                                导入本地 MD 发飞书
-                              </button>
-                            </div>
-                          </div>
-                        ) : (
+                          );
+                        })() : (
                           m.hasInteractiveCard && (
                             <div className="mt-2.5 border-t border-[#f1f1f3] pt-2">
                               <button
@@ -1108,13 +1398,15 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                     let systemCapsuleLabel = '';
                     if (m.role === 'user') {
                       if (
-                        /^【(?:MuseDeck|FMC)\s*调度协议/i.test(rawMsgText) ||
+                        /^【(?:MuseDeck|FMC)\s*(?:调度协议|初始站点权限|连通性|自动同步)/i.test(rawMsgText) ||
                         rawMsgText.includes('# MuseDeck 本地多智能体调度协议') ||
                         rawMsgText.includes('# FMC 本地多智能体调度协议') ||
                         rawMsgText.startsWith('【首次连通与站点访问权限预检】')
                       ) {
                         const revM = rawMsgText.match(/Rev\s*#(\d+)/i);
-                        systemCapsuleLabel = `⚡ 已静默同步调度协议与接口凭证${revM ? ` (Rev #${revM[1]})` : ''}`;
+                        systemCapsuleLabel = rawMsgText.includes('权限') || rawMsgText.includes('预检')
+                          ? '🔗 已静默完成站点权限与连通性预检'
+                          : `⚡ 已静默同步调度协议与接口凭证${revM ? ` (Rev #${revM[1]})` : ''}`;
                       } else if (/^【(?:FMC\s*)?工作流自动回执/.test(rawMsgText)) {
                         const roundM = rawMsgText.match(/第\s*\d+\/\d+\s*轮完成/);
                         systemCapsuleLabel = `📦 已向 Muse 静默回传本地 CLI 执行结果与 Diff${roundM ? ` · ${roundM[0]}` : ''}`;
@@ -1327,31 +1619,129 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                 </div>
               )}
 
-              {/* Live Thinking / Streaming Bubble when waiting for Muse */}
-              {(sending ||
+              {/* Live Thinking Timeline inside Chat Stream ONLY while active (completed progress stays cleanly in Right Panel!) */}
+              {(activity?.active ||
+                sending ||
                 (workflowStatus?.phase === 'awaiting_project_approval' &&
                   !workflowStatus.pendingProjectProposal) ||
                 (workflowStatus?.phase === 'awaiting_plan_approval' &&
                   !workflowStatus.pendingPlan &&
-                  !workflowStatus.pendingPlanOptions)) && (
-                <div className="mt-4 flex items-center gap-2.5">
-                  <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full border border-[#eaecef] bg-white shadow-2xs">
-                    {state.muse.avatarUrl && state.muse.avatarKind !== 'video' ? (
-                      <img src={state.muse.avatarUrl} alt="Muse" className="h-full w-full object-cover" />
-                    ) : (
-                      <Sparkles className="h-4 w-4 text-[#52525b]" />
-                    )}
-                  </div>
-                  <div className="inline-flex items-center gap-2 rounded-2xl rounded-tl-sm border border-[#eaecef] bg-[#fafafa] px-3.5 py-2 text-[12.5px] text-[#52525b]">
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#18181b]" />
-                    <span>
-                      {workflowStatus?.phase === 'awaiting_plan_approval'
+                  !workflowStatus.pendingPlanOptions)) && (() => {
+                const isLive = true;
+                const startMs = activity?.startedAt ? new Date(activity.startedAt).getTime() : activityNow;
+                const elapsedSec = Math.max(0, Math.round((activityNow - startMs) / 1000));
+                const steps = activity?.steps || [
+                  {
+                    id: 'pending-init',
+                    kind: 'receive' as const,
+                    label:
+                      workflowStatus?.phase === 'awaiting_plan_approval'
                         ? 'Muse 正在结合模型池与预设匹配执行方案...'
-                        : 'Muse 正在思考与处理你的消息...'}
-                    </span>
+                        : 'Muse 正在接收并思考你的任务...',
+                    status: 'running' as const,
+                    startedAt: new Date().toISOString()
+                  }
+                ];
+                const headline =
+                  activity?.headline ||
+                  (workflowStatus?.phase === 'awaiting_plan_approval'
+                    ? 'Muse 正在结合模型池与预设匹配执行方案...'
+                    : 'Muse 正在思考与处理你的消息...');
+
+                return (
+                  <div className="mt-4 flex items-start gap-2.5">
+                    <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full border border-[#eaecef] bg-white shadow-2xs">
+                      {state.muse.avatarUrl && state.muse.avatarKind !== 'video' ? (
+                        <img src={state.muse.avatarUrl} alt="Muse" className="h-full w-full object-cover" />
+                      ) : (
+                        <Sparkles className="h-4 w-4 text-[#52525b]" />
+                      )}
+                    </div>
+                    <div className="min-w-0 max-w-[88%] flex-1 overflow-hidden rounded-2xl rounded-tl-sm border border-[#e5e7eb] bg-[#fafafa]/95 shadow-2xs">
+                      <button
+                        type="button"
+                        onClick={() => setActivityExpanded((v) => !v)}
+                        className="flex w-full items-center justify-between gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-[#f4f4f5]/80"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          {isLive ? (
+                            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#18181b]" />
+                          ) : (
+                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                          )}
+                          <span className="truncate text-[12.5px] font-medium text-[#18181b]">
+                            {headline}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5 text-[11px] text-[#71717a]">
+                          {isLive && (
+                            <span className="rounded-md bg-white px-1.5 py-0.5 font-mono text-[10.5px] text-[#52525b] ring-1 ring-[#e4e4e7]">
+                              {elapsedSec}s
+                            </span>
+                          )}
+                          {activityExpanded ? (
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5" />
+                          )}
+                        </div>
+                      </button>
+
+                      {activityExpanded && (
+                        <div className="border-t border-[#eceef1] bg-white/80 px-4 py-2.5">
+                          <div className="space-y-2 border-l border-[#e4e4e7] pl-3.5">
+                            {steps.map((st) => {
+                              const stepSec =
+                                st.startedAt && st.endedAt
+                                  ? Math.max(
+                                      0,
+                                      Math.round(
+                                        (new Date(st.endedAt).getTime() - new Date(st.startedAt).getTime()) / 1000
+                                      )
+                                    )
+                                  : null;
+                              return (
+                                <div key={st.id} className="relative text-[12px] leading-snug">
+                                  <span
+                                    className={`absolute -left-[19px] top-[5px] h-2 w-2 rounded-full ring-2 ring-white ${
+                                      st.status === 'running'
+                                        ? 'animate-pulse bg-[#18181b]'
+                                        : st.status === 'warn'
+                                          ? 'bg-amber-500'
+                                          : 'bg-emerald-500'
+                                    }`}
+                                  />
+                                  <div className="flex items-baseline justify-between gap-2">
+                                    <span
+                                      className={
+                                        st.status === 'running'
+                                          ? 'font-medium text-[#111827]'
+                                          : 'text-[#52525b]'
+                                      }
+                                    >
+                                      {st.label}
+                                    </span>
+                                    {stepSec !== null && stepSec > 0 && (
+                                      <span className="shrink-0 font-mono text-[10.5px] text-[#a1a1aa]">
+                                        {stepSec}s
+                                      </span>
+                                    )}
+                                  </div>
+                                  {st.detail && (
+                                    <div className="mt-0.5 truncate text-[11px] text-[#8a8f98]">
+                                      {st.detail}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {/* Live In-Stream Proposal Card so user can read full A/B or A/B/C details directly inside native chat */}
               {workflowStatus?.phase === 'awaiting_project_approval' && workflowStatus.pendingProjectProposal && (
@@ -1512,8 +1902,43 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                   className="w-full resize-none bg-transparent text-[13.5px] leading-relaxed text-[#111827] placeholder-[#a1a1aa] outline-none"
                 />
 
-                <div className="mt-1.5 flex items-center justify-between pt-1">
-                  <div className="flex items-center gap-2 text-[11.5px] text-[#71717a]">
+                {voiceRecording && (
+                  <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50/80 px-3 py-2 text-[12px] text-red-900">
+                    <div className="flex items-center gap-2">
+                      <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-red-600" />
+                      <span className="font-medium">
+                        正在录音 {String(Math.floor(voiceSec / 60)).padStart(2, '0')}:
+                        {String(voiceSec % 60).padStart(2, '0')} · Muse 原生语音引擎
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleCancelVoice()}
+                        disabled={voiceBusy}
+                        className="rounded-lg border border-red-200 bg-white px-2.5 py-1 text-[11.5px] font-medium text-red-700 hover:bg-red-50"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleVoice()}
+                        disabled={voiceBusy}
+                        className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-3 py-1 text-[11.5px] font-medium text-white hover:bg-red-700"
+                      >
+                        <Square className="h-3 w-3 fill-current" />
+                        停止并发送
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {voiceTip && !voiceRecording && (
+                  <div className="mb-1.5 text-[11.5px] text-[#52525b]">{voiceTip}</div>
+                )}
+
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-[#71717a]">
                     <button
                       type="button"
                       onClick={onNavigateClis}
@@ -1534,10 +1959,60 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                       />
                       <span>{tunnelStatus.state === 'running' ? '公网 443 就绪' : '隧道未开启'}</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleAutonomousThinking()}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${
+                        autonomousThinkingEnabled
+                          ? 'border-emerald-200 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100/70'
+                          : 'border-[#e4e4e7] bg-[#fafafa] text-[#71717a] hover:bg-[#f4f4f5] hover:text-[#111827]'
+                      }`}
+                      title={
+                        autonomousThinkingEnabled
+                          ? 'Muse 自主思考已开启：允许后台延伸思考与主动追问（点击暂停）'
+                          : 'Muse 自主思考已关闭：不再后台延伸思考或主动追问（点击恢复）'
+                      }
+                    >
+                      <Lightbulb
+                        className={`h-3 w-3 ${
+                          autonomousThinkingEnabled ? 'text-emerald-600' : 'text-[#a1a1aa]'
+                        }`}
+                      />
+                      <span>自主思考</span>
+                      <span
+                        className={`relative inline-flex h-3.5 w-6 items-center rounded-full transition-colors ${
+                          autonomousThinkingEnabled ? 'bg-emerald-500' : 'bg-[#d4d4d8]'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-2.5 w-2.5 transform rounded-full bg-white shadow-2xs transition-transform ${
+                            autonomousThinkingEnabled ? 'translate-x-3' : 'translate-x-0.5'
+                          }`}
+                        />
+                      </span>
+                    </button>
                   </div>
 
                   <div className="flex items-center gap-1.5">
                     <PermissionMenu value={currentPerm} onChange={onChangePermission} />
+
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleVoice()}
+                      disabled={voiceBusy}
+                      className={`flex h-8 w-8 items-center justify-center rounded-full border transition-colors ${
+                        voiceRecording
+                          ? 'border-red-500 bg-red-600 text-white hover:bg-red-700'
+                          : 'border-[#e4e4e7] bg-white text-[#52525b] hover:border-[#18181b] hover:text-[#111827]'
+                      }`}
+                      title={voiceRecording ? '停止录音并发送' : '按点击启动 Muse 语音输入'}
+                    >
+                      {voiceRecording ? (
+                        <Square className="h-3 w-3 fill-current" />
+                      ) : (
+                        <Mic className="h-4 w-4" />
+                      )}
+                    </button>
 
                     <button
                       type="submit"
@@ -1558,72 +2033,492 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
           </div>
         </div>
 
-        {/* Collapsible Right Overview Inspector (Codex-style) */}
+        {/* Resizable Right Inspector (Clean Segmented Card Aesthetic) */}
         {showInspector && (
-          <aside className="flex w-[264px] shrink-0 flex-col overflow-y-auto border-l border-[#eaecef] bg-[#fafafa] p-4 text-[12px]">
-            <div className="space-y-5">
-              {/* Section 1: Overview */}
-              <div>
-                <div className="mb-2 text-[11px] font-medium text-[#8a8f98]">概览</div>
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between rounded-lg px-2 py-1.5 hover:bg-[#f1f1f3]">
-                    <span className="text-[#52525b]">飞书长连接</span>
-                    <span className="inline-flex items-center gap-1.5 font-medium text-[#111827]">
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                          feishuStatus.state === 'connected' ? 'bg-emerald-500' : 'bg-[#d4d4d8]'
-                        }`}
-                      />
-                      {feishuStatus.state === 'connected' ? '在线' : '未连接'}
-                    </span>
-                  </div>
+          <aside
+            style={{ width: `${rightWidth}px` }}
+            className="relative flex shrink-0 flex-col overflow-y-auto border-l border-[#eaecef] bg-[#fafafa] p-3 text-[12px]"
+          >
+            {/* Left-edge Drag-Resize Handle */}
+            <div
+              onMouseDown={handleStartResizeRight}
+              onDoubleClick={() => {
+                setRightWidth(296);
+                try {
+                  window.localStorage.setItem('musedeck:right-sidebar-width', '296');
+                } catch {
+                  // ignore
+                }
+              }}
+              className={`absolute top-0 -left-[3px] z-30 h-full w-[6px] cursor-col-resize transition-colors ${
+                draggingRight ? 'bg-[#18181b]/20' : 'hover:bg-[#18181b]/15'
+              }`}
+              title="左右拖拽调整右侧栏宽度（双击恢复默认）"
+            />
 
-                  <div className="flex items-center justify-between rounded-lg px-2 py-1.5 hover:bg-[#f1f1f3]">
-                    <span className="text-[#52525b]">控制 API</span>
-                    <span className="font-mono text-[11.5px] text-[#3f3f46]">
-                      127.0.0.1:{state.controlApi.port}
-                    </span>
-                  </div>
-
-                  {activeTunnelUrl && (
+            <div className="space-y-3">
+              {/* Unified Segmented Overview + Background Tasks + Files/Spaces + Task Progress Card */}
+              <div className="overflow-hidden rounded-2xl border border-[#eaecef] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.02)] divide-y divide-[#f1f1f3]">
+                {/* 1. 概览 (Status & Quick Jumps) */}
+                <div className="p-3.5">
+                  <div className="mb-2 text-[11px] font-medium text-[#8a8f98]">概览</div>
+                  <div className="space-y-1">
                     <button
-                      onClick={async () => {
-                        await navigator.clipboard.writeText(activeTunnelUrl);
-                        setCopiedDomain(true);
-                        setTimeout(() => setCopiedDomain(false), 1800);
-                      }}
-                      className="flex w-full items-center justify-between gap-2 rounded-lg border border-[#eaecef] bg-white px-2.5 py-2 text-left transition-colors hover:border-[#d4d4d8]"
-                      title="点击复制公网域名"
+                      type="button"
+                      onClick={() => setShowMobilePairModal(true)}
+                      className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[#f4f4f5]"
                     >
-                      <div className="min-w-0">
-                        <div className="text-[10.5px] text-[#8a8f98]">公网永久域名</div>
-                        <div className="truncate font-mono text-[11px] text-[#111827]">
-                          {activeTunnelUrl.replace(/^https?:\/\//, '')}
-                        </div>
-                      </div>
-                      {copiedDomain ? (
-                        <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                      ) : (
-                        <Copy className="h-3.5 w-3.5 shrink-0 text-[#8a8f98]" />
-                      )}
+                      <span className="inline-flex items-center gap-2 text-[#111827]">
+                        <Smartphone className="h-3.5 w-3.5 text-[#52525b]" />
+                        <span>手机直连 (/m)</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[11px] text-[#71717a]">
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            (state.mobile?.pairedDevices?.length || 0) > 0 ? 'bg-emerald-500' : 'bg-[#d4d4d8]'
+                          }`}
+                        />
+                        {(state.mobile?.pairedDevices?.length || 0) > 0
+                          ? `已绑 ${state.mobile?.pairedDevices?.length} 台`
+                          : '扫码'}
+                        <ChevronRight className="h-3 w-3 text-[#a1a1aa]" />
+                      </span>
                     </button>
+
+                    <button
+                      type="button"
+                      onClick={onNavigateBridge}
+                      className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[#f4f4f5]"
+                    >
+                      <span className="inline-flex items-center gap-2 text-[#111827]">
+                        <Radio className="h-3.5 w-3.5 text-[#52525b]" />
+                        <span>飞书 & 公网</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[11px] text-[#71717a]">
+                        <span
+                          className={`h-1.5 w-1.5 rounded-full ${
+                            feishuStatus.state === 'connected' || tunnelStatus.state === 'running'
+                              ? 'bg-emerald-500'
+                              : 'bg-[#d4d4d8]'
+                          }`}
+                        />
+                        {feishuStatus.state === 'connected'
+                          ? '飞书在线'
+                          : tunnelStatus.state === 'running'
+                            ? '443 在线'
+                            : '未连接'}
+                        <ChevronRight className="h-3 w-3 text-[#a1a1aa]" />
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={onNavigateClis}
+                      className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[#f4f4f5]"
+                    >
+                      <span className="inline-flex items-center gap-2 text-[#111827]">
+                        <Terminal className="h-3.5 w-3.5 text-[#52525b]" />
+                        <span>已启用 CLI</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[11px] text-[#71717a]">
+                        <span>{enabledClis.length} 个</span>
+                        <ChevronRight className="h-3 w-3 text-[#a1a1aa]" />
+                      </span>
+                    </button>
+
+                    {activeTunnelUrl && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await navigator.clipboard.writeText(activeTunnelUrl);
+                          setCopiedDomain(true);
+                          setTimeout(() => setCopiedDomain(false), 1800);
+                        }}
+                        className="mt-1 flex w-full items-center justify-between gap-2 rounded-lg bg-[#fafafa] px-2.5 py-1.5 text-left text-[11px] transition-colors hover:bg-[#f4f4f5]"
+                        title="点击复制公网永久域名"
+                      >
+                        <span className="truncate font-mono text-[#52525b]">
+                          {activeTunnelUrl.replace(/^https?:\/\//, '')}
+                        </span>
+                        {copiedDomain ? (
+                          <Check className="h-3 w-3 shrink-0 text-emerald-600" />
+                        ) : (
+                          <Copy className="h-3 w-3 shrink-0 text-[#a1a1aa]" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* 2. 后台任务 (CLI Dispatches) */}
+                <div className="p-3.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowAllBgTasks((v) => !v)}
+                    className="flex w-full items-center justify-between text-left"
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11.5px] font-medium text-[#71717a]">后台任务</span>
+                      <span className="rounded-full bg-[#f4f4f5] px-1.5 py-0.2 font-mono text-[10.5px] font-medium text-[#71717a]">
+                        {recentTasks.length}
+                      </span>
+                    </div>
+                    {recentTasks.length > 0 &&
+                      (showAllBgTasks ? (
+                        <ChevronDown className="h-3.5 w-3.5 text-[#a1a1aa]" />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5 text-[#a1a1aa]" />
+                      ))}
+                  </button>
+                  {showAllBgTasks && recentTasks.length > 0 && (
+                    <div className="mt-2 space-y-1.5">
+                      {recentTasks.slice(0, 8).map((t) => (
+                        <div
+                          key={t.id}
+                          className="flex items-center gap-2 rounded-lg px-1.5 py-1 text-[11.5px] hover:bg-[#fafafa]"
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                              t.status === 'running'
+                                ? 'animate-pulse bg-amber-500'
+                                : t.status === 'error'
+                                  ? 'bg-red-500'
+                                  : 'bg-emerald-500'
+                            }`}
+                          />
+                          <span className="min-w-0 flex-1 truncate text-[#27272a]">{t.title}</span>
+                          <span className="shrink-0 font-mono text-[10px] text-[#a1a1aa]">
+                            {t.agentId || 'cli'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
                   )}
                 </div>
+
+                {/* 3. 生成文件与空间 (Unified Spaces + MD Docs + Research Notes List) */}
+                {(() => {
+                  type UnifiedArtifact =
+                    | { kind: 'space'; id: string; title: string; createdAt: string; space: PublishedSpaceItem }
+                    | { kind: 'md'; id: string; title: string; createdAt: string; doc: PublishedMdDocItem }
+                    | { kind: 'note'; id: string; title: string; createdAt: string; path?: string; summary: string };
+                  const allArtifacts: UnifiedArtifact[] = [
+                    ...spaces.map((sp) => ({
+                      kind: 'space' as const,
+                      id: `sp:${sp.id}`,
+                      title: sp.title,
+                      createdAt: sp.createdAt,
+                      space: sp
+                    })),
+                    ...mdDocs.map((d) => ({
+                      kind: 'md' as const,
+                      id: `md:${d.id}`,
+                      title: d.title,
+                      createdAt: d.createdAt,
+                      doc: d
+                    })),
+                    ...researchNotes.map((n) => ({
+                      kind: 'note' as const,
+                      id: `nt:${n.id}`,
+                      title: n.title,
+                      createdAt: n.createdAt,
+                      path: n.savedFilePath,
+                      summary: n.summary
+                    }))
+                  ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+                  const visibleArtifacts = showAllFiles ? allArtifacts : allArtifacts.slice(0, 4);
+
+                  return (
+                    <div className="p-3.5">
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11.5px] font-medium text-[#71717a]">生成空间与文件</span>
+                          <span className="rounded-full bg-[#f4f4f5] px-1.5 py-0.2 font-mono text-[10.5px] font-medium text-[#71717a]">
+                            {allArtifacts.length}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await window.fmc.importHtmlSpace(false);
+                              if (res.message) flashSpaceTip(res.message);
+                            }}
+                            className="rounded px-1.5 py-0.5 text-[10px] font-medium text-[#71717a] hover:bg-[#f4f4f5] hover:text-[#111827]"
+                            title="导入本地 HTML 交互空间"
+                          >
+                            +HTML
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await window.fmc.importMdDoc(false);
+                              if (res.message) flashMdTip(res.message);
+                            }}
+                            className="rounded px-1.5 py-0.5 text-[10px] font-medium text-[#71717a] hover:bg-[#f4f4f5] hover:text-[#111827]"
+                            title="导入本地 Markdown 文档"
+                          >
+                            +MD
+                          </button>
+                        </div>
+                      </div>
+
+                      {(spaceTip || mdTip) && (
+                        <div className="mb-2 rounded-lg bg-[#f4f4f5] px-2.5 py-1.5 text-[10.5px] text-[#27272a]">
+                          {spaceTip || mdTip}
+                        </div>
+                      )}
+
+                      {allArtifacts.length === 0 ? (
+                        <div className="py-1 text-[11px] text-[#a1a1aa]">
+                          Muse 生成的交互空间、MD 文档与调研报告会自动收录于此
+                        </div>
+                      ) : (
+                        <div className="space-y-1">
+                          {visibleArtifacts.map((art) => (
+                            <div
+                              key={art.id}
+                              className="group flex items-center gap-2 rounded-lg px-1.5 py-1.5 transition-colors hover:bg-[#f4f4f5]"
+                            >
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (art.kind === 'space') {
+                                    setPreviewSpace(art.space);
+                                  } else if (art.kind === 'md') {
+                                    const r = await window.fmc.readMdDoc(art.doc.id);
+                                    if (r.ok && r.doc && typeof r.content === 'string') {
+                                      setReadingMdDoc({ doc: r.doc, content: r.content });
+                                    }
+                                  } else if (art.path) {
+                                    void window.fmc.openPath(art.path);
+                                  }
+                                }}
+                                className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                                title={art.title}
+                              >
+                                {art.kind === 'space' ? (
+                                  <Layers className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+                                ) : art.kind === 'md' ? (
+                                  <FileText className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                                ) : (
+                                  <BookMarked className="h-3.5 w-3.5 shrink-0 text-sky-600" />
+                                )}
+                                <span className="truncate text-[12px] font-medium text-[#111827]">
+                                  {art.title}
+                                </span>
+                              </button>
+
+                              {/* Compact hover actions: Send to CLI / Send to Feishu / Delete */}
+                              <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                                {(art.kind === 'space' || art.kind === 'md') && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openSendArtifactToCli({
+                                        kind: art.kind,
+                                        id: art.kind === 'space' ? art.space.id : art.doc.id,
+                                        title: art.title
+                                      })
+                                    }
+                                    className="rounded p-1 text-[#71717a] hover:bg-white hover:text-[#111827]"
+                                    title="传给本地 CLI 读取并执行（自动拷贝进项目 .musedeck/context/）"
+                                  >
+                                    <Terminal className="h-3 w-3" />
+                                  </button>
+                                )}
+                                {art.kind === 'space' && (
+                                  <button
+                                    type="button"
+                                    disabled={spaceBusyId === `${art.space.id}:link`}
+                                    onClick={async () => {
+                                      setSpaceBusyId(`${art.space.id}:link`);
+                                      try {
+                                        const r = await window.fmc.sendSpaceToFeishu(art.space.id, 'link');
+                                        flashSpaceTip(r.message);
+                                      } finally {
+                                        setSpaceBusyId('');
+                                      }
+                                    }}
+                                    className="rounded p-1 text-[#71717a] hover:bg-white hover:text-indigo-700"
+                                    title="推送交互链接到飞书"
+                                  >
+                                    <Send className="h-3 w-3" />
+                                  </button>
+                                )}
+                                {art.kind === 'md' && (
+                                  <button
+                                    type="button"
+                                    disabled={mdBusyId === `${art.doc.id}:file`}
+                                    onClick={async () => {
+                                      setMdBusyId(`${art.doc.id}:file`);
+                                      try {
+                                        const r = await window.fmc.sendMdDocToFeishu(art.doc.id, 'file');
+                                        flashMdTip(r.message);
+                                      } finally {
+                                        setMdBusyId('');
+                                      }
+                                    }}
+                                    className="rounded p-1 text-[#71717a] hover:bg-white hover:text-emerald-700"
+                                    title="发送 .md 文件到飞书"
+                                  >
+                                    <Send className="h-3 w-3" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    if (art.kind === 'space') {
+                                      const list = await window.fmc.deleteSpace(art.space.id);
+                                      setSpaces(list);
+                                    } else if (art.kind === 'md') {
+                                      const list = await window.fmc.deleteMdDoc(art.doc.id);
+                                      setMdDocs(list);
+                                    } else {
+                                      void window.fmc.deleteResearchNote(art.id.slice(3));
+                                    }
+                                  }}
+                                  className="rounded p-1 text-[#a1a1aa] hover:bg-white hover:text-red-600"
+                                  title="移除"
+                                >
+                                  <Trash2 className="h-3 w-3" />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+
+                          {allArtifacts.length > 4 && (
+                            <button
+                              type="button"
+                              onClick={() => setShowAllFiles((v) => !v)}
+                              className="mt-1 px-1.5 py-0.5 text-[11.5px] font-medium text-[#71717a] hover:text-[#111827]"
+                            >
+                              {showAllFiles ? '收起列表' : '查看全部'}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {/* 4. 任务进度 (Exact Reference-Style Green-Dot Timeline Card!) */}
+                {(() => {
+                  const steps = activity?.steps || [];
+                  const isRunning = Boolean(activity?.active || sending);
+                  const startMs = activity?.startedAt ? new Date(activity.startedAt).getTime() : activityNow;
+                  const endMs = !isRunning && activity?.endedAt ? new Date(activity.endedAt).getTime() : activityNow;
+                  const totalSec = activity ? Math.max(0, Math.round((endMs - startMs) / 1000)) : 0;
+                  const formatDur = (sec: number) => {
+                    if (sec >= 60) {
+                      return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+                    }
+                    return `${sec}s`;
+                  };
+
+                  return (
+                    <div className="p-3.5">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11.5px] font-medium text-[#71717a]">任务进度</span>
+                        <span className="rounded-full bg-[#f4f4f5] px-1.5 py-0.2 font-mono text-[10.5px] font-medium text-[#71717a]">
+                          {steps.length}
+                        </span>
+                      </div>
+
+                      <div className="mt-3 flex items-center gap-2.5">
+                        <div
+                          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-dashed ${
+                            isRunning
+                              ? 'border-[#18181b] text-[#18181b]'
+                              : steps.length > 0
+                                ? 'border-[#a1a1aa] text-[#111827]'
+                                : 'border-[#d4d4d8] text-[#a1a1aa]'
+                          }`}
+                        >
+                          {isRunning ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <Check className="h-3.5 w-3.5" />
+                          )}
+                        </div>
+                        <span className="text-[13px] font-medium text-[#111827]">
+                          {isRunning ? '进行中' : steps.length > 0 ? '已完成' : '待命'}
+                        </span>
+                      </div>
+
+                      {steps.length > 0 && (
+                        <>
+                          <div className="mt-3 ml-[13px] space-y-2 border-l border-[#e5e7eb] pl-3.5">
+                            {steps.slice(-8).map((st) => {
+                              const stepSec =
+                                st.startedAt && st.endedAt
+                                  ? Math.max(
+                                      0.1,
+                                      Math.round(
+                                        (new Date(st.endedAt).getTime() - new Date(st.startedAt).getTime()) / 100
+                                      ) / 10
+                                    )
+                                  : st.status === 'running'
+                                    ? Math.max(
+                                        0.1,
+                                        Math.round((activityNow - new Date(st.startedAt).getTime()) / 100) / 10
+                                      )
+                                    : 0.1;
+                              return (
+                                <div
+                                  key={st.id}
+                                  className="relative flex items-baseline justify-between gap-2 text-[11.5px]"
+                                  title={st.detail ? `${st.label}\n${st.detail}` : st.label}
+                                >
+                                  <span
+                                    className={`absolute -left-[18px] top-[5px] h-1.5 w-1.5 rounded-full ${
+                                      st.status === 'running'
+                                        ? 'animate-pulse bg-[#18181b]'
+                                        : st.status === 'warn'
+                                          ? 'bg-amber-500'
+                                          : 'bg-emerald-500'
+                                    }`}
+                                  />
+                                  <span
+                                    className={`min-w-0 flex-1 truncate ${
+                                      st.status === 'running' ? 'font-medium text-[#111827]' : 'text-[#52525b]'
+                                    }`}
+                                  >
+                                    {st.label}
+                                  </span>
+                                  <span className="shrink-0 font-mono text-[10.5px] text-[#a1a1aa]">
+                                    {stepSec.toFixed(1)}s
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+
+                          <div className="mt-3 flex items-center justify-between border-t border-[#f4f4f5] pt-2 text-[11px] text-[#8a8f98]">
+                            <span>调度步骤 {steps.length}</span>
+                            <span className="font-mono">用时 {formatDur(totalSec)}</span>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
-              <div className="border-t border-[#eaecef]" />
-
-              {/* Section 2: Open Questions Ledger (for Muse Proactive Follow-up) */}
-              <div>
+              {/* Separate Clean Card: 未决议题池 (记悬念) */}
+              <div className="rounded-2xl border border-[#eaecef] bg-white p-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
                 <div className="mb-2 flex items-center justify-between">
-                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#8a8f98]">
-                    <HelpCircle className="h-3 w-3 text-amber-600" />
-                    未决议题池 ({openQuestions.length})
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11.5px] font-medium text-[#71717a]">未决议题池</span>
+                    <span className="rounded-full bg-[#f4f4f5] px-1.5 py-0.2 font-mono text-[10.5px] font-medium text-[#71717a]">
+                      {openQuestions.length}
+                    </span>
+                  </div>
                   <button
                     type="button"
                     onClick={() => setAddingQuestion((v) => !v)}
-                    className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[#52525b] hover:text-[#111827]"
+                    className="inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-[#52525b] hover:bg-[#f4f4f5] hover:text-[#111827]"
                     title="添加尚未定论的问题，供 Muse 后续主动思考与调研追问"
                   >
                     <Plus className="h-3 w-3" />
@@ -1659,33 +2554,29 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                 )}
 
                 {openQuestions.length === 0 ? (
-                  <div className="rounded-lg border border-dashed border-[#e4e4e7] px-2.5 py-2 text-[11px] leading-relaxed text-[#8a8f98]">
-                    暂无待定议题。遇到「先放一放 / 还没想好」的问题可随手记下或让 Muse 自动记录，供其后续主动思考追问。
+                  <div className="text-[11px] leading-relaxed text-[#a1a1aa]">
+                    暂无待定议题。点右上角「记悬念」可留给 Muse 后续自主思考追问。
                   </div>
                 ) : (
                   <div className="space-y-1.5">
                     {openQuestions.slice(0, 6).map((q) => (
                       <div
                         key={q.id}
-                        className="rounded-lg border border-[#eaecef] bg-white p-2 shadow-2xs"
+                        className="rounded-xl border border-[#f1f1f3] bg-[#fafafa] p-2"
                       >
                         <div className="text-[11.5px] font-medium leading-snug text-[#111827]">
                           {q.question}
                         </div>
-                        {q.projectName && (
-                          <div className="mt-0.5 text-[10px] text-[#8a8f98]">《{q.projectName}》</div>
-                        )}
-                        <div className="mt-1.5 flex items-center justify-between gap-1 border-t border-[#f4f4f5] pt-1.5">
+                        <div className="mt-1.5 flex items-center justify-between gap-1">
                           <button
                             type="button"
                             onClick={() =>
                               void window.fmc.mutateOpenQuestion({ action: 'ask_muse', id: q.id })
                             }
-                            className="inline-flex items-center gap-1 rounded bg-amber-50 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-900 hover:bg-amber-100"
-                            title="让 Muse 用云端联网与思考能力分析此议题"
+                            className="inline-flex items-center gap-1 rounded bg-white px-1.5 py-0.5 text-[10.5px] font-medium text-[#3f3f46] ring-1 ring-[#e4e4e7] hover:text-[#111827]"
                           >
                             <Sparkles className="h-2.5 w-2.5 text-amber-600" />
-                            让 Muse 云端深思
+                            让 Muse 深思
                           </button>
                           <div className="flex items-center gap-1">
                             <button
@@ -1694,7 +2585,6 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                                 void window.fmc.mutateOpenQuestion({ action: 'resolve', id: q.id })
                               }
                               className="rounded px-1.5 py-0.5 text-[10.5px] text-emerald-700 hover:bg-emerald-50"
-                              title="标记为已得出结论"
                             >
                               结项
                             </button>
@@ -1703,8 +2593,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                               onClick={() =>
                                 void window.fmc.mutateOpenQuestion({ action: 'delete', id: q.id })
                               }
-                              className="rounded p-0.5 text-[#a1a1aa] hover:bg-[#f4f4f5] hover:text-red-600"
-                              title="删除"
+                              className="rounded p-0.5 text-[#a1a1aa] hover:text-red-600"
                             >
                               <Trash2 className="h-3 w-3" />
                             </button>
@@ -1716,7 +2605,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                 )}
 
                 {resolvedQuestions.length > 0 && (
-                  <div className="mt-1.5">
+                  <div className="mt-2 border-t border-[#f4f4f5] pt-1.5">
                     <button
                       type="button"
                       onClick={() => setShowResolvedQuestions((v) => !v)}
@@ -1731,7 +2620,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                         {resolvedQuestions.slice(0, 4).map((rq) => (
                           <div
                             key={rq.id}
-                            className="flex items-center justify-between gap-1 rounded bg-[#f4f4f5] px-2 py-1 text-[10.5px] text-[#71717a]"
+                            className="flex items-center justify-between gap-1 rounded bg-[#fafafa] px-2 py-1 text-[10.5px] text-[#71717a]"
                           >
                             <span className="truncate line-through">{rq.question}</span>
                             <button
@@ -1747,390 +2636,6 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                         ))}
                       </div>
                     )}
-                  </div>
-                )}
-              </div>
-
-              {/* Section 2.4: Published Interactive HTML Spaces (Mobile Link + Fullscreen Preview + Optional Static PDF) */}
-              <div className="border-t border-[#eaecef]" />
-              <div>
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#8a8f98]">
-                    <Layers className="h-3 w-3 text-indigo-600" />
-                    交互空间 ({spaces.length})
-                  </span>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const res = await window.fmc.importHtmlSpace(false);
-                      if (res.message) flashSpaceTip(res.message);
-                    }}
-                    className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-[#52525b] hover:bg-[#ececef] hover:text-[#111827]"
-                    title="导入本地下载的 Muse 空间 HTML，一键托管为桌面交互预览 + 手机飞书可交互链接"
-                  >
-                    <Plus className="h-3 w-3" />
-                    导入 HTML
-                  </button>
-                </div>
-
-                {spaceTip && (
-                  <div className="mb-2 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2.5 py-1.5 text-[10.5px] leading-snug text-indigo-900">
-                    {spaceTip}
-                  </div>
-                )}
-
-                {spaces.length === 0 ? (
-                  <div className="rounded-lg border border-dashed border-[#e4e4e7] px-2.5 py-2 text-[11px] leading-relaxed text-[#8a8f98]">
-                    Muse 发布的交互空间或在网页视图中下载的 HTML 会自动收录于此，支持桌面全屏交互与推送手机在线交互链接。
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    {spaces.slice(0, 6).map((sp) => (
-                      <div
-                        key={sp.id}
-                        className="overflow-hidden rounded-xl border border-[#eaecef] bg-white shadow-2xs"
-                      >
-                        {sp.previewUrl && (
-                          <button
-                            type="button"
-                            onClick={() => setPreviewSpace(sp)}
-                            className="block w-full overflow-hidden border-b border-[#f1f1f3] bg-[#fafafa]"
-                            title="点击全屏交互预览"
-                          >
-                            <img
-                              src={sp.previewUrl}
-                              alt={sp.title}
-                              className="h-24 w-full object-cover object-top transition-transform hover:scale-[1.02]"
-                            />
-                          </button>
-                        )}
-                        <div className="p-2">
-                          <div className="flex items-start justify-between gap-1">
-                            <button
-                              type="button"
-                              onClick={() => setPreviewSpace(sp)}
-                              className="min-w-0 flex-1 text-left text-[11.5px] font-medium leading-snug text-[#111827] hover:text-indigo-700"
-                              title={sp.title}
-                            >
-                              <div className="line-clamp-2">{sp.title}</div>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                const list = await window.fmc.deleteSpace(sp.id);
-                                setSpaces(list);
-                              }}
-                              className="shrink-0 rounded p-0.5 text-[#a1a1aa] hover:bg-[#f4f4f5] hover:text-red-600"
-                              title="移除"
-                            >
-                              <Trash2 className="h-3 w-3" />
-                            </button>
-                          </div>
-                          <div className="mt-1.5 flex flex-wrap items-center gap-1 border-t border-[#f4f4f5] pt-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setPreviewSpace(sp)}
-                              className="inline-flex items-center gap-1 rounded bg-[#18181b] px-1.5 py-0.5 text-[10.5px] font-medium text-white hover:bg-[#27272a]"
-                            >
-                              <Maximize2 className="h-2.5 w-2.5" />
-                              交互预览
-                            </button>
-                            <button
-                              type="button"
-                              disabled={spaceBusyId === `${sp.id}:link`}
-                              onClick={async () => {
-                                setSpaceBusyId(`${sp.id}:link`);
-                                try {
-                                  const r = await window.fmc.sendSpaceToFeishu(sp.id, 'link');
-                                  flashSpaceTip(r.message);
-                                } finally {
-                                  setSpaceBusyId('');
-                                }
-                              }}
-                              className="inline-flex items-center gap-1 rounded bg-indigo-50 px-1.5 py-0.5 text-[10.5px] font-medium text-indigo-800 hover:bg-indigo-100 disabled:opacity-50"
-                              title="发送公网在线交互链接 + 预览图到飞书（手机点开可操作全部互动按钮）"
-                            >
-                              {spaceBusyId === `${sp.id}:link` ? (
-                                <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                              ) : (
-                                <Globe className="h-2.5 w-2.5" />
-                              )}
-                              发交互链接
-                            </button>
-                            <button
-                              type="button"
-                              disabled={spaceBusyId === `${sp.id}:pdf`}
-                              onClick={async () => {
-                                setSpaceBusyId(`${sp.id}:pdf`);
-                                try {
-                                  const r = await window.fmc.sendSpaceToFeishu(sp.id, 'pdf');
-                                  flashSpaceTip(r.message);
-                                } finally {
-                                  setSpaceBusyId('');
-                                }
-                              }}
-                              className="inline-flex items-center gap-1 rounded bg-[#f4f4f5] px-1.5 py-0.5 text-[10.5px] font-medium text-[#52525b] hover:bg-[#e4e4e7] hover:text-[#111827] disabled:opacity-50"
-                              title="导出静态离线 PDF 发飞书（适合离线存档与打印，不含动态互动按钮）"
-                            >
-                              {spaceBusyId === `${sp.id}:pdf` ? (
-                                <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                              ) : (
-                                <FileText className="h-2.5 w-2.5" />
-                              )}
-                              静态 PDF
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Section 2.45: Dedicated Generated Markdown Documents (.md) Section */}
-              <div className="border-t border-[#eaecef]" />
-              <div>
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#8a8f98]">
-                    <FileText className="h-3 w-3 text-emerald-600" />
-                    Markdown 文档 ({mdDocs.length})
-                  </span>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const res = await window.fmc.importMdDoc(false);
-                      if (res.message) flashMdTip(res.message);
-                    }}
-                    className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-[#52525b] hover:bg-[#ececef] hover:text-[#111827]"
-                    title="导入本地 .md 文件或自动收录 Muse 下载的 Markdown 文档"
-                  >
-                    <Plus className="h-3 w-3" />
-                    导入 MD
-                  </button>
-                </div>
-
-                {mdTip && (
-                  <div className="mb-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 text-[10.5px] leading-snug text-emerald-900">
-                    {mdTip}
-                  </div>
-                )}
-
-                {mdDocs.length === 0 ? (
-                  <div className="rounded-lg border border-dashed border-[#e4e4e7] px-2.5 py-2 text-[11px] leading-relaxed text-[#8a8f98]">
-                    Muse 生成的 `.md` 精读文档、准备单或云端调研报告会自动收录于此，支持直接排版阅读与一键推送飞书附件。
-                  </div>
-                ) : (
-                  <div className="space-y-1.5">
-                    {mdDocs.slice(0, 8).map((doc) => (
-                      <div
-                        key={doc.id}
-                        className="rounded-xl border border-[#eaecef] bg-white p-2 shadow-2xs"
-                      >
-                        <div className="flex items-start justify-between gap-1">
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const r = await window.fmc.readMdDoc(doc.id);
-                              if (r.ok && r.doc && typeof r.content === 'string') {
-                                setReadingMdDoc({ doc: r.doc, content: r.content });
-                              }
-                            }}
-                            className="min-w-0 flex-1 text-left"
-                            title={doc.title}
-                          >
-                            <div className="line-clamp-2 text-[11.5px] font-medium leading-snug text-[#111827] hover:text-emerald-700">
-                              {doc.title}
-                            </div>
-                            <div className="mt-0.5 line-clamp-2 text-[10.5px] leading-snug text-[#71717a]">
-                              {doc.excerpt}
-                            </div>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const list = await window.fmc.deleteMdDoc(doc.id);
-                              setMdDocs(list);
-                            }}
-                            className="shrink-0 rounded p-0.5 text-[#a1a1aa] hover:bg-[#f4f4f5] hover:text-red-600"
-                            title="移除"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                          </button>
-                        </div>
-                        <div className="mt-1.5 flex flex-wrap items-center gap-1 border-t border-[#f4f4f5] pt-1.5">
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const r = await window.fmc.readMdDoc(doc.id);
-                              if (r.ok && r.doc && typeof r.content === 'string') {
-                                setReadingMdDoc({ doc: r.doc, content: r.content });
-                              }
-                            }}
-                            className="inline-flex items-center gap-1 rounded bg-[#18181b] px-1.5 py-0.5 text-[10.5px] font-medium text-white hover:bg-[#27272a]"
-                          >
-                            <FileText className="h-2.5 w-2.5" />
-                            阅读
-                          </button>
-                          <button
-                            type="button"
-                            disabled={mdBusyId === `${doc.id}:file`}
-                            onClick={async () => {
-                              setMdBusyId(`${doc.id}:file`);
-                              try {
-                                const r = await window.fmc.sendMdDocToFeishu(doc.id, 'file');
-                                flashMdTip(r.message);
-                              } finally {
-                                setMdBusyId('');
-                              }
-                            }}
-                            className="inline-flex items-center gap-1 rounded bg-emerald-50 px-1.5 py-0.5 text-[10.5px] font-medium text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
-                            title="把 .md 原文件 + 摘要直接发到手机飞书"
-                          >
-                            {mdBusyId === `${doc.id}:file` ? (
-                              <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                            ) : (
-                              <Send className="h-2.5 w-2.5" />
-                            )}
-                            发飞书
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void window.fmc.openPath(doc.mdPath)}
-                            className="inline-flex items-center gap-1 rounded bg-[#f4f4f5] px-1.5 py-0.5 text-[10.5px] font-medium text-[#52525b] hover:bg-[#e4e4e7] hover:text-[#111827]"
-                            title={doc.mdPath}
-                          >
-                            <ExternalLink className="h-2.5 w-2.5" />
-                            本地打开
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Section 2.5: Cloud Scout Research Notes */}
-              {researchNotes.length > 0 && (
-                <>
-                  <div className="border-t border-[#eaecef]" />
-                  <div>
-                    <div className="mb-2 flex items-center justify-between">
-                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#8a8f98]">
-                        <BookMarked className="h-3 w-3 text-sky-600" />
-                        云端调研情报 ({researchNotes.length})
-                      </span>
-                    </div>
-                    <div className="space-y-1.5">
-                      {researchNotes.map((note) => (
-                        <div
-                          key={note.id}
-                          className="group flex items-start justify-between gap-1.5 rounded-lg border border-[#eaecef] bg-white p-2 hover:border-[#d4d4d8]"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (note.savedFilePath) void window.fmc.openPath(note.savedFilePath);
-                            }}
-                            className="min-w-0 flex-1 text-left"
-                            title={note.savedFilePath || note.summary}
-                          >
-                            <div className="truncate text-[11.5px] font-medium text-[#111827]">
-                              {note.title}
-                            </div>
-                            <div className="line-clamp-2 text-[10.5px] text-[#71717a]">
-                              {note.summary}
-                            </div>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void window.fmc.deleteResearchNote(note.id)}
-                            className="shrink-0 rounded p-0.5 text-[#a1a1aa] opacity-0 group-hover:opacity-100 hover:text-red-600"
-                            title="移除记录"
-                          >
-                            <X className="h-3 w-3" />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                </>
-              )}
-
-              <div className="border-t border-[#eaecef]" />
-
-              {/* Section 3: Active CLIs */}
-              <div>
-                <div className="mb-2 flex items-center justify-between">
-                  <span className="text-[11px] font-medium text-[#8a8f98]">
-                    已启用 CLI ({enabledClis.length})
-                  </span>
-                  <button
-                    onClick={onNavigateClis}
-                    className="text-[11px] text-[#71717a] hover:text-[#111827]"
-                  >
-                    管理
-                  </button>
-                </div>
-                {enabledClis.length === 0 ? (
-                  <div className="rounded-lg border border-dashed border-[#e4e4e7] px-3 py-2.5 text-[11.5px] text-[#8a8f98]">
-                    暂无已启用的本地 CLI
-                  </div>
-                ) : (
-                  <div className="space-y-1">
-                    {enabledClis.map((c) => (
-                      <div
-                        key={c.id}
-                        className="flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 hover:bg-[#f1f1f3]"
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span
-                            className="h-2 w-2 shrink-0 rounded-full"
-                            style={{ backgroundColor: c.badgeColor }}
-                          />
-                          <span className="truncate font-medium text-[#111827]">{c.name}</span>
-                        </div>
-                        <span className="max-w-[110px] truncate font-mono text-[10.5px] text-[#71717a]">
-                          {c.config.defaultModel || '默认'}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="border-t border-[#eaecef]" />
-
-              {/* Section 3: Recent Dispatched Tasks */}
-              <div>
-                <div className="mb-2 text-[11px] font-medium text-[#8a8f98]">
-                  最近调度 ({recentTasks.length})
-                </div>
-                {recentTasks.length === 0 ? (
-                  <p className="px-1 text-[11.5px] text-[#8a8f98]">暂无 CLI 执行记录</p>
-                ) : (
-                  <div className="space-y-1.5">
-                    {recentTasks.map((t) => (
-                      <div
-                        key={t.id}
-                        className="flex items-start gap-2 rounded-lg px-2 py-1.5 hover:bg-[#f1f1f3]"
-                      >
-                        {t.status === 'running' ? (
-                          <Loader2 className="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-amber-500" />
-                        ) : t.status === 'error' ? (
-                          <XCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-red-500" />
-                        ) : (
-                          <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-500" />
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-[12px] font-medium text-[#111827]">
-                            {t.title}
-                          </div>
-                          <div className="text-[10.5px] text-[#8a8f98]">
-                            {t.agentId || 'cli'} / {new Date(t.createdAt).toLocaleTimeString()}
-                          </div>
-                        </div>
-                      </div>
-                    ))}
                   </div>
                 )}
               </div>
@@ -2164,6 +2669,21 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                     {mdTip}
                   </span>
                 )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    openSendArtifactToCli({
+                      kind: 'md',
+                      id: readingMdDoc.doc.id,
+                      title: readingMdDoc.doc.title
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#e4e4e7] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[#111827] hover:bg-[#f4f4f5]"
+                  title="将该 .md 文档同步到项目 .musedeck/context/ 并派给指定 CLI"
+                >
+                  <Terminal className="h-3 w-3" />
+                  传给 CLI
+                </button>
                 <button
                   type="button"
                   disabled={mdBusyId === `${readingMdDoc.doc.id}:file`}
@@ -2245,6 +2765,21 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                 )}
                 <button
                   type="button"
+                  onClick={() =>
+                    openSendArtifactToCli({
+                      kind: 'space',
+                      id: previewSpace.id,
+                      title: previewSpace.title
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#e4e4e7] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[#111827] hover:bg-[#f4f4f5]"
+                  title="将该交互空间 HTML 同步到项目 .musedeck/context/ 并派给指定 CLI"
+                >
+                  <Terminal className="h-3 w-3" />
+                  传给 CLI
+                </button>
+                <button
+                  type="button"
                   disabled={spaceBusyId === `${previewSpace.id}:link`}
                   onClick={async () => {
                     setSpaceBusyId(`${previewSpace.id}:link`);
@@ -2314,6 +2849,170 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
               title={previewSpace.title}
               sandbox="allow-scripts allow-same-origin allow-popups allow-forms"
               className="h-full w-full flex-1 bg-white"
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Send Space / MD Artifact to Local CLI Modal */}
+      {sendToCliTarget && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/40 p-4 backdrop-blur-[1px]"
+          onClick={() => setSendToCliTarget(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-[#e4e4e7] bg-white p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Terminal className="h-4 w-4 text-[#111827]" />
+                <h3 className="text-[14px] font-semibold text-[#111827]">
+                  传输给本地 CLI 读取并执行
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSendToCliTarget(null)}
+                className="rounded-lg p-1 text-[#71717a] hover:bg-[#f4f4f5] hover:text-[#111827]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mt-3 rounded-xl border border-[#eaecef] bg-[#fafafa] px-3 py-2 text-[12px]">
+              <div className="flex items-center gap-1.5 font-semibold text-[#111827]">
+                {sendToCliTarget.kind === 'space' ? (
+                  <Layers className="h-3.5 w-3.5 text-indigo-600" />
+                ) : (
+                  <FileText className="h-3.5 w-3.5 text-emerald-600" />
+                )}
+                <span className="truncate">{sendToCliTarget.title}</span>
+              </div>
+              <div className="mt-0.5 text-[11px] text-[#71717a]">
+                将自动拷贝到目标项目 <code className="rounded bg-white px-1">.musedeck/context/</code>，确保所有沙盒 CLI 均可直接无权限报错读取。
+              </div>
+            </div>
+
+            <div className="mt-3 space-y-3 text-[12px]">
+              <div>
+                <label className="mb-1 block font-medium text-[#3f3f46]">目标项目</label>
+                <select
+                  value={sendCliProjectId}
+                  onChange={(e) => setSendCliProjectId(e.target.value)}
+                  className="w-full rounded-xl border border-[#e4e4e7] bg-white px-3 py-2 text-[12.5px] text-[#111827] outline-none focus:border-[#18181b]"
+                >
+                  {state.projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.repoPath})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block font-medium text-[#3f3f46]">接收 CLI</label>
+                {enabledClis.length === 0 ? (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11.5px] text-amber-900">
+                    暂无已启用的 CLI，请先前往「应用 / CLI 雷达」启用至少一个 CLI。
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {enabledClis.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => setSendCliAgentId(c.id)}
+                        className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[12px] font-medium transition-colors ${
+                          sendCliAgentId === c.id
+                            ? 'border-[#18181b] bg-[#18181b] text-white'
+                            : 'border-[#e4e4e7] bg-white text-[#3f3f46] hover:bg-[#f4f4f5]'
+                        }`}
+                      >
+                        <span
+                          className="h-2 w-2 rounded-full"
+                          style={{ backgroundColor: c.badgeColor }}
+                        />
+                        <span>{c.name}</span>
+                        {c.config.defaultModel && (
+                          <span className="font-mono text-[10.5px] opacity-75">
+                            {c.config.defaultModel}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <label className="mb-1 block font-medium text-[#3f3f46]">给 CLI 的任务指令</label>
+                <textarea
+                  rows={3}
+                  value={sendCliInstruction}
+                  onChange={(e) => setSendCliInstruction(e.target.value)}
+                  className="w-full resize-none rounded-xl border border-[#e4e4e7] bg-white px-3 py-2 text-[12.5px] leading-relaxed text-[#111827] outline-none focus:border-[#18181b]"
+                />
+              </div>
+            </div>
+
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSendToCliTarget(null)}
+                className="rounded-xl border border-[#e4e4e7] px-3.5 py-2 text-[12px] font-medium text-[#52525b] hover:bg-[#f4f4f5]"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={sendingToCli || enabledClis.length === 0 || !sendCliAgentId}
+                onClick={() => void handleConfirmSendArtifactToCli()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#18181b] px-4 py-2 text-[12px] font-medium text-white hover:bg-[#27272a] disabled:opacity-40"
+              >
+                {sendingToCli ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Send className="h-3.5 w-3.5" />
+                )}
+                同步文件并派发给 CLI
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Mobile QR Pairing Modal */}
+      {showMobilePairModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[1px]"
+          onClick={() => setShowMobilePairModal(false)}
+        >
+          <div
+            className="max-h-[88vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-[#eaecef] bg-[#fafafa] p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Smartphone className="h-4 w-4 text-[#111827]" />
+                <h3 className="text-[14px] font-semibold text-[#111827]">
+                  手机免 VPN 扫码直连（MuseDeck Mobile /m）
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMobilePairModal(false)}
+                className="rounded-lg p-1 text-[#71717a] hover:bg-[#e4e4e7]/60 hover:text-[#111827]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <MobilePairCard
+              state={state}
+              onSwitchToFeishu={() => {
+                setShowMobilePairModal(false);
+                onNavigateBridge();
+              }}
             />
           </div>
         </div>

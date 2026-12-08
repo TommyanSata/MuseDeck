@@ -97,6 +97,7 @@ export interface WorkflowConfig {
   userHabits?: string[];
   autoFetchBenchmarks?: boolean;
   cloudResearchFirst?: boolean;
+  autonomousThinkingEnabled?: boolean;
   proactivePushEnabled?: boolean;
   quietHoursEnabled?: boolean;
   quietHoursStart?: string;
@@ -219,6 +220,47 @@ export interface FeishuConfig {
   lastSenderOpenId?: string;
   lastPingMessage?: string;
   allowOpenIds: string[];
+}
+
+export type MobileAccessMode = 'mobile_web' | 'feishu' | 'both';
+
+export interface MobilePairedDevice {
+  id: string;
+  name: string;
+  token?: string;
+  createdAt: string;
+  lastSeenAt: string;
+}
+
+export interface MobileConfig {
+  preferredMode: MobileAccessMode;
+  enabled: boolean;
+  customPasscode?: string;
+  pairedDevices: MobilePairedDevice[];
+}
+
+export interface MobilePairingInfo {
+  ok: boolean;
+  code: string;
+  pin: string;
+  customPasscode?: string;
+  hasCustomPasscode?: boolean;
+  expiresAt: string;
+  publicUrl: string;
+  lanUrl: string;
+  lanIps: string[];
+  allowLanAccess: boolean;
+  primaryPairUrl: string;
+  lanPairUrl: string;
+  qrSvgDataUrl: string;
+  lanQrSvgDataUrl: string;
+  onlineClients: number;
+  pairedDevices: Array<{
+    id: string;
+    name: string;
+    createdAt: string;
+    lastSeenAt: string;
+  }>;
 }
 
 export interface MuseConfig {
@@ -414,6 +456,7 @@ export interface FmcState {
   settings?: AppSettings;
   workflow?: WorkflowConfig;
   feishu: FeishuConfig;
+  mobile?: MobileConfig;
   muse: MuseConfig;
   controlApi: ControlApiConfig;
   cliConfigs: Record<string, CliUserConfig>;
@@ -460,6 +503,38 @@ export interface MuseLiveStateEvent {
   hasPendingPermission: boolean;
   avatarUrl?: string;
   avatarKind?: 'image' | 'video';
+}
+
+export type MuseActivityStepKind =
+  | 'receive'
+  | 'muse_think'
+  | 'api_read'
+  | 'proposal'
+  | 'dispatch'
+  | 'cli_wait'
+  | 'cli_done'
+  | 'review'
+  | 'artifact'
+  | 'reply';
+
+export interface MuseActivityStep {
+  id: string;
+  kind: MuseActivityStepKind;
+  label: string;
+  detail?: string;
+  status: 'running' | 'done' | 'warn';
+  startedAt: string;
+  endedAt?: string;
+}
+
+export interface MuseActivityTrace {
+  runId: string;
+  active: boolean;
+  headline: string;
+  startedAt: string;
+  updatedAt: string;
+  endedAt?: string;
+  steps: MuseActivityStep[];
 }
 
 export interface FeishuSetupCheckResult {

@@ -113,7 +113,7 @@ interface MuseRichMessage {
 
 let activeEmbedded: 'feishu' | 'muse' | null = null;
 let museHistoryCache: MuseRichMessage[] = [];
-const localMirroredMessages: MuseRichMessage[] = [];
+const localMirroredMessages: Array<MuseRichMessage & { _at?: number }> = [];
 let museInitialHydrated = false;
 let museHistorySaveTimer: NodeJS.Timeout | null = null;
 let lastSavedMuseHistorySig = '';
@@ -195,17 +195,25 @@ function scheduleSaveMuseHistory(list: MuseRichMessage[], immediate = false): vo
 function recordMirroredNativeMessage(role: 'user' | 'muse', rawText: string): void {
   const text = (rawText || '').trim();
   if (!text) return;
+  const nowMs = Date.now();
   const last = localMirroredMessages[localMirroredMessages.length - 1];
-  if (last && last.role === role && last.text === text) return;
+  if (last && last.role === role && last.text === text && nowMs - (last._at || 0) < 4000) return;
   const nowTime = new Date().toLocaleTimeString('zh-CN', {
     hour: '2-digit',
     minute: '2-digit'
   });
-  localMirroredMessages.push({ role, text, time: nowTime });
-  if (localMirroredMessages.length > 30) {
-    localMirroredMessages.splice(0, localMirroredMessages.length - 30);
+  localMirroredMessages.push({ role, text, time: nowTime, _at: nowMs });
+  if (localMirroredMessages.length > 20) {
+    localMirroredMessages.splice(0, localMirroredMessages.length - 20);
   }
-  scheduleSaveMuseHistory([...museHistoryCache, ...localMirroredMessages]);
+  const cleanMirrored = localMirroredMessages.map(({ _at, ...rest }) => rest);
+  const merged = [...museHistoryCache, ...cleanMirrored];
+  scheduleSaveMuseHistory(merged);
+  if (controlServer?.mobileHub && controlServer.mobileHub.getOnlineClientCount() > 0) {
+    controlServer.mobileHub.pushEvent('chat', {
+      messages: sanitizeMessagesForMobile(merged.slice(-80))
+    });
+  }
 }
 let pendingMuseActions: MuseRichAction[] = [];
 let lastPushedActionsSig = '';
@@ -247,10 +255,285 @@ function syncUserApprovalFromChatOrButton(rawText: string): void {
   }
 }
 let museLivePoller: NodeJS.Timeout | null = null;
+let lastLiveMuseState = { isBusy: false, statusText: '', hasPendingPermission: false };
+let lastPushedMobileLiveSig = '';
+let mobileStatePushTimer: NodeJS.Timeout | null = null;
+
+interface MuseActivityStepInternal {
+  id: string;
+  kind:
+    | 'receive'
+    | 'muse_think'
+    | 'api_read'
+    | 'proposal'
+    | 'dispatch'
+    | 'cli_wait'
+    | 'cli_done'
+    | 'review'
+    | 'artifact'
+    | 'reply';
+  label: string;
+  detail?: string;
+  status: 'running' | 'done' | 'warn';
+  startedAt: string;
+  endedAt?: string;
+}
+
+interface MuseActivityTraceInternal {
+  runId: string;
+  active: boolean;
+  headline: string;
+  startedAt: string;
+  updatedAt: string;
+  endedAt?: string;
+  steps: MuseActivityStepInternal[];
+}
+
+let currentMuseActivity: MuseActivityTraceInternal | null = null;
+
+function emitMuseActivity(): void {
+  if (!currentMuseActivity) return;
+  broadcast('muse:activity', {
+    ...currentMuseActivity,
+    steps: currentMuseActivity.steps.map((s) => ({ ...s }))
+  });
+}
+
+function startMuseActivityRun(userPrompt: string): void {
+  const now = new Date().toISOString();
+  const shortDetail = (userPrompt || '').replace(/\s+/g, ' ').trim().slice(0, 72);
+  currentMuseActivity = {
+    runId: `act-${Date.now().toString(36)}`,
+    active: true,
+    headline: 'Muse 正在接收并理解你的任务...',
+    startedAt: now,
+    updatedAt: now,
+    steps: [
+      {
+        id: 'receive',
+        kind: 'receive',
+        label: 'Muse 正在接收并理解你的任务...',
+        detail: shortDetail || undefined,
+        status: 'running',
+        startedAt: now
+      }
+    ]
+  };
+  emitMuseActivity();
+}
+
+function pushMuseActivityStep(input: {
+  key?: string;
+  kind: MuseActivityStepInternal['kind'];
+  label: string;
+  detail?: string;
+  status?: 'running' | 'done' | 'warn';
+}): void {
+  const now = new Date().toISOString();
+  const status = input.status || 'done';
+  if (!currentMuseActivity || !currentMuseActivity.active) {
+    currentMuseActivity = {
+      runId: `act-${Date.now().toString(36)}`,
+      active: true,
+      headline: input.label,
+      startedAt: now,
+      updatedAt: now,
+      steps: []
+    };
+  }
+
+  for (const s of currentMuseActivity.steps) {
+    if (s.status !== 'running') continue;
+    if (input.kind !== 'receive' && s.kind === 'receive') {
+      s.status = 'done';
+      s.endedAt = now;
+    } else if (
+      (input.kind === 'proposal' || input.kind === 'dispatch' || input.kind === 'reply') &&
+      (s.kind === 'muse_think' || s.kind === 'review')
+    ) {
+      s.status = 'done';
+      s.endedAt = now;
+    } else if (input.kind === 'dispatch' && s.kind === 'proposal') {
+      s.status = 'done';
+      s.endedAt = now;
+    }
+  }
+
+  const stepId = input.key || `${input.kind}-${Date.now().toString(36)}`;
+  const existing = currentMuseActivity.steps.find((s) => s.id === stepId);
+  if (existing) {
+    existing.label = input.label;
+    if (input.detail !== undefined) existing.detail = input.detail;
+    existing.status = status;
+    if (status !== 'running' && !existing.endedAt) existing.endedAt = now;
+  } else {
+    currentMuseActivity.steps.push({
+      id: stepId,
+      kind: input.kind,
+      label: input.label,
+      detail: input.detail,
+      status,
+      startedAt: now,
+      endedAt: status === 'running' ? undefined : now
+    });
+    if (currentMuseActivity.steps.length > 24) {
+      currentMuseActivity.steps = currentMuseActivity.steps.slice(-24);
+    }
+  }
+
+  currentMuseActivity.headline = input.label;
+  currentMuseActivity.updatedAt = now;
+  emitMuseActivity();
+}
+
+function finishMuseActivityRun(headline?: string): void {
+  if (!currentMuseActivity || !currentMuseActivity.active) return;
+  const hasActiveCli = currentMuseActivity.steps.some(
+    (s) => s.kind === 'cli_wait' && s.status === 'running'
+  );
+  const wfPhase = workflow?.getStatus().phase;
+  if (
+    hasActiveCli ||
+    wfPhase === 'awaiting_project_approval' ||
+    wfPhase === 'awaiting_plan_approval'
+  ) {
+    return;
+  }
+  const now = new Date().toISOString();
+  for (const s of currentMuseActivity.steps) {
+    if (s.status === 'running') {
+      s.status = 'done';
+      s.endedAt = now;
+    }
+  }
+  currentMuseActivity.active = false;
+  currentMuseActivity.endedAt = now;
+  currentMuseActivity.updatedAt = now;
+  currentMuseActivity.headline = headline || '思考与调度已完成';
+  emitMuseActivity();
+}
+let readMuseMessagesBridge:
+  | (() => Promise<{ messages: MuseRichMessage[]; hasPendingPermission: boolean }>)
+  | null = null;
+let sendMuseChatBridge: ((text: string) => Promise<{ ok: boolean; message: string }>) | null = null;
+let captureMuseSpaceBridge:
+  | ((sendToFeishu: boolean) => Promise<{ ok: boolean; space?: unknown; publicUrl?: string; message: string }>)
+  | null = null;
+let mutateOpenQuestionBridge:
+  | ((payload: Record<string, unknown>) => Promise<import('./store').FmcState>)
+  | null = null;
+
+function sanitizeMediaUrlForMobile(rawUrl: string): string {
+  const s = (rawUrl || '').trim();
+  if (!s) return s;
+  const m = s.match(/^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\/api\/v1\/muse-media\?(.*)$/i);
+  if (!m) return s;
+  try {
+    const sp = new URLSearchParams(m[1]);
+    const target = sp.get('url');
+    return target ? `/api/v1/muse-media?url=${encodeURIComponent(target)}` : s;
+  } catch {
+    return s;
+  }
+}
+
+function dedupeChatMessages(list: MuseRichMessage[]): MuseRichMessage[] {
+  const out: MuseRichMessage[] = [];
+  const seen = new Set<string>();
+  for (const m of list) {
+    const key = `${m.role}::${(m.text || '').replace(/\s+/g, '').slice(0, 64)}`;
+    if (key.length > 6 && seen.has(key)) continue;
+    if (key.length > 6) seen.add(key);
+    out.push(m);
+  }
+  return out;
+}
+
+function sanitizeMessagesForMobile(messages: MuseRichMessage[]): MuseRichMessage[] {
+  return dedupeChatMessages(messages).map((msg) => ({
+    ...msg,
+    images: msg.images?.map((im) => ({ ...im, src: sanitizeMediaUrlForMobile(im.src) })),
+    videos: msg.videos?.map((v) => ({
+      ...v,
+      src: sanitizeMediaUrlForMobile(v.src),
+      poster: v.poster ? sanitizeMediaUrlForMobile(v.poster) : undefined
+    })),
+    audios: msg.audios?.map((a) => ({ ...a, src: sanitizeMediaUrlForMobile(a.src) }))
+  }));
+}
+
+function pushSanitizedMobileStateSoon(): void {
+  if (!controlServer?.mobileHub || controlServer.mobileHub.getOnlineClientCount() === 0) return;
+  if (mobileStatePushTimer) return;
+  mobileStatePushTimer = setTimeout(() => {
+    mobileStatePushTimer = null;
+    if (!controlServer?.mobileHub || controlServer.mobileHub.getOnlineClientCount() === 0) return;
+    const st = store.getState();
+    const recentCliMessages = (st.messages || [])
+      .filter((m) => m.source === 'cli' || m.role === 'directive' || m.status === 'running')
+      .slice(-30)
+      .reverse();
+    controlServer.mobileHub.pushEvent('state', {
+      permissionLevel: st.permissionLevel,
+      openQuestions: st.openQuestions || [],
+      projects: (st.projects || []).map((p) => ({
+        id: p.id,
+        name: p.name,
+        description: p.description,
+        repoPath: p.repoPath,
+        updatedAt: p.updatedAt
+      })),
+      recentCliMessages,
+      feishuConnected: feishu?.getStatus().state === 'connected'
+    });
+  }, 350);
+}
 
 function broadcast(channel: string, payload: unknown): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(channel, payload);
+  }
+  const hub = controlServer?.mobileHub;
+  if (!hub || hub.getOnlineClientCount() === 0) return;
+
+  if (channel === 'muse:liveState' && payload && typeof payload === 'object') {
+    const p = payload as { isBusy?: boolean; statusText?: string; hasPendingPermission?: boolean };
+    const compact = {
+      isBusy: Boolean(p.isBusy),
+      statusText: p.statusText || '',
+      hasPendingPermission: Boolean(p.hasPendingPermission)
+    };
+    const sig = JSON.stringify(compact);
+    if (sig !== lastPushedMobileLiveSig) {
+      lastPushedMobileLiveSig = sig;
+      hub.pushEvent('liveState', compact);
+    }
+  } else if (channel === 'workflow:status') {
+    hub.pushEvent('workflow', payload);
+  } else if (channel === 'spaces:updated') {
+    const list = spaces
+      ? spaces.listSpaces().map((sp) => ({
+          id: sp.id,
+          key: sp.key,
+          title: sp.title,
+          summary: sp.summary || '',
+          projectId: sp.projectId || '',
+          createdAt: sp.createdAt,
+          relativeUrl: `/s/${encodeURIComponent(sp.id)}?k=${encodeURIComponent(sp.key)}`,
+          previewUrl: sp.previewPngPath
+            ? `/s/${encodeURIComponent(sp.id)}/preview.png?k=${encodeURIComponent(sp.key)}`
+            : ''
+        }))
+      : [];
+    hub.pushEvent('spaces', list);
+  } else if (channel === 'mddocs:updated') {
+    hub.pushEvent('mddocs', payload);
+  } else if (channel === 'muse:proactiveThought') {
+    hub.pushEvent('proactive', payload);
+  } else if (channel === 'muse:activity') {
+    hub.pushEvent('activity', payload);
+  } else if (channel === 'state:changed') {
+    pushSanitizedMobileStateSoon();
   }
 }
 
@@ -425,6 +708,28 @@ function ensureEmbeddedView(target: 'feishu' | 'muse', initialUrl?: string): Web
       }
     });
     view.webContents.setBackgroundThrottling(false);
+    // Grant microphone/media permissions for Meta Muse native voice input!
+    if (target === 'muse') {
+      const museSes = view.webContents.session;
+      museSes.setPermissionRequestHandler((_wc, permission, callback) => {
+        const p = String(permission);
+        if (
+          p === 'media' ||
+          p === 'audioCapture' ||
+          p === 'clipboard-read' ||
+          p === 'clipboard-sanitized-write'
+        ) {
+          callback(true);
+          return;
+        }
+        callback(false);
+      });
+      museSes.setPermissionCheckHandler((_wc, permission) => {
+        const p = String(permission);
+        if (p === 'media' || p === 'audioCapture') return true;
+        return false;
+      });
+    }
     // Use standard Chrome User-Agent so Feishu & Meta Muse web portals work smoothly
     const chromeUa = view.webContents.getUserAgent().replace(/Electron\/[\d.]+ /, '');
     view.webContents.setUserAgent(chromeUa);
@@ -992,7 +1297,7 @@ function deliverProactiveMuseThought(
   });
 
   const wf = nextState.workflow;
-  if (wf?.proactivePushEnabled === false) {
+  if (wf?.autonomousThinkingEnabled === false || wf?.proactivePushEnabled === false) {
     return;
   }
   // Respect Night Do-Not-Disturb window (default 23:00-08:00): keep quiet desktop badge only
@@ -1195,7 +1500,7 @@ async function pollMuseLiveState(): Promise<void> {
         if (topVideos.length > 0) {
           const rawSrc = topVideos[0].currentSrc || topVideos[0].src || '';
           const resolved = await resolveMediaSrc(rawSrc);
-          if (resolved && (/^https?:\/\//i.test(resolved) || resolved.startsWith('data:'))) {
+          if (resolved && (/^https?:\\/\\//i.test(resolved) || resolved.startsWith('data:'))) {
             avatarUrl = resolved;
             avatarKind = 'video';
           }
@@ -1209,7 +1514,7 @@ async function pollMuseLiveState(): Promise<void> {
               r.top < 200 &&
               r.width >= 28 &&
               r.width <= 220 &&
-              (/^https?:\/\//i.test(src) || src.startsWith('blob:') || src.startsWith('data:image/'))
+              (/^https?:\\/\\//i.test(src) || src.startsWith('blob:') || src.startsWith('data:image/'))
             );
           });
           // Prefer the centered Muse avatar (closest to horizontal center of viewport)
@@ -1277,7 +1582,7 @@ async function pollMuseLiveState(): Promise<void> {
           if (el.closest('header, nav, aside, form, button, [role="dialog"]')) continue;
           if (el.querySelector('textarea, [contenteditable="true"]')) continue;
           const r = el.getBoundingClientRect();
-          if (r.width < 60 || r.height < 18 || r.width > bgRootRect.width * 0.88) continue;
+          if (r.width < 24 || r.height < 16 || r.width > bgRootRect.width * 0.9) continue;
           if (r.left < 60) continue;
           if (el.children.length > 36) continue;
           const cs = window.getComputedStyle(el);
@@ -1286,13 +1591,13 @@ async function pollMuseLiveState(): Promise<void> {
           const isSemantic = el.matches('[class*="message"], [class*="bubble"], [role="article"]');
           if (!hasBubbleStyle && !isSemantic) continue;
           const txt = (el.innerText || '').trim();
-          if (txt.length < 2 || txt.length > 8000) continue;
+          if (txt.length < 1 || txt.length > 8000) continue;
           if (/^(聊天|邀请|消息|查看更多|显示更多|加载更多|滚动到底部|Muse)$/.test(txt)) continue;
           const distLeft = r.left - bgColLeft;
           const distRight = bgColRight - r.right;
           const isUserBubble =
             distRight + 28 < distLeft ||
-            /^【来自手机飞书的|^【(?:MuseDeck|FMC)\s*调度协议/.test(txt);
+            /^【来自手机飞书的|^【(?:MuseDeck|FMC)\\s*调度协议/.test(txt);
           bgCandidates.push({ el, top: r.top, text: txt, isUser: isUserBubble });
         }
 
@@ -1322,7 +1627,7 @@ async function pollMuseLiveState(): Promise<void> {
             .filter((b) => !b.isUser)
             .slice(-6);
           if (trailingMuse.length > 0) {
-            latestMuseReply = trailingMuse.map((b) => b.text).join('\n\n');
+            latestMuseReply = trailingMuse.map((b) => b.text).join('\\n\\n');
             window.__fmcActCounter = window.__fmcActCounter || 1;
             for (const bItem of trailingMuse) {
               const lastEl = bItem.el;
@@ -1388,13 +1693,57 @@ async function pollMuseLiveState(): Promise<void> {
       broadcast('state:changed', nextState);
     }
 
-    broadcast('muse:liveState', {
+    const prevBusy = lastLiveMuseState.isBusy;
+    lastLiveMuseState = {
       isBusy: Boolean(res?.isBusy),
       statusText: res?.statusText || '',
-      hasPendingPermission: Boolean(res?.hasPendingPermission),
+      hasPendingPermission: Boolean(res?.hasPendingPermission)
+    };
+    broadcast('muse:liveState', {
+      isBusy: lastLiveMuseState.isBusy,
+      statusText: lastLiveMuseState.statusText,
+      hasPendingPermission: lastLiveMuseState.hasPendingPermission,
       avatarUrl: proxiedAvatar || undefined,
       avatarKind: res?.avatarKind || undefined
     });
+
+    // Drive live Thinking / Activity Timeline from Meta Muse cloud status
+    const latestReplyNow = (res?.latestMuseReply || '').trim();
+    if (lastLiveMuseState.isBusy) {
+      const cleanSt = (lastLiveMuseState.statusText || '').trim();
+      pushMuseActivityStep({
+        key: 'muse_think',
+        kind: 'muse_think',
+        label: cleanSt ? `Muse 云端工作中：${cleanSt}` : 'Muse 正在深度思考与整理回复...',
+        status: 'running'
+      });
+    } else if (
+      currentMuseActivity?.active &&
+      (prevBusy ||
+        (latestReplyNow && latestReplyNow !== lastObservedMuseReply) ||
+        Date.now() - new Date(currentMuseActivity.startedAt).getTime() > 90000)
+    ) {
+      finishMuseActivityRun('Muse 已回复');
+    }
+
+    // When /m mobile clients are connected and Muse finishes a turn or produces a new reply,
+    // immediately push the latest rich message list over SSE!
+    const mobileOnline = (controlServer?.mobileHub?.getOnlineClientCount() || 0) > 0;
+    if (
+      mobileOnline &&
+      readMuseMessagesBridge &&
+      ((prevBusy && !lastLiveMuseState.isBusy) ||
+        (latestReplyNow &&
+          latestReplyNow !== lastObservedMuseReply &&
+          !lastLiveMuseState.isBusy))
+    ) {
+      void readMuseMessagesBridge().then((fresh) => {
+        controlServer?.mobileHub.pushEvent('chat', {
+          messages: sanitizeMessagesForMobile(fresh.messages.slice(-80)),
+          hasPendingPermission: fresh.hasPendingPermission
+        });
+      });
+    }
 
     const proxiedBgImages = (res?.bgImages || []).slice(0, 4).map((u) =>
       /^https?:\/\//i.test(u) && !u.startsWith(`http://127.0.0.1:${port}/api/v1/muse-media`)
@@ -1601,29 +1950,33 @@ function registerIpcHandlers(): void {
     return st;
   });
 
-  ipcMain.handle('muse:sendChat', async (_ev, text: string) => {
-    syncUserApprovalFromChatOrButton(text);
-    recordMirroredNativeMessage('user', text);
-    // Also arm background Feishu sync when Feishu is connected so desktop-initiated research/replies sync to mobile too
-    const chatId = store.getState().feishu.lastChatId || '';
-    if (chatId && feishu?.getStatus().state === 'connected') {
-      const lastMuseMsg = [...museHistoryCache].reverse().find((m) => m.role === 'muse')?.text || '';
-      pendingFeishuTurn = {
-        startedAt: Date.now(),
-        sawBusy: false,
-        baselineMuseText: lastMuseMsg
-      };
-    }
-    return sendTextToMuseChat(text);
-  });
+async function sendMuseChatInternal(text: string): Promise<{ ok: boolean; message: string }> {
+  syncUserApprovalFromChatOrButton(text);
+  recordMirroredNativeMessage('user', text);
+  startMuseActivityRun(text);
+  // Also arm background Feishu sync when Feishu is connected so desktop/mobile-initiated research/replies sync to Feishu too
+  const chatId = store.getState().feishu.lastChatId || '';
+  if (chatId && feishu?.getStatus().state === 'connected') {
+    const lastMuseMsg = [...museHistoryCache].reverse().find((m) => m.role === 'muse')?.text || '';
+    pendingFeishuTurn = {
+      startedAt: Date.now(),
+      sawBusy: false,
+      baselineMuseText: lastMuseMsg
+    };
+  }
+  return sendTextToMuseChat(text);
+}
 
-  ipcMain.handle('muse:readMessages', async () => {
-    const view = ensureEmbeddedView('muse');
-    if (!view || view.webContents.isDestroyed()) {
-      return { messages: museHistoryCache, hasPendingPermission: false };
-    }
-    try {
-      const keepBottom = activeEmbedded !== 'muse';
+async function readMuseMessagesInternal(): Promise<{
+  messages: MuseRichMessage[];
+  hasPendingPermission: boolean;
+}> {
+  const view = ensureEmbeddedView('muse');
+  if (!view || view.webContents.isDestroyed()) {
+    return { messages: museHistoryCache, hasPendingPermission: false };
+  }
+  try {
+    const keepBottom = activeEmbedded !== 'muse';
       const js = `
         (async () => {
           const bodyText = document.body?.innerText || '';
@@ -1691,7 +2044,7 @@ function registerIpcHandlers(): void {
           for (const td of Array.from(document.querySelectorAll('time, div, span, p'))) {
             if (td.children.length > 1 || td.closest('header, nav, aside, form')) continue;
             const txt = (td.textContent || '').trim();
-            if (/^(?:今天|昨天|前天|\d{1,2}月\d{1,2}日|\d{4}[/-]\d{1,2}[/-]\d{1,2})?\s*\d{1,2}:\d{2}(?::\d{2})?$/.test(txt)) {
+            if (/^(?:今天|昨天|前天|\\d{1,2}月\\d{1,2}日|\\d{4}[/-]\\d{1,2}[/-]\\d{1,2})?\\s*\\d{1,2}:\\d{2}(?::\\d{2})?$/.test(txt)) {
               const tr = td.getBoundingClientRect();
               if (tr.height > 0 && tr.height < 40) {
                 timeDividers.push({ top: tr.top, text: txt });
@@ -1716,7 +2069,7 @@ function registerIpcHandlers(): void {
             if (el.closest('header, nav, aside, form, button, [role="dialog"]')) return false;
             if (el.querySelector('textarea, [contenteditable="true"]')) return false;
             const r = el.getBoundingClientRect();
-            if (r.width < 60 || r.height < 18 || r.width > chatRootRect.width * 0.88) return false;
+            if (r.width < 24 || r.height < 16 || r.width > chatRootRect.width * 0.9) return false;
             if (r.left < 60) return false;
             const cs = window.getComputedStyle(el);
             const rad = parseFloat(cs.borderTopLeftRadius || '0') || 0;
@@ -1733,7 +2086,7 @@ function registerIpcHandlers(): void {
             if (el.children.length > (hasQuickMedia ? 48 : 36)) continue;
 
             const rect = el.getBoundingClientRect();
-            if (rect.width < 50 || rect.height < 14) continue;
+            if (rect.width < 24 || rect.height < 14) continue;
 
             // Collect rich media inside this message candidate
             const imgs = [];
@@ -1823,7 +2176,7 @@ function registerIpcHandlers(): void {
             const actions = [];
             const seenActionLabels = new Set();
             const BTN_IGNORE =
-              /^(复制|复制回复|复制代码|已复制|点赞|点踩|好回复|差回复|回复|更多|分享|重新生成|重新回答|停止|停止生成|朗读|播放|收起|展开|编辑|删除|重试|重新发送|Copy(\s+response|\s+code)?|Copied|Like|Dislike|Good\s+response|Bad\s+response|Reply|More|Share|Regenerate|Stop|Read\s+aloud|Edit|Retry|Resend)$/i;
+              /^(复制|复制回复|复制代码|已复制|点赞|点踩|好回复|差回复|回复|更多|分享|重新生成|重新回答|停止|停止生成|朗读|播放|收起|展开|编辑|删除|重试|重新发送|Copy(\\s+response|\\s+code)?|Copied|Like|Dislike|Good\\s+response|Bad\\s+response|Reply|More|Share|Regenerate|Stop|Read\\s+aloud|Edit|Retry|Resend)$/i;
             window.__fmcActCounter = window.__fmcActCounter || 1;
             for (const btn of Array.from(el.querySelectorAll('button, [role="button"]'))) {
               if (btn.closest('header, nav, aside, form')) continue;
@@ -1859,7 +2212,7 @@ function registerIpcHandlers(): void {
             const rawText = (el.innerText || '').trim();
             const isNoiseText =
               !rawText ||
-              rawText.length < 2 ||
+              rawText.length < 1 ||
               rawText.length > 12000 ||
               UI_NOISE.has(rawText) ||
               /^\\d{1,2}:\\d{2}$/.test(rawText) ||
@@ -1871,7 +2224,7 @@ function registerIpcHandlers(): void {
 
             const cleanText = isNoiseText
               ? ''
-              : rawText.replace(/\n+(?:复制回复|复制|已复制|好回复|差回复|Copy response|Copied)\s*$/i, '').trim();
+              : rawText.replace(/\\n+(?:复制回复|复制|已复制|好回复|差回复|Copy response|Copied)\\s*$/i, '').trim();
             const hasInteractiveCard =
               hasIframe ||
               Boolean(
@@ -1883,10 +2236,10 @@ function registerIpcHandlers(): void {
             const style = window.getComputedStyle(el);
             const bg = style.backgroundColor || '';
             const looksLikeUserText =
-              /^你[:：]\s*\n/.test(cleanText) ||
+              /^你[:：]\\s*\\n/.test(cleanText) ||
               /^【来自手机飞书的(?:新需求|消息|选项确认)】/.test(cleanText) ||
-              /^【(?:MuseDeck|FMC)\s*调度协议/i.test(cleanText) ||
-              /^【(?:用户已|FMC\s*工作流|工作流自动回执|⚡\s*CLI\s*额度|额度恢复|额度冷却)/.test(cleanText) ||
+              /^【(?:MuseDeck|FMC)\\s*调度协议/i.test(cleanText) ||
+              /^【(?:用户已|FMC\\s*工作流|工作流自动回执|⚡\\s*CLI\\s*额度|额度恢复|额度冷却)/.test(cleanText) ||
               cleanText.includes('仍在发送中');
             const distFromColLeft = rect.left - chatColLeft;
             const distFromColRight = chatColRight - rect.right;
@@ -1900,12 +2253,15 @@ function registerIpcHandlers(): void {
               rect.left > window.innerWidth * 0.42;
             const normalizedText = isUser
               ? cleanText
-                  .replace(/^你[:：]\s*\n+/, '')
-                  .replace(/\n+仍在发送中\s*$/, '\n（⏳ 正在发送中...）')
+                  .replace(/^你[:：]\\s*\\n+/, '')
+                  .replace(/\\n+仍在发送中\\s*$/, '\\n（⏳ 正在发送中...）')
               : cleanText;
 
+            const topBucket = Math.round(rect.top / 20);
             const dedupeKey =
               (isUser ? 'u' : 'm') +
+              '::' +
+              topBucket +
               '::' +
               cleanText +
               '::' +
@@ -1929,7 +2285,7 @@ function registerIpcHandlers(): void {
             if (!msgTime && el.parentElement) {
               const sibText = Array.from(el.parentElement.children)
                 .map((c) => (c.textContent || '').trim())
-                .find((t) => /^(?:今天|昨天)?\s*\d{1,2}:\d{2}(?::\d{2})?$/.test(t));
+                .find((t) => /^(?:今天|昨天)?\\s*\\d{1,2}:\\d{2}(?::\\d{2})?$/.test(t));
               if (sibText) msgTime = sibText;
             }
 
@@ -1947,7 +2303,7 @@ function registerIpcHandlers(): void {
               !isUser &&
               cleanText.length >= 4 &&
               cleanText.length <= 220 &&
-              /(?:^|\n)(?:空间|Space)\s*$/i.test(cleanText);
+              /(?:^|\\n)(?:空间|Space)\\s*$/i.test(cleanText);
             let spaceCard = undefined;
             if (isSpaceCard) {
               window.__fmcSpaceCounter = window.__fmcSpaceCounter || 1;
@@ -1956,7 +2312,7 @@ function registerIpcHandlers(): void {
                 sid = 'fmc-space-' + (window.__fmcSpaceCounter++);
                 el.setAttribute('data-fmc-space-id', sid);
               }
-              const spTitle = cleanText.replace(/\n+(?:空间|Space)\s*$/i, '').trim() || 'Muse 交互空间';
+              const spTitle = cleanText.replace(/\\n+(?:空间|Space)\\s*$/i, '').trim() || 'Muse 交互空间';
               spaceCard = { id: sid, title: spTitle };
             }
 
@@ -1965,7 +2321,7 @@ function registerIpcHandlers(): void {
               !spaceCard &&
               cleanText.length >= 4 &&
               cleanText.length <= 1600 &&
-              /(?:^|\n)(?:MD|Markdown)\s*$/i.test(cleanText);
+              /(?:^|\\n)(?:MD|Markdown)\\s*$/i.test(cleanText);
             let mdCard = undefined;
             if (isMdCard) {
               window.__fmcMdCounter = window.__fmcMdCounter || 1;
@@ -1975,8 +2331,8 @@ function registerIpcHandlers(): void {
                 el.setAttribute('data-fmc-md-id', mid);
               }
               const linesArr = cleanText
-                .replace(/\n+(?:MD|Markdown)\s*$/i, '')
-                .split('\n')
+                .replace(/\\n+(?:MD|Markdown)\\s*$/i, '')
+                .split('\\n')
                 .map((l) => l.trim())
                 .filter(Boolean);
               const mdTitle = (linesArr[linesArr.length - 1] || linesArr[0] || 'Muse Markdown 文档').slice(0, 80);
@@ -1988,6 +2344,7 @@ function registerIpcHandlers(): void {
               text: normalizedText,
               time: msgTime || undefined,
               _top: Math.round(rect.top),
+              _el: el,
               images: imgs.length > 0 ? imgs : undefined,
               videos: videos.length > 0 ? videos : undefined,
               audios: audios.length > 0 ? audios : undefined,
@@ -1999,17 +2356,22 @@ function registerIpcHandlers(): void {
             });
           }
 
-          // Deduplicate subsets: drop item if another extracted item contains both its text and its media
+          // Deduplicate nested DOM wrappers ONLY (never drop a separate chronological message whose text happens to be a substring of another message!)
           const filtered = extracted.filter((item, idx) => {
             return !extracted.some((other, j) => {
               if (j === idx) return false;
+              const isDomAncestor = Boolean(other._el && item._el && other._el !== item._el && other._el.contains(item._el));
+              const isSameSpotSameRole =
+                other.role === item.role && Math.abs((other._top ?? 0) - (item._top ?? 0)) <= 16;
+              if (!isDomAncestor && !isSameSpotSameRole) return false;
               const otherTextLen = other.text.length;
               const itemTextLen = item.text.length;
               const otherMediaCount = (other.images?.length || 0) + (other.videos?.length || 0) + (other.audios?.length || 0);
               const itemMediaCount = (item.images?.length || 0) + (item.videos?.length || 0) + (item.audios?.length || 0);
               const strictlyRicher =
                 otherTextLen > itemTextLen ||
-                (otherTextLen === itemTextLen && otherMediaCount > itemMediaCount);
+                (otherTextLen === itemTextLen && otherMediaCount > itemMediaCount) ||
+                (isDomAncestor && otherTextLen === itemTextLen && otherMediaCount === itemMediaCount);
               if (!strictlyRicher) return false;
               const textCovered = !item.text || other.text.includes(item.text);
               const imgsCovered =
@@ -2024,7 +2386,7 @@ function registerIpcHandlers(): void {
           // Sort strictly top-to-bottom by visual Y coordinate so chronological order is always preserved
           filtered.sort((a, b) => (a._top ?? 0) - (b._top ?? 0));
           return {
-            messages: filtered.slice(-80).map(({ _top, ...rest }) => rest),
+            messages: filtered.slice(-80).map(({ _top, _el, ...rest }) => rest),
             hasPendingPermission
           };
         })();
@@ -2088,8 +2450,8 @@ function registerIpcHandlers(): void {
       }
 
       if (proxiedMessages.length > 0) {
-        const keyOf = (m: MuseRichMessage) =>
-          `${m.role}::${m.text}::${(m.images || []).map((i) => i.src.slice(0, 120)).join('|')}::${(m.videos || []).map((v) => v.src.slice(0, 120)).join('|')}`;
+        const sigOf = (m: MuseRichMessage) =>
+          `${m.role}::${(m.text || '').trim().slice(0, 120)}::${(m.images || []).length}::${(m.videos || []).length}`;
         const nowTimeLabel = new Date().toLocaleTimeString('zh-CN', {
           hour: '2-digit',
           minute: '2-digit'
@@ -2098,117 +2460,102 @@ function registerIpcHandlers(): void {
         museInitialHydrated = true;
 
         if (museHistoryCache.length === 0) {
-          // Initial load: keep ONLY real timestamps found in Muse DOM (never fabricate app-startup time!)
           museHistoryCache = proxiedMessages.map((item) => ({
             ...item,
             time: item.time || undefined
           }));
         } else {
-          // Anchor-based chronological merge:
-          // Older scrolled-up messages are prepended BEFORE the first shared anchor,
-          // while genuinely new messages are appended AFTER the last shared anchor!
-          const cacheIndexByKey = new Map<string, number>();
-          museHistoryCache.forEach((m, idx) => cacheIndexByKey.set(keyOf(m), idx));
+          // Suffix-overlap live-DOM splice:
+          // `proxiedMessages` is the ground-truth chronological live tail from Meta Muse DOM
+          // (never drop repeated greetings like "你好" / "你好呀。" inside live DOM!).
+          // Only preserve older unmounted messages from `museHistoryCache` strictly BEFORE where `live[0]` aligns.
+          const old = museHistoryCache;
+          const live = proxiedMessages;
+          let alignIdx = -1;
 
-          let firstAnchorInNew = -1;
-          let firstAnchorInCache = -1;
-          let lastAnchorInNew = -1;
-          let lastAnchorInCache = -1;
-
-          proxiedMessages.forEach((item, newIdx) => {
-            const k = keyOf(item);
-            let cIdx = cacheIndexByKey.get(k);
-            if (cIdx === undefined && item.text) {
-              const upIdx = museHistoryCache.findIndex(
-                (old) => old.role === item.role && old.text === item.text
-              );
-              if (upIdx !== -1) cIdx = upIdx;
+          // 1. Prefer matching consecutive pair (live[0], live[1]) scanning backwards in old
+          if (live.length >= 2) {
+            const s0 = sigOf(live[0]);
+            const s1 = sigOf(live[1]);
+            for (let i = old.length - 2; i >= 0; i--) {
+              if (sigOf(old[i]) === s0 && sigOf(old[i + 1]) === s1) {
+                alignIdx = i;
+                break;
+              }
             }
-            if (cIdx !== undefined) {
-              // Refresh media/actions in place while preserving original timestamp
-              museHistoryCache[cIdx] = {
+          }
+
+          // 2. Fallback: match live[0] if it is reasonably distinctive (>= 6 chars or has media)
+          if (alignIdx === -1 && ((live[0].text || '').trim().length >= 6 || (live[0].images?.length || 0) > 0)) {
+            const s0 = sigOf(live[0]);
+            for (let i = old.length - 1; i >= 0; i--) {
+              if (sigOf(old[i]) === s0) {
+                alignIdx = i;
+                break;
+              }
+            }
+          }
+
+          if (alignIdx !== -1) {
+            const prefix = old.slice(0, alignIdx);
+            const oldTail = old.slice(alignIdx);
+            const stampedLive = live.map((item, idx) => {
+              const prevSame =
+                oldTail[idx] && sigOf(oldTail[idx]) === sigOf(item) ? oldTail[idx] : undefined;
+              const isBrandNewTail = idx >= oldTail.length;
+              return {
                 ...item,
-                time: museHistoryCache[cIdx].time || item.time
+                time: prevSame?.time || item.time || (isBrandNewTail && !isFirstHydrate ? nowTimeLabel : undefined)
               };
-              if (firstAnchorInNew === -1) {
-                firstAnchorInNew = newIdx;
-                firstAnchorInCache = cIdx;
-              }
-              lastAnchorInNew = newIdx;
-              lastAnchorInCache = cIdx;
-            }
-          });
-
-          if (firstAnchorInNew === -1) {
-            // If we loaded persisted history from disk before the first DOM scrape, append new DOM messages
-            // rather than wiping out saved history; otherwise replace cleanly if user switched chat thread
-            if (isFirstHydrate && museHistoryCache.length > 0) {
-              const existingKeys = new Set(museHistoryCache.map(keyOf));
-              for (const item of proxiedMessages) {
-                const k = keyOf(item);
-                if (!existingKeys.has(k)) {
-                  museHistoryCache.push({ ...item, time: item.time || undefined });
-                  existingKeys.add(k);
-                }
-              }
-            } else {
-              museHistoryCache = proxiedMessages.map((item) => ({
-                ...item,
-                time: item.time || (isFirstHydrate ? undefined : nowTimeLabel)
-              }));
-            }
+            });
+            museHistoryCache = [...prefix, ...stampedLive];
           } else {
-            const existingKeys = new Set(museHistoryCache.map(keyOf));
-            // 1. Prepend older messages appearing ABOVE the first anchor (no fake current time!)
-            const olderToInsert: MuseRichMessage[] = [];
-            for (let i = 0; i < firstAnchorInNew; i++) {
-              const item = proxiedMessages[i];
-              const k = keyOf(item);
-              if (!existingKeys.has(k)) {
-                olderToInsert.push({ ...item, time: item.time || undefined });
-                existingKeys.add(k);
+            // Check if old's recent items are already a subset of live (e.g. recovering from an earlier partial cache)
+            const liveSigSet = new Set(live.map(sigOf));
+            const oldRecent = old.slice(-Math.min(old.length, 6));
+            const overlapCount = oldRecent.filter((m) => liveSigSet.has(sigOf(m))).length;
+            if (overlapCount >= Math.max(1, Math.ceil(oldRecent.length * 0.5)) || !isFirstHydrate) {
+              // Live DOM already covers the current thread (or includes items before old[0]); trust live DOM cleanly
+              const oldTimeMap = new Map<string, string>();
+              for (const om of old) {
+                if (om.time && !oldTimeMap.has(sigOf(om))) oldTimeMap.set(sigOf(om), om.time);
               }
-            }
-            if (olderToInsert.length > 0) {
-              museHistoryCache.splice(firstAnchorInCache, 0, ...olderToInsert);
-              lastAnchorInCache += olderToInsert.length;
-            }
-
-            // 2. Append newer messages appearing BELOW the last anchor (stamp live time if no DOM time)
-            const newerToAppend: MuseRichMessage[] = [];
-            for (let i = lastAnchorInNew + 1; i < proxiedMessages.length; i++) {
-              const item = proxiedMessages[i];
-              const k = keyOf(item);
-              if (!existingKeys.has(k)) {
-                newerToAppend.push({
-                  ...item,
-                  time: item.time || (isFirstHydrate ? undefined : nowTimeLabel)
-                });
-                existingKeys.add(k);
-              }
-            }
-            if (newerToAppend.length > 0) {
-              museHistoryCache.splice(lastAnchorInCache + 1, 0, ...newerToAppend);
+              museHistoryCache = live.map((item, idx) => ({
+                ...item,
+                time:
+                  item.time ||
+                  oldTimeMap.get(sigOf(item)) ||
+                  (!isFirstHydrate && idx === live.length - 1 ? nowTimeLabel : undefined)
+              }));
+            } else {
+              // First startup hydrate with truly older disk history scrolled above live DOM: keep older + append live
+              museHistoryCache = [
+                ...old,
+                ...live.map((item) => ({ ...item, time: item.time || undefined }))
+              ];
             }
           }
         }
-        // Deduplicate streaming partial-prefix snapshots (e.g. half-streamed reply superseded by full reply)
-        museHistoryCache = museHistoryCache.filter((item, idx) => {
-          if (!item.text || item.text.length < 4) return true;
-          const itemMediaCount = (item.images?.length || 0) + (item.videos?.length || 0);
-          return !museHistoryCache.some((other, j) => {
-            if (j === idx || other.role !== item.role) return false;
-            if (other.text.length <= item.text.length) return false;
-            const otherMediaCount = (other.images?.length || 0) + (other.videos?.length || 0);
-            if (otherMediaCount < itemMediaCount) return false;
-            return other.text.startsWith(item.text) || other.text.includes(item.text);
-          });
-        });
 
-        if (museHistoryCache.length > 120) {
-          museHistoryCache = museHistoryCache.slice(-120);
+        // Only merge strictly ADJACENT streaming partial-prefix snapshots of the same long turn (never drop short greetings!)
+        const compactHistory: MuseRichMessage[] = [];
+        for (let i = 0; i < museHistoryCache.length; i++) {
+          const cur = museHistoryCache[i];
+          const next = museHistoryCache[i + 1];
+          if (
+            next &&
+            next.role === cur.role &&
+            cur.text.length >= 16 &&
+            next.text.length > cur.text.length + 4 &&
+            next.text.startsWith(cur.text)
+          ) {
+            continue;
+          }
+          compactHistory.push(cur);
         }
+        museHistoryCache = compactHistory.slice(-120);
       }
+
       const baseMessages = museHistoryCache.length > 0 ? [...museHistoryCache] : [...proxiedMessages];
       const stripUserEnvelope = (s: string) =>
         (s || '')
@@ -2219,21 +2566,23 @@ function registerIpcHandlers(): void {
           .replace(/\n+(?:仍在发送中|（⏳ 正在发送中\.\.\.）)\s*$/, '')
           .trim();
       const normSnippet = (s: string) => stripUserEnvelope(s).replace(/\s+/g, '').slice(0, 48);
-      const existingSnippets = new Set(
-        baseMessages.map((m) => `${m.role}::${normSnippet(m.text)}`).filter((k) => k.length > 5)
-      );
-      for (const mirrored of localMirroredMessages) {
-        const sig = `${mirrored.role}::${normSnippet(mirrored.text)}`;
-        if (sig.length > 5 && existingSnippets.has(sig)) continue;
-        const coreText = stripUserEnvelope(mirrored.text).slice(0, 60);
-        if (
-          coreText.length >= 2 &&
-          baseMessages.some((m) => m.role === mirrored.role && stripUserEnvelope(m.text).includes(coreText))
-        ) {
-          continue;
+
+      // Only append very recent local mirrored echoes (< 35s old) that have NOT yet appeared in the last 4 DOM messages!
+      const nowMs = Date.now();
+      const recentDomTail = baseMessages.slice(-4);
+      for (let i = localMirroredMessages.length - 1; i >= 0; i--) {
+        if (nowMs - (localMirroredMessages[i]._at || 0) > 35_000) {
+          localMirroredMessages.splice(i, 1);
         }
-        baseMessages.push(mirrored);
-        existingSnippets.add(sig);
+      }
+      for (const mirrored of localMirroredMessages) {
+        const mNorm = normSnippet(mirrored.text);
+        const alreadyInTail =
+          mNorm.length >= 1 &&
+          recentDomTail.some((m) => m.role === mirrored.role && normSnippet(m.text) === mNorm);
+        if (alreadyInTail) continue;
+        const { _at, ...cleanMsg } = mirrored;
+        baseMessages.push(cleanMsg);
       }
 
       if (baseMessages.length > 0) {
@@ -2246,9 +2595,159 @@ function registerIpcHandlers(): void {
       };
     } catch {
       return {
-        messages: [...museHistoryCache, ...localMirroredMessages],
+        messages: [...museHistoryCache, ...localMirroredMessages.map(({ _at, ...rest }) => rest)],
         hasPendingPermission: false
       };
+    }
+  }
+
+  sendMuseChatBridge = sendMuseChatInternal;
+  readMuseMessagesBridge = readMuseMessagesInternal;
+
+  ipcMain.handle('muse:sendChat', (_ev, text: string) => sendMuseChatInternal(text));
+  ipcMain.handle('muse:readMessages', () => readMuseMessagesInternal());
+  ipcMain.handle('muse:getActivity', () => currentMuseActivity);
+
+  // Voice recording bridge: directly drives Meta Muse's built-in microphone button in persist:muse
+  ipcMain.handle('muse:voiceStart', async () => {
+    const view = ensureEmbeddedView('muse');
+    if (!view || view.webContents.isDestroyed()) {
+      return { ok: false, message: 'Muse 视图尚未就绪，请稍候重试' };
+    }
+    try {
+      const res = (await view.webContents.executeJavaScript(
+        `(() => {
+          const allBtns = Array.from(document.querySelectorAll('button, [role="button"]')).filter((b) => {
+            if (b.closest('nav, aside, header, [role="dialog"]')) return false;
+            const r = b.getBoundingClientRect();
+            return r.width >= 20 && r.height >= 20 && r.width <= 72 && r.top > window.innerHeight * 0.65;
+          });
+          let target = allBtns.find((b) => {
+            const label = (
+              (b.getAttribute('aria-label') || '') +
+              ' ' +
+              (b.getAttribute('title') || '') +
+              ' ' +
+              (b.innerText || '')
+            ).trim();
+            return /(语音|麦克风|录音|说话|Voice|Mic|Microphone|Audio|Dictate|Record)/i.test(label);
+          });
+          if (!target) {
+            const svgBtns = allBtns
+              .filter((b) => Boolean(b.querySelector('svg')) && !(b.innerText || '').trim())
+              .sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right);
+            target = svgBtns[0];
+          }
+          if (!target || !(target instanceof HTMLElement)) {
+            return { ok: false, message: '未在 Muse 网页底部找到语音按钮，请先确认已登录 Meta Muse' };
+          }
+          target.click();
+          return { ok: true, message: '已启动 Muse 原生语音录音，请直接对着电脑麦克风说话...' };
+        })()`,
+        true
+      )) as { ok: boolean; message: string };
+      return res || { ok: false, message: '未能启动语音录音' };
+    } catch (err) {
+      return { ok: false, message: `启动语音失败：${err instanceof Error ? err.message : String(err)}` };
+    }
+  });
+
+  ipcMain.handle('muse:voiceStop', async (_ev, cancel = false) => {
+    const view = ensureEmbeddedView('muse');
+    if (!view || view.webContents.isDestroyed()) {
+      return { ok: false, message: 'Muse 视图尚未就绪' };
+    }
+    try {
+      const res = (await view.webContents.executeJavaScript(
+        `(async () => {
+          const bottomBtns = Array.from(document.querySelectorAll('button, [role="button"]')).filter((b) => {
+            if (b.closest('nav, aside, header, [role="dialog"]')) return false;
+            const r = b.getBoundingClientRect();
+            return r.width >= 20 && r.height >= 20 && r.top > window.innerHeight * 0.62;
+          });
+
+          if (${Boolean(cancel)}) {
+            const cancelBtn = bottomBtns.find((b) => {
+              const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.innerText || '')).trim();
+              return /(取消|删除|放弃|关闭|Cancel|Discard|Delete|Close)/i.test(lbl);
+            });
+            if (cancelBtn && cancelBtn instanceof HTMLElement) {
+              cancelBtn.click();
+            } else {
+              const svgLeft = bottomBtns
+                .filter((b) => Boolean(b.querySelector('svg')))
+                .sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+              if (svgLeft[0] && svgLeft[0] instanceof HTMLElement) svgLeft[0].click();
+            }
+            return { ok: true, autoSent: false, message: '已取消语音录制' };
+          }
+
+          let stopBtn = bottomBtns.find((b) => {
+            const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.innerText || '')).trim();
+            return /(发送|完成|停止|确认|Send|Submit|Stop|Done|Confirm)/i.test(lbl);
+          });
+          if (!stopBtn) {
+            const rightMost = bottomBtns
+              .filter((b) => Boolean(b.querySelector('svg')))
+              .sort((a, b) => b.getBoundingClientRect().right - a.getBoundingClientRect().right);
+            stopBtn = rightMost[0];
+          }
+          if (stopBtn && stopBtn instanceof HTMLElement) {
+            stopBtn.click();
+          }
+
+          await new Promise((r) => setTimeout(r, 550));
+
+          const inputEl = document.querySelector('textarea, [contenteditable="true"], input[type="text"]');
+          let transcript = '';
+          if (inputEl) {
+            transcript = (
+              inputEl instanceof HTMLTextAreaElement || inputEl instanceof HTMLInputElement
+                ? inputEl.value
+                : inputEl.innerText || ''
+            ).trim();
+          }
+
+          let autoSent = !transcript;
+          if (transcript) {
+            const sendBtn = Array.from(document.querySelectorAll('button, [role="button"]')).find((b) => {
+              const r = b.getBoundingClientRect();
+              if (r.top < window.innerHeight * 0.62 || b.hasAttribute('disabled')) return false;
+              const lbl = ((b.getAttribute('aria-label') || '') + ' ' + (b.innerText || '')).trim();
+              return /(发送|Send|Submit)/i.test(lbl);
+            });
+            if (sendBtn && sendBtn instanceof HTMLElement) {
+              sendBtn.click();
+              autoSent = true;
+            }
+          }
+
+          return {
+            ok: true,
+            transcript,
+            autoSent,
+            message: autoSent ? '语音已发送给 Muse' : '已识别语音文字，已填入输入框'
+          };
+        })()`,
+        true
+      )) as { ok: boolean; transcript?: string; autoSent?: boolean; message: string };
+
+      if (!cancel && res?.ok && res.autoSent) {
+        startMuseActivityRun(res.transcript || '🎙️ 语音消息');
+        setTimeout(() => {
+          void readMuseMessagesBridge?.().then((fresh) => {
+            if (controlServer?.mobileHub.getOnlineClientCount()) {
+              controlServer.mobileHub.pushEvent('chat', {
+                messages: sanitizeMessagesForMobile(fresh.messages.slice(-80)),
+                hasPendingPermission: fresh.hasPendingPermission
+              });
+            }
+          });
+        }, 900);
+      }
+      return res || { ok: false, message: '停止语音失败' };
+    } catch (err) {
+      return { ok: false, message: `停止语音失败：${err instanceof Error ? err.message : String(err)}` };
     }
   });
 
@@ -2278,7 +2777,7 @@ function registerIpcHandlers(): void {
     }
   });
 
-  ipcMain.handle('spaces:captureFromMuse', async (_ev, sendToFeishu = true) => {
+  const captureMuseSpaceInternal = async (sendToFeishu = true) => {
     const view = ensureEmbeddedView('muse');
     if (!view || view.webContents.isDestroyed()) {
       return { ok: false, message: 'Muse 网页视图未就绪' };
@@ -2466,7 +2965,11 @@ function registerIpcHandlers(): void {
     } catch (err) {
       return { ok: false, message: `捕获失败：${err instanceof Error ? err.message : String(err)}` };
     }
-  });
+  };
+  captureMuseSpaceBridge = captureMuseSpaceInternal;
+  ipcMain.handle('spaces:captureFromMuse', (_ev, sendToFeishu = true) =>
+    captureMuseSpaceInternal(sendToFeishu)
+  );
 
   ipcMain.handle('spaces:importHtml', async (_ev, sendToFeishu = false) => {
     if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, message: '窗口未就绪' };
@@ -3341,20 +3844,15 @@ function registerIpcHandlers(): void {
     return st;
   });
 
-  ipcMain.handle(
-    'questions:mutate',
-    async (
-      _ev,
-      payload: {
-        action: 'add' | 'resolve' | 'reopen' | 'delete' | 'ask_muse';
-        id?: string;
-        question?: string;
-        context?: string;
-        projectId?: string;
-        projectName?: string;
-        resolution?: string;
-      }
-    ) => {
+  const mutateOpenQuestionInternal = async (payload: {
+    action: 'add' | 'resolve' | 'reopen' | 'delete' | 'ask_muse';
+    id?: string;
+    question?: string;
+    context?: string;
+    projectId?: string;
+    projectName?: string;
+    resolution?: string;
+  }) => {
       const nowIso = new Date().toISOString();
       if (payload.action === 'ask_muse' && payload.id) {
         const q = (store.getState().openQuestions || []).find((item) => item.id === payload.id);
@@ -3404,8 +3902,182 @@ function registerIpcHandlers(): void {
       });
       broadcast('state:changed', next);
       return next;
+    };
+  mutateOpenQuestionBridge = (raw) =>
+    mutateOpenQuestionInternal(
+      raw as {
+        action: 'add' | 'resolve' | 'reopen' | 'delete' | 'ask_muse';
+        id?: string;
+        question?: string;
+        context?: string;
+        projectId?: string;
+        projectName?: string;
+        resolution?: string;
+      }
+    );
+  ipcMain.handle('questions:mutate', (_ev, payload) => mutateOpenQuestionInternal(payload));
+
+  // Mobile Direct Workbench (/m PWA) pairing & device management IPCs
+  ipcMain.handle('mobile:getPairingInfo', async (_ev, options?: { regenerate?: boolean }) => {
+    if (!controlServer?.mobileHub) {
+      return {
+        ok: false,
+        code: '',
+        pin: '',
+        expiresAt: '',
+        publicUrl: '',
+        lanUrl: '',
+        lanIps: [],
+        allowLanAccess: false,
+        primaryPairUrl: '',
+        lanPairUrl: '',
+        qrSvgDataUrl: '',
+        lanQrSvgDataUrl: '',
+        onlineClients: 0,
+        pairedDevices: []
+      };
+    }
+    return controlServer.mobileHub.getPairingInfo(options);
+  });
+
+  ipcMain.handle(
+    'mobile:updateConfig',
+    (
+      _ev,
+      patch: {
+        preferredMode?: import('./store').MobileAccessMode;
+        enabled?: boolean;
+        customPasscode?: string;
+      }
+    ) => {
+      const st = store.update((s) => {
+        if (!s.mobile) {
+          s.mobile = { preferredMode: 'mobile_web', enabled: true, pairedDevices: [] };
+        }
+        if (patch.preferredMode) s.mobile.preferredMode = patch.preferredMode;
+        if (patch.enabled !== undefined) s.mobile.enabled = Boolean(patch.enabled);
+        if (patch.customPasscode !== undefined) {
+          s.mobile.customPasscode = String(patch.customPasscode || '').trim().slice(0, 32);
+        }
+      });
+      broadcast('state:changed', st);
+      return st;
     }
   );
+
+  ipcMain.handle(
+    'artifacts:sendToCli',
+    async (
+      _ev,
+      payload: {
+        kind: 'space' | 'md';
+        id: string;
+        projectId?: string;
+        agentId: string;
+        instruction?: string;
+      }
+    ) => {
+      const st = store.getState();
+      const cliCfg = st.cliConfigs[payload.agentId];
+      if (!cliCfg || !cliCfg.enabled) {
+        return { ok: false, message: `CLI「${payload.agentId}」未启用，请先在 CLI 雷达里开启` };
+      }
+
+      const proj =
+        st.projects.find((p) => p.id === payload.projectId) ||
+        st.projects.find((p) => p.id === 'proj-default') ||
+        st.projects[0];
+      if (!proj) {
+        return { ok: false, message: '未找到可用项目组' };
+      }
+
+      let srcPath = '';
+      let title = '';
+      let ext = '.md';
+      let kindLabel = 'Markdown 文档';
+      if (payload.kind === 'space') {
+        const sp = spaces?.getSpace(payload.id);
+        if (!sp || !fs.existsSync(sp.htmlPath)) {
+          return { ok: false, message: '未找到该交互空间 HTML 文件' };
+        }
+        srcPath = sp.htmlPath;
+        title = sp.title;
+        ext = '.html';
+        kindLabel = '交互式 HTML 空间';
+      } else {
+        const doc = mdDocs?.getDoc(payload.id);
+        if (!doc || !fs.existsSync(doc.mdPath)) {
+          return { ok: false, message: '未找到该 Markdown 文档文件' };
+        }
+        srcPath = doc.mdPath;
+        title = doc.title;
+        ext = '.md';
+        kindLabel = 'Markdown 文档';
+      }
+
+      const safeSlug = (title || payload.id)
+        .replace(/[\\/:*?"<>|\r\n]+/g, '_')
+        .replace(/\s+/g, '-')
+        .slice(0, 60);
+      const ctxDir = path.join(proj.repoPath || process.cwd(), '.musedeck', 'context');
+      let stagedPath = srcPath;
+      try {
+        fs.mkdirSync(ctxDir, { recursive: true });
+        stagedPath = path.join(ctxDir, `${safeSlug || payload.id}${ext}`);
+        fs.copyFileSync(srcPath, stagedPath);
+      } catch {
+        stagedPath = srcPath;
+      }
+
+      const userInstruction =
+        (payload.instruction || '').trim() ||
+        (payload.kind === 'space'
+          ? '请先完整阅读这份 Muse 生成的交互式 HTML 空间文件，理解其中的结构、逻辑与要点，并按需要帮我整合、改造或继续开发。'
+          : '请先完整阅读这份 Muse 生成的 Markdown 文档，理解核心方案与结论，并基于此在当前项目中落实执行。');
+
+      const fullPrompt = `【来自 Muse 的${kindLabel}上下文（已同步至项目目录）】\n- 文件标题：《${title}》\n- 本地路径：${stagedPath}\n\n${userInstruction}`;
+
+      const task = await runner.dispatch({
+        projectId: proj.id,
+        agentId: payload.agentId,
+        prompt: fullPrompt,
+        source: 'user',
+        repoPath: proj.repoPath
+      });
+      workflow.onTaskDispatched(task, fullPrompt, 'user');
+      pushMuseActivityStep({
+        key: `dispatch:${task.taskId}`,
+        kind: 'dispatch',
+        label: `已将《${title.slice(0, 28)}》传给 ${payload.agentId}`,
+        detail: `已同步至 ${stagedPath}`,
+        status: 'done'
+      });
+      pushMuseActivityStep({
+        key: `cli:${task.taskId}`,
+        kind: 'cli_wait',
+        label: `正在等待 ${payload.agentId} 读取文件并返回报告...`,
+        detail: `项目《${proj.name}》`,
+        status: 'running'
+      });
+
+      return {
+        ok: true,
+        stagedPath,
+        taskId: task.taskId,
+        message: `已把《${title}》同步到项目 .musedeck/context/ 并派发给 ${payload.agentId}！`
+      };
+    }
+  );
+
+  ipcMain.handle('mobile:revokeDevice', (_ev, deviceId: string) => {
+    controlServer?.mobileHub.disconnectDevice(deviceId);
+    const st = store.update((s) => {
+      if (!s.mobile) return;
+      s.mobile.pairedDevices = (s.mobile.pairedDevices || []).filter((d) => d.id !== deviceId);
+    });
+    broadcast('state:changed', st);
+    return st;
+  });
 
   ipcMain.handle('research:delete', (_ev, id: string) => {
     const next = store.update((s) => {
@@ -4220,15 +4892,37 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('workflow:status', () => workflow.getStatus());
-  ipcMain.handle('workflow:approveProject', (_ev, forceDefault?: boolean) =>
-    workflow.approveProject(() => broadcast('state:changed', store.getState()), Boolean(forceDefault))
-  );
-  ipcMain.handle('workflow:approvePlan', (_ev, choice?: 'A' | 'B' | 'C') =>
-    workflow.approvePlan(
-      choice === 'B' || choice === 'C' ? choice : 'A',
-      () => broadcast('state:changed', store.getState())
-    )
-  );
+  ipcMain.handle('workflow:approveProject', (_ev, forceDefault?: boolean) => {
+    pushMuseActivityStep({
+      key: 'proposal_project',
+      kind: 'proposal',
+      label: forceDefault ? '已确认放入《默认总控台》' : '已确认项目归属',
+      status: 'done'
+    });
+    pushMuseActivityStep({
+      key: 'muse_think',
+      kind: 'muse_think',
+      label: 'Muse 正在制定执行方案与模型分工...',
+      status: 'running'
+    });
+    return workflow.approveProject(() => broadcast('state:changed', store.getState()), Boolean(forceDefault));
+  });
+  ipcMain.handle('workflow:approvePlan', (_ev, choice?: 'A' | 'B' | 'C') => {
+    const ch = choice === 'B' || choice === 'C' ? choice : 'A';
+    pushMuseActivityStep({
+      key: 'proposal_plan',
+      kind: 'proposal',
+      label: `已批准方案 ${ch}，正在通知 Muse 派发任务`,
+      status: 'done'
+    });
+    pushMuseActivityStep({
+      key: 'muse_think',
+      kind: 'muse_think',
+      label: 'Muse 正在拆解指令并派发给本地 CLI...',
+      status: 'running'
+    });
+    return workflow.approvePlan(ch, () => broadcast('state:changed', store.getState()));
+  });
   ipcMain.handle('workflow:approve', () => workflow.approveByUser());
   ipcMain.handle('workflow:addBudget', (_ev, extraTokens?: number) =>
     workflow.addBudgetAndResume(extraTokens || 100000)
@@ -4252,8 +4946,24 @@ app.whenReady().then(async () => {
   runner = new CliRunner(store, (event, payload) => {
     broadcast(event, payload);
     broadcast('state:changed', store.getState());
-    if (event === 'task:finished' && workflow) {
-      workflow.onTaskFinished(payload as RunningTaskInfo);
+    if (event === 'task:finished') {
+      const doneTask = payload as RunningTaskInfo;
+      pushMuseActivityStep({
+        key: `cli:${doneTask.taskId}`,
+        kind: 'cli_done',
+        label: `已收到 ${doneTask.agentId}${doneTask.model ? ` (${doneTask.model})` : ''} 执行报告`,
+        detail: doneTask.diffStat || (doneTask.status === 'done' ? '执行完成，已回传 Muse 审阅' : `状态：${doneTask.status}`),
+        status: doneTask.status === 'error' ? 'warn' : 'done'
+      });
+      pushMuseActivityStep({
+        key: 'muse_review',
+        kind: 'review',
+        label: `Muse 正在审阅 ${doneTask.agentId} 的报告与代码变更...`,
+        status: 'running'
+      });
+      if (workflow) {
+        workflow.onTaskFinished(doneTask);
+      }
     }
   });
   feishu = new FeishuBridge(
@@ -4619,6 +5329,74 @@ app.whenReady().then(async () => {
       broadcast('mddocs:updated', mdDocs.listDocs());
     }
   );
+  controlServer.setMobileHooks({
+    getChatMessages: async (forceRead) => {
+      if (forceRead && readMuseMessagesBridge) {
+        const fresh = await readMuseMessagesBridge();
+        return {
+          messages: sanitizeMessagesForMobile(fresh.messages),
+          hasPendingPermission: fresh.hasPendingPermission
+        };
+      }
+      const cached = [...museHistoryCache, ...localMirroredMessages];
+      if (cached.length === 0 && readMuseMessagesBridge) {
+        const fresh = await readMuseMessagesBridge();
+        return {
+          messages: sanitizeMessagesForMobile(fresh.messages),
+          hasPendingPermission: fresh.hasPendingPermission
+        };
+      }
+      return {
+        messages: sanitizeMessagesForMobile(cached),
+        hasPendingPermission: lastLiveMuseState.hasPendingPermission
+      };
+    },
+    sendChatMessage: async (text) => {
+      if (sendMuseChatBridge) return sendMuseChatBridge(text);
+      return sendTextToMuseChat(text);
+    },
+    getMuseLiveState: () => ({ ...lastLiveMuseState }),
+    getMuseActivity: () => currentMuseActivity,
+    captureSpaceFromMuse: async () => {
+      if (captureMuseSpaceBridge) return captureMuseSpaceBridge(false);
+      return { ok: false, message: '捕获服务尚未就绪' };
+    },
+    approveProject: (forceDefault) =>
+      workflow.approveProject(() => broadcast('state:changed', store.getState()), Boolean(forceDefault)),
+    approvePlan: (choice) =>
+      workflow.approvePlan(choice || 'A', () => broadcast('state:changed', store.getState())),
+    approveWorkflow: async () => workflow.approveByUser(),
+    sendWorkflowFeedback: async (text) => workflow.sendUserFeedback(text),
+    resetWorkflow: async () => workflow.reset(),
+    retryWorkflowQuota: async () => workflow.retryQuotaNow(),
+    addWorkflowBudget: async (extraTokens) => workflow.addBudgetAndResume(extraTokens || 100000),
+    cancelTask: (taskId) => runner.cancel(taskId),
+    setPermissionLevel: (level) => {
+      const st = store.update((s) => {
+        s.permissionLevel = level;
+      });
+      broadcast('state:changed', st);
+      return st;
+    },
+    mutateOpenQuestion: async (payload) => {
+      if (mutateOpenQuestionBridge) return mutateOpenQuestionBridge(payload);
+      return store.getState();
+    },
+    getTunnelUrl: () => tunnel?.getStatus().url || store.getState().controlApi.tunnelUrl || '',
+    onStateChanged: () => broadcast('state:changed', store.getState()),
+    onMobileClientsChanged: (count) => {
+      broadcast('mobile:clients', { onlineClients: count });
+    }
+  });
+  controlServer.setActivityHook((ev) => {
+    pushMuseActivityStep({
+      key: ev.key,
+      kind: ev.kind as MuseActivityStepInternal['kind'],
+      label: ev.label,
+      detail: ev.detail,
+      status: ev.status
+    });
+  });
   tunnel = new TunnelManager(
     store,
     (status) => {

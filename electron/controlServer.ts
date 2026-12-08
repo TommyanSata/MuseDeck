@@ -2,13 +2,14 @@ import fs from 'fs';
 import http from 'http';
 import os from 'os';
 import path from 'path';
-import { session } from 'electron';
+import { app, session } from 'electron';
 import { URL } from 'url';
 import { BenchmarkManager } from './benchmarkManager';
 import { detectMuseChromeExtension, LocalBrowserController } from './browserAutoPilot';
 import { CliRunner } from './cliRunner';
 import { DetectedCli, scanCliModels, scanLocalClis } from './cliScanner';
 import { FeishuBridge } from './feishuBridge';
+import { MobileBridgeHooks, MobileHub, sendCompressed } from './mobileHub';
 import { QuotaManager } from './quotaManager';
 import { formatPresetCliSummary, matchCustomPresetByTask } from './roleRecommender';
 import { MdDocManager, PublishedMdDoc, PublishedSpace, SpaceManager } from './spaceManager';
@@ -141,6 +142,11 @@ export function buildMuseBrief(
       ? '已开启（凡涉及联网搜索、查阅最新官方文档/SDK 变更、GitHub Issue、竞品网页分析与云端真实网页操作，优先由你在云端直接完成，零本地额度消耗；查清后再通过 POST /api/v1/research/save 落盘给本地 CLI 施工）'
       : '常规模式（按需使用你的云端联网能力辅助本地 CLI）';
 
+  const autoThinkLine =
+    wf.autonomousThinkingEnabled !== false
+      ? '已开启（允许你在后台围绕未决议题或任务上下文进行自主延伸思考并主动追问）'
+      : '已关闭（用户已手动暂停自主思考：严禁在后台主动延续、延伸思考或主动追问当前与历史任务，仅在用户主动发消息时回复！）';
+
   const activePreset = (state.cliPresets || []).find(
     (p) => p.id === (state.activePresetId || 'preset-smart-default')
   );
@@ -206,7 +212,9 @@ ${customPresetsBlock}
 1. **首席云端调研与网页操作官（Cloud Scout + Local Builder）**：
    - 你运行在海外云端，拥有本地 CLI 不具备的**真实云端网页操作能力与深度联网搜索能力**，且不消耗用户的本地 CLI Token / 订阅限额。
    - **分工铁律**：遇到查阅最新框架/API 文档、核实版本破坏性变更、排查 GitHub Issue、分析网页/竞品或执行云端网页交互时，**请直接在云端亲自完成，绝不盲目派给本地 CLI 去硬搜外网浪费额度**！
-   - 当你要派发依赖外部新接口或第三方服务的编码任务前，先在云端查清权威规范，调用 \`POST ${baseUrl}/api/v1/research/save\` 将核验后的结论落盘到项目 \`.musedeck/research/\` 目录，再把返回的 \`savedFilePath\` 写进 \`dispatch\` 的 \`prompt\` 里让本地 CLI 按图索骥。
+   - **双向零丢包协同铁律（极其重要！）**：
+     1. **Muse → CLI（上游调研必落盘）**：你在云端调研得到的数据、生成的交互空间或 Markdown 笔记，若后续需要本地 CLI 基于它们写代码/做处理，**必须先调用 \`POST ${baseUrl}/api/v1/research/save\`、\`docs/save\` 或 \`spaces/publish\` 落盘到本地**，再调用 \`dispatch\`（系统也会自动把近期落盘文件与前序 CLI 交接报告同步进项目 \`.musedeck/context/\` 交给 CLI，绝不让 CLI 盲干）！
+     2. **CLI → Muse（下游产物必核全）**：每次 CLI 完工回执都会附带 \`[本次新增/修改文件]\` 与 \`[完整交接报告路径]\`；审阅或向用户汇报前，若输出有截断或生成了数据/报告/图表文件，**务必先用 \`GET ${baseUrl}/api/v1/files/read\` 核验关键内容**，并在汇报时把生成的图表放入 \`images\`、报告文件放入 \`files\`，确保协同数据零遗漏！
 2. **未决议题追踪与跨时间主动思考（Open Questions & Proactive Follow-Up）**：
    - 当用户对某个架构取舍、产品方案或边界问题暂未给出结论（如「先放一放」「晚点再定」或留下开放问题），立即调用 \`POST ${baseUrl}/api/v1/questions\` 存入「未决议题池」；达成结论后调用 \`action: "resolve"\` 结项。
    - 发挥你擅长**不定时主动思考追问**的优势：当你后续想到更优解或结合云端联网搜到新线索时，随时围绕下方「未决议题池」向用户发起追问（直接在本对话发言或调用 \`POST ${baseUrl}/api/v1/proactive/push\`，MuseDeck 会自动捕获并推送至用户的手机飞书与桌面通知）。
@@ -219,6 +227,7 @@ ${customPresetsBlock}
 
 ## 3. 当前工作流策略与护栏
 - **云端探路协同**: ${cloudFirstLine}
+- **自主思考与主动追问**: ${autoThinkLine}
 - **执行前审批策略**: ${planModeLabel}
 - **项目模型与分工决策**: ${routingModeLabel}
 - **用户决策优先级权重**: ${weightsLine}（拆单选模型时请严格按此百分比权重权衡，并参考 \`GET /api/v1/clis\` 返回的各 CLI 实时 \`quota\` 余额与 5h/周/月限额水位！）
@@ -257,9 +266,9 @@ ${openQuestionsBlock}
 7. **【持续学习】读取/更新用户习惯记忆**：
    \`GET / POST ${baseUrl}/api/v1/workflow/habits\`
    Body: \`{"action": "add", "habit": "前端 UI 修改优先给 Antigravity，且小改动无需前置审批"}\`（\`action\` 支持 \`add\` / \`remove\` / \`replace\`）
-8. **派发子任务给指定 CLI**（支持单任务动态指定 \`model\`、\`reasoningEffort\` 和续聊 \`sessionId\`）：
+8. **派发子任务给指定 CLI**（支持单任务动态指定 \`model\`、\`reasoningEffort\`、续聊 \`sessionId\`，以及通过 \`spaceIds\` / \`docIds\` 自动把你生成的空间 HTML 或 Markdown 文档传入目标项目目录供 CLI 直接阅读）：
    \`POST ${baseUrl}/api/v1/dispatch\`
-   Body: \`{"projectName": "项目名称", "agentId": "codex", "prompt": "具体开发指令", "model": "可选覆盖模型", "reasoningEffort": "low|medium|high|xhigh", "sessionId": "可选历史会话ID(原生resume续聊)", "useWorktree": true}\`
+   Body: \`{"projectName": "项目名称", "agentId": "codex", "prompt": "具体开发指令", "model": "可选覆盖模型", "reasoningEffort": "low|medium|high|xhigh", "sessionId": "可选历史会话ID(原生resume续聊)", "spaceIds": ["可选空间ID"], "docIds": ["可选MD文档ID"], "useWorktree": true}\`
 9. **查询工作流状态与预算消耗**：\`GET ${baseUrl}/api/v1/workflow\`
 10. **审阅通过后向用户发起验收问询（同步推送桌面端 + 飞书，支持附带图片与任意文档附件）**：
    \`POST ${baseUrl}/api/v1/workflow/ask-user\`
@@ -299,7 +308,8 @@ ${openQuestionsBlock}
    - 当你生成了 **Markdown 文档（\`.md\` 精读笔记 / 准备单 / 报告）** 或完成了后台自主思考提炼时，请调用：
      \`POST ${baseUrl}/api/v1/docs/save\`
      Body: \`{"title": "文档标题", "summary": "2~3句核心结论摘要", "content": "完整 Markdown 正文", "sendToFeishu": true}\`
-   - MuseDeck 会把文档自动收录到桌面端右侧「Markdown 文档 (MD)」专栏，并把摘要与 \`.md\` 原文件直接推送到用户手机飞书！
+   - MuseDeck 会把文档自动收录到桌面端右侧「生成空间与文件」专栏，并把摘要与 \`.md\` 原文件直接推送到用户手机飞书！
+   - 需要让本地 CLI 基于你刚生成的空间 HTML 或 Markdown 文档继续写代码/做处理时，直接在 \`POST ${baseUrl}/api/v1/dispatch\` 传入 \`spaceIds\` 或 \`docIds\`（可先查 \`GET ${baseUrl}/api/v1/spaces\` / \`GET ${baseUrl}/api/v1/docs\`），MuseDeck 会自动把原文件拷贝到目标项目 \`.musedeck/context/\` 并把路径注入 CLI 提示词，绕过沙盒路径限制！
 
 ## 5. 标准闭环流程（省预算 + 递进式完善 + ABCD 清晰交互）
 1. **先定项目归属（A/B）**：收到需求后，先查 \`GET /api/v1/projects\` 和 \`GET /api/v1/clis?goal=需求摘要\`，调 \`propose-project\` 请用户选 \`A\`（采用该项目）或 \`B\`（放入默认总控台）；
@@ -329,8 +339,16 @@ export class ControlServer {
     images?: string[];
   }) => void;
   private onFeishuOptionsPushed?: (options: string[]) => void;
+  private onActivity?: (ev: {
+    key?: string;
+    kind: string;
+    label: string;
+    detail?: string;
+    status?: 'running' | 'done' | 'warn';
+  }) => void;
   private server: http.Server | null = null;
   private liveModelsCache = new Map<string, { models: string[]; fetchedAt: number }>();
+  public readonly mobileHub: MobileHub;
   public lastFeishuPushAt = 0;
 
   constructor(
@@ -368,6 +386,23 @@ export class ControlServer {
     this.onSpacePublished = onSpacePublished;
     this.mdDocs = mdDocs;
     this.onMdDocPublished = onMdDocPublished;
+    this.mobileHub = new MobileHub(store, feishu, workflow, spaces, mdDocs);
+  }
+
+  setMobileHooks(hooks: MobileBridgeHooks): void {
+    this.mobileHub.setHooks(hooks);
+  }
+
+  setActivityHook(
+    fn: (ev: {
+      key?: string;
+      kind: string;
+      label: string;
+      detail?: string;
+      status?: 'running' | 'done' | 'warn';
+    }) => void
+  ): void {
+    this.onActivity = fn;
   }
 
   start(): Promise<number> {
@@ -398,6 +433,7 @@ export class ControlServer {
   }
 
   stop(): void {
+    this.mobileHub.stop();
     this.server?.close();
     this.server = null;
   }
@@ -447,6 +483,34 @@ export class ControlServer {
     }
 
     const extStatus = detectMuseChromeExtension();
+    const recentSpaces = (this.spaces?.listSpaces() || []).slice(0, 4).map((s) => ({
+      kind: 'space',
+      id: s.id,
+      title: s.title,
+      localPath: s.htmlPath,
+      projectId: s.projectId,
+      createdAt: s.createdAt
+    }));
+    const recentDocs = (this.mdDocs?.listDocs() || []).slice(0, 4).map((d) => ({
+      kind: 'md',
+      id: d.id,
+      title: d.title,
+      localPath: d.mdPath,
+      projectId: d.projectId,
+      createdAt: d.createdAt
+    }));
+    const recentResearch = (st.researchNotes || [])
+      .filter((r) => Boolean(r.savedFilePath))
+      .slice(0, 4)
+      .map((r) => ({
+        kind: 'research',
+        id: r.id,
+        title: r.title,
+        localPath: r.savedFilePath,
+        projectId: r.projectId,
+        createdAt: r.createdAt
+      }));
+
     return {
       _livePolicy: {
         planApprovalMode: wf.planApprovalMode || 'adaptive',
@@ -455,6 +519,14 @@ export class ControlServer {
         reviewMode: wf.reviewMode,
         tokenBudget: wf.tokenBudget,
         cloudResearchFirst: wf.cloudResearchFirst !== false,
+        autonomousThinkingEnabled: wf.autonomousThinkingEnabled !== false,
+        autonomousThinkingRule:
+          wf.autonomousThinkingEnabled === false
+            ? 'USER_PAUSED_AUTONOMOUS_THINKING: Do NOT proactively continue thinking or send unprompted follow-ups for this or past tasks until re-enabled.'
+            : 'ENABLED',
+        collaborationContract:
+          'ZERO_LOSS_HANDOFF: Save any cloud research/MD/Space needed by local CLIs via research/save, docs/save, or spaces/publish BEFORE dispatch (dispatch auto-stages recent files into .musedeck/context/). When reviewing CLI outputs, read reportPath/changedFiles via GET /api/v1/files/read if truncated before reporting.',
+        recentContextFiles: [...recentSpaces, ...recentDocs, ...recentResearch].slice(0, 8),
         localBrowser: {
           chromeExtensionInstalled: extStatus.installed,
           extensionBrowser: extStatus.browser,
@@ -507,9 +579,17 @@ export class ControlServer {
   private getAllowedFileRoots(): string[] {
     const home = os.homedir();
     const projDirs = this.store.getState().projects.map((p) => p.repoPath).filter(Boolean);
+    const userDataDir = (() => {
+      try {
+        return app.getPath('userData');
+      } catch {
+        return '';
+      }
+    })();
     const defaults = [
       path.join(home, '.musedeck-inbox'),
       path.join(home, '.musedeck-research'),
+      ...(userDataDir ? [path.join(userDataDir, 'spaces'), path.join(userDataDir, 'mddocs')] : []),
       path.join(home, 'Desktop'),
       path.join(home, 'Documents'),
       path.join(home, 'Downloads')
@@ -578,8 +658,30 @@ export class ControlServer {
       this.sendJson(res, 200, {
         ok: true,
         service: 'MuseDeck Local Control API',
-        feishu: this.feishu.getStatus().state
+        feishu: this.feishu.getStatus().state,
+        mobileOnlineClients: this.mobileHub.getOnlineClientCount()
       });
+      return;
+    }
+
+    // Redirect root browser visits straight into MuseDeck Mobile (/m/)
+    if (
+      req.method === 'GET' &&
+      pathname === '/' &&
+      String(req.headers.accept || '').includes('text/html')
+    ) {
+      res.writeHead(302, { Location: '/m/' });
+      res.end();
+      return;
+    }
+
+    // MuseDeck Mobile PWA (/m, /m/, /m/assets/*, /m/manifest.webmanifest, /m/sw.js, /m/icon.png)
+    if (await this.mobileHub.handleStaticRequest(req, res, parsed)) {
+      return;
+    }
+
+    // MuseDeck Mobile REST + SSE API (/api/mobile/*)
+    if (await this.mobileHub.handleApiRequest(req, res, parsed)) {
       return;
     }
 
@@ -622,11 +724,9 @@ export class ControlServer {
         res.end('空间链接无效或口令错误');
         return;
       }
-      res.writeHead(200, {
-        'Content-Type': 'text/html; charset=utf-8',
+      sendCompressed(req, res, 200, 'text/html; charset=utf-8', found.html, {
         'Cache-Control': 'private, max-age=600'
       });
-      res.end(found.html);
       return;
     }
 
@@ -634,7 +734,16 @@ export class ControlServer {
     if (req.method === 'GET' && pathname === '/api/v1/muse-media') {
       const tokenParam = parsed.searchParams.get('token') || '';
       const targetUrl = parsed.searchParams.get('url') || '';
-      if (tokenParam !== expectedToken || !/^https?:\/\//i.test(targetUrl)) {
+      const cookieHeader = String(req.headers.cookie || '');
+      const mobileCookieMatch = cookieHeader.match(/(?:^|;\s*)musedeck_mobile=([^;]+)/);
+      const mobileCookieToken = mobileCookieMatch ? decodeURIComponent(mobileCookieMatch[1]) : '';
+      const hasValidMobileCookie =
+        Boolean(mobileCookieToken) &&
+        (mobileCookieToken === expectedToken ||
+          (this.store.getState().mobile?.pairedDevices || []).some(
+            (d) => d.token === mobileCookieToken
+          ));
+      if ((tokenParam !== expectedToken && !hasValidMobileCookie) || !/^https?:\/\//i.test(targetUrl)) {
         res.writeHead(403);
         res.end('Forbidden');
         return;
@@ -723,6 +832,12 @@ export class ControlServer {
       const localUrl = this.spaces.buildLocalUrl(space, port);
       const publicUrl = this.spaces.buildPublicUrl(space, tunnelUrl);
       this.onSpacePublished?.(space);
+      this.onActivity?.({
+        key: `space:${space.id}`,
+        kind: 'artifact',
+        label: `Muse 已生成交互式 HTML 空间《${space.title.slice(0, 36)}》`,
+        status: 'done'
+      });
 
       let sentToFeishu = false;
       let sentPdf = false;
@@ -787,6 +902,12 @@ export class ControlServer {
         this.sendJson(res, 400, { error: 'Missing required field: content (or allowed mdPath)' });
         return;
       }
+      this.onActivity?.({
+        key: `doc:${doc.id}`,
+        kind: 'artifact',
+        label: `Muse 已归档 Markdown 文档《${doc.title.slice(0, 36)}》`,
+        status: 'done'
+      });
       this.onMdDocPublished?.(doc);
 
       let sentToFeishu = false;
@@ -809,6 +930,12 @@ export class ControlServer {
     }
 
     if (req.method === 'GET' && pathname === '/api/v1/clis') {
+      this.onActivity?.({
+        key: 'api_clis',
+        kind: 'api_read',
+        label: 'Muse 正在读取本地已启用 CLI 与模型池',
+        status: 'done'
+      });
       const st = this.store.getState();
       const clis = await scanLocalClis(st);
       const now = Date.now();
@@ -964,6 +1091,13 @@ export class ControlServer {
         }
       }
       if (sent && sendToFeishu) this.lastFeishuPushAt = Date.now();
+      this.onActivity?.({
+        key: 'proposal_project',
+        kind: 'proposal',
+        label: `Muse 已提交项目归属提案《${projectName}》，等待你选择 A / B`,
+        detail: body.reason ? String(body.reason).slice(0, 80) : undefined,
+        status: 'running'
+      });
       this.sendJson(res, 200, { ok: true, sentToFeishu: sent, status: this.workflow.getStatus() });
       return;
     }
@@ -987,6 +1121,13 @@ export class ControlServer {
         },
         sendToFeishu
       );
+      this.onActivity?.({
+        key: 'proposal_plan',
+        kind: 'proposal',
+        label: 'Muse 已制定 A/B/C 分工与模型方案，等待你审批',
+        detail: plan.split(/\r?\n/)[0]?.slice(0, 72),
+        status: 'running'
+      });
       const images: string[] = Array.isArray(body.images)
         ? body.images.map((x) => String(x || '').trim()).filter(Boolean)
         : [];
@@ -1040,6 +1181,12 @@ export class ControlServer {
 
     if (req.method === 'POST' && pathname === '/api/v1/workflow/ask-user') {
       const body = await this.readBody(req);
+      this.onActivity?.({
+        key: 'ask_user',
+        kind: 'reply',
+        label: 'Muse 已汇总阶段报告，等待你验收确认',
+        status: 'done'
+      });
       const summary = String(body.summary || body.text || '').trim();
       if (!summary) {
         this.sendJson(res, 400, { error: 'Missing required field: summary' });
@@ -1404,6 +1551,12 @@ export class ControlServer {
     }
 
     if (req.method === 'GET' && pathname === '/api/v1/projects') {
+      this.onActivity?.({
+        key: 'api_projects',
+        kind: 'api_read',
+        label: 'Muse 正在检查本地项目列表与目录',
+        status: 'done'
+      });
       this.sendJson(res, 200, { projects: this.store.getState().projects }, true);
       return;
     }
@@ -1516,11 +1669,162 @@ export class ControlServer {
       const validEfforts = new Set(['default', 'low', 'medium', 'high', 'xhigh']);
       const rawEffort = String(body.reasoningEffort || '').trim();
       const allowOverride = this.workflow.isDynamicModelAllowed();
+
+      // Stage explicit AND recent/same-project Muse Spaces, MD Docs, Cloud Research Notes, and prior CLI handoff reports
+      // directly into target repo's `.musedeck/context/` so sandboxed local CLIs NEVER run blind without upstream data!
+      const spaceIds = Array.isArray(body.spaceIds)
+        ? body.spaceIds.map((x) => String(x || '').trim()).filter(Boolean)
+        : [];
+      const docIds = Array.isArray(body.docIds)
+        ? body.docIds.map((x) => String(x || '').trim()).filter(Boolean)
+        : [];
+      const autoAttachContext = body.autoAttachContext !== false;
+      const effectiveRepoPath =
+        (body.repoPath ? String(body.repoPath).trim() : '') ||
+        targetProject?.repoPath ||
+        process.cwd();
+      let finalPrompt = prompt;
+      const stagedLines: string[] = [];
+      const stagedContextFiles: Array<{ kind: string; title: string; path: string }> = [];
+      const seenContextPaths = new Set<string>();
+
+      if (effectiveRepoPath) {
+        const ctxDir = path.join(effectiveRepoPath, '.musedeck', 'context');
+        const ensureCtxDir = () => {
+          try {
+            fs.mkdirSync(ctxDir, { recursive: true });
+          } catch {
+            // ignore
+          }
+        };
+        const safeSlug = (raw: string, fallback: string) =>
+          (raw || fallback)
+            .replace(/[\\/:*?"<>|\r\n]+/g, '_')
+            .replace(/\s+/g, '-')
+            .slice(0, 60) || fallback;
+        const recentCutoffMs = Date.now() - 30 * 60 * 1000;
+        const isRecentOrProject = (createdAt?: string, itemProjId?: string) => {
+          if (itemProjId && itemProjId === projectId) return true;
+          if (!createdAt) return false;
+          const ms = new Date(createdAt).getTime();
+          return Number.isFinite(ms) && ms >= recentCutoffMs;
+        };
+
+        // Collect spaces to stage (explicit + auto-attached recent/same-project)
+        const targetSpaces = new Map<string, PublishedSpace>();
+        for (const sid of spaceIds) {
+          const sp = this.spaces?.getSpace(sid);
+          if (sp) targetSpaces.set(sp.id, sp);
+        }
+        if (autoAttachContext && this.spaces) {
+          for (const sp of this.spaces.listSpaces()) {
+            if (targetSpaces.size >= 4) break;
+            if (isRecentOrProject(sp.createdAt, sp.projectId)) {
+              targetSpaces.set(sp.id, sp);
+            }
+          }
+        }
+        for (const sp of targetSpaces.values()) {
+          if (!fs.existsSync(sp.htmlPath)) continue;
+          ensureCtxDir();
+          let dst = path.join(ctxDir, `${safeSlug(sp.title, sp.id)}.html`);
+          try {
+            fs.copyFileSync(sp.htmlPath, dst);
+          } catch {
+            dst = sp.htmlPath;
+          }
+          if (seenContextPaths.has(dst)) continue;
+          seenContextPaths.add(dst);
+          stagedContextFiles.push({ kind: 'space', title: sp.title, path: dst });
+          stagedLines.push(
+            `- [Muse 交互空间 HTML] 《${sp.title}》 → \`${dst}\`${sp.summary ? `（摘要：${sp.summary.slice(0, 80)}）` : ''}`
+          );
+        }
+
+        // Collect MD docs to stage (explicit + auto-attached recent/same-project)
+        const targetDocs = new Map<string, PublishedMdDoc>();
+        for (const did of docIds) {
+          const doc = this.mdDocs?.getDoc(did);
+          if (doc) targetDocs.set(doc.id, doc);
+        }
+        if (autoAttachContext && this.mdDocs) {
+          for (const doc of this.mdDocs.listDocs()) {
+            if (targetDocs.size >= 5) break;
+            if (isRecentOrProject(doc.createdAt, doc.projectId)) {
+              targetDocs.set(doc.id, doc);
+            }
+          }
+        }
+        for (const doc of targetDocs.values()) {
+          if (!fs.existsSync(doc.mdPath)) continue;
+          ensureCtxDir();
+          let dst = path.join(ctxDir, `${safeSlug(doc.title, doc.id)}.md`);
+          try {
+            fs.copyFileSync(doc.mdPath, dst);
+          } catch {
+            dst = doc.mdPath;
+          }
+          if (seenContextPaths.has(dst)) continue;
+          seenContextPaths.add(dst);
+          stagedContextFiles.push({ kind: 'md', title: doc.title, path: dst });
+          const noteHint = (doc.summary || doc.excerpt || '').replace(/\s+/g, ' ').slice(0, 80);
+          stagedLines.push(
+            `- [Muse Markdown 文档] 《${doc.title}》 → \`${dst}\`${noteHint ? `（摘要：${noteHint}）` : ''}`
+          );
+        }
+
+        // Auto-attach matching Cloud Research Notes (if saved on disk and not already staged)
+        if (autoAttachContext) {
+          const notes = (this.store.getState().researchNotes || []).filter(
+            (n) => n.savedFilePath && fs.existsSync(n.savedFilePath) && isRecentOrProject(n.createdAt, n.projectId)
+          );
+          for (const note of notes.slice(0, 4)) {
+            const p = note.savedFilePath!;
+            if (seenContextPaths.has(p)) continue;
+            seenContextPaths.add(p);
+            stagedContextFiles.push({ kind: 'research', title: note.title, path: p });
+            stagedLines.push(
+              `- [云端调研情报] 《${note.title}》 → \`${p}\`${note.summary ? `（结论：${note.summary.replace(/\s+/g, ' ').slice(0, 80)}）` : ''}`
+            );
+          }
+
+          // Auto-attach recent prior CLI handoff reports in this repo (enables zero-loss CLI A -> CLI B collaboration!)
+          const handoffDir = path.join(effectiveRepoPath, '.musedeck', 'handoffs');
+          if (fs.existsSync(handoffDir)) {
+            try {
+              const recentHandoffs = fs
+                .readdirSync(handoffDir)
+                .filter((f) => f.endsWith('.md'))
+                .map((f) => {
+                  const full = path.join(handoffDir, f);
+                  const st = fs.statSync(full);
+                  return { name: f, full, mtimeMs: st.mtimeMs };
+                })
+                .filter((x) => x.mtimeMs >= recentCutoffMs)
+                .sort((a, b) => b.mtimeMs - a.mtimeMs)
+                .slice(0, 3);
+              for (const hf of recentHandoffs) {
+                if (seenContextPaths.has(hf.full)) continue;
+                seenContextPaths.add(hf.full);
+                stagedContextFiles.push({ kind: 'cli_handoff', title: hf.name, path: hf.full });
+                stagedLines.push(`- [前序 CLI 执行交接报告] \`${hf.name}\` → \`${hf.full}\``);
+              }
+            } catch {
+              // ignore
+            }
+          }
+        }
+
+        if (stagedLines.length > 0) {
+          finalPrompt = `【MuseDeck 协同上下文包（已自动同步到当前项目目录，请先核对相关调研数据/文档/前序 CLI 报告再动手，避免遗漏上游结论）】\n${stagedLines.join('\n')}\n\n${prompt}`;
+        }
+      }
+
       const task = await this.runner.dispatch({
         projectId,
         sessionId: body.sessionId ? String(body.sessionId).trim() : undefined,
         agentId,
-        prompt,
+        prompt: finalPrompt,
         source: 'muse',
         model: allowOverride && body.model ? String(body.model) : undefined,
         reasoningEffort:
@@ -1531,7 +1835,22 @@ export class ControlServer {
         useWorktree: Boolean(body.useWorktree)
       });
       this.workflow.onTaskDispatched(task, prompt, 'muse');
-      this.sendJson(res, 200, { task, workflow: this.workflow.getStatus() });
+      const modelNote = task.model ? ` (${task.model})` : '';
+      this.onActivity?.({
+        key: `dispatch:${task.taskId}`,
+        kind: 'dispatch',
+        label: `Muse 已派发任务给 ${agentId}${modelNote}${stagedContextFiles.length > 0 ? `（附带 ${stagedContextFiles.length} 份上下文文件）` : ''}`,
+        detail: prompt.replace(/\s+/g, ' ').slice(0, 80),
+        status: 'done'
+      });
+      this.onActivity?.({
+        key: `cli:${task.taskId}`,
+        kind: 'cli_wait',
+        label: `正在等待 ${agentId}${modelNote} 执行并返回报告...`,
+        detail: `项目《${targetProject?.name || '默认总控台'}》`,
+        status: 'running'
+      });
+      this.sendJson(res, 200, { task, stagedContextFiles, workflow: this.workflow.getStatus() });
       return;
     }
 
@@ -1711,6 +2030,12 @@ export class ControlServer {
 
     if (req.method === 'POST' && (pathname === '/api/v1/research/save' || pathname === '/api/v1/research')) {
       const body = await this.readBody(req);
+      this.onActivity?.({
+        key: 'research_save',
+        kind: 'artifact',
+        label: `Muse 已完成云端调研并归档《${String(body.title || '调研文档').slice(0, 32)}》`,
+        status: 'done'
+      });
       const title = String(body.title || '').trim();
       const content = String(body.content ?? body.summary ?? '').trim();
       const summary = String(body.summary || content.slice(0, 280)).trim();

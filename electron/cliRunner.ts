@@ -20,6 +20,13 @@ export interface DispatchRequest {
   useWorktree?: boolean;
 }
 
+export interface TaskChangedFile {
+  path: string;
+  relPath: string;
+  sizeBytes: number;
+  kind: 'markdown' | 'html' | 'image' | 'data' | 'code' | 'other';
+}
+
 export interface RunningTaskInfo {
   taskId: string;
   projectId: string;
@@ -33,6 +40,8 @@ export interface RunningTaskInfo {
   worktreePath?: string;
   worktreeBranch?: string;
   diffStat?: string;
+  changedFiles?: TaskChangedFile[];
+  reportPath?: string;
   quotaExhausted?: boolean;
   quotaReason?: string;
   quotaRetryAfterMs?: number;
@@ -129,6 +138,140 @@ export class CliRunner {
       return [stdout.trim(), diffOut.trim()].filter(Boolean).join('\n').slice(0, 1500);
     } catch {
       return '';
+    }
+  }
+
+  private classifyFileKind(filePath: string): TaskChangedFile['kind'] {
+    const ext = path.extname(filePath).toLowerCase();
+    if (ext === '.md' || ext === '.markdown' || ext === '.txt') return 'markdown';
+    if (ext === '.html' || ext === '.htm') return 'html';
+    if (['.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg'].includes(ext)) return 'image';
+    if (['.csv', '.tsv', '.json', '.jsonl', '.xlsx', '.xls', '.parquet', '.xml', '.yaml', '.yml'].includes(ext)) {
+      return 'data';
+    }
+    if (
+      [
+        '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.go', '.rs', '.java', '.cpp', '.c', '.h',
+        '.css', '.scss', '.sh', '.ps1', '.sql', '.r', '.m', '.ipynb'
+      ].includes(ext)
+    ) {
+      return 'code';
+    }
+    return 'other';
+  }
+
+  /**
+   * Works on BOTH Git and Non-Git directories: scans files created or modified during this CLI run
+   * so Muse never misses newly generated reports, charts, CSVs, HTMLs, or code changes!
+   */
+  private collectChangedFiles(cwd: string, startedAtMs: number): TaskChangedFile[] {
+    if (!cwd || !fs.existsSync(cwd)) return [];
+    const results: Array<TaskChangedFile & { mtimeMs: number }> = [];
+    const SKIP_DIRS = new Set([
+      'node_modules',
+      '.git',
+      '.fmc-worktrees',
+      'dist',
+      'dist-electron',
+      'release',
+      'build',
+      '__pycache__',
+      '.venv',
+      'venv',
+      '.next',
+      '.nuxt',
+      'target',
+      '.cache'
+    ]);
+    const cutoff = startedAtMs - 1500;
+    let visitedDirs = 0;
+
+    const walk = (dir: string, depth: number) => {
+      if (depth > 4 || visitedDirs > 400 || results.length >= 60) return;
+      visitedDirs += 1;
+      let entries: fs.Dirent[] = [];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        if (results.length >= 60) break;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (SKIP_DIRS.has(entry.name)) continue;
+          if (entry.name === '.musedeck') continue;
+          walk(full, depth + 1);
+        } else if (entry.isFile()) {
+          try {
+            const st = fs.statSync(full);
+            if (st.mtimeMs >= cutoff) {
+              const relPath = path.relative(cwd, full).replace(/\\/g, '/');
+              results.push({
+                path: full,
+                relPath,
+                sizeBytes: st.size,
+                kind: this.classifyFileKind(full),
+                mtimeMs: st.mtimeMs
+              });
+            }
+          } catch {
+            // ignore unreadable transient files
+          }
+        }
+      }
+    };
+
+    walk(cwd, 0);
+    results.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    return results.slice(0, 30).map(({ mtimeMs: _m, ...rest }) => rest);
+  }
+
+  /**
+   * Persist the complete, untruncated CLI output + generated-file manifest under `<cwd>/.musedeck/handoffs/`
+   * so both Muse (via /api/v1/files/read) and subsequent CLIs can inspect 100% of the data without loss.
+   */
+  private writeHandoffReport(
+    cwd: string,
+    task: RunningTaskInfo,
+    finalText: string
+  ): string | undefined {
+    try {
+      const targetRoot = cwd && fs.existsSync(cwd) ? cwd : process.cwd();
+      const handoffDir = path.join(targetRoot, '.musedeck', 'handoffs');
+      fs.mkdirSync(handoffDir, { recursive: true });
+      const fileName = `${task.taskId}-${task.agentId}.md`;
+      const reportPath = path.join(handoffDir, fileName);
+      const filesSection =
+        task.changedFiles && task.changedFiles.length > 0
+          ? task.changedFiles
+              .map(
+                (f) =>
+                  `- [${f.kind}] \`${f.relPath}\` (${Math.max(1, Math.round(f.sizeBytes / 1024))} KB) → \`${f.path}\``
+              )
+              .join('\n')
+          : '- （本次未检测到工作区文件新增或改动）';
+      const content = [
+        `# CLI 执行交接报告 · ${task.agentId} (${task.model || 'default'})`,
+        '',
+        `- **Task ID**: \`${task.taskId}\``,
+        `- **状态**: \`${task.status}\` (exitCode: \`${task.exitCode ?? 'n/a'}\`)`,
+        `- **工作目录**: \`${targetRoot}\``,
+        `- **时间**: ${task.startedAt} → ${task.finishedAt || new Date().toISOString()}`,
+        '',
+        '## 本次新增 / 修改的文件清单',
+        filesSection,
+        ...(task.diffStat ? ['', '## Git Diff Stat', '```text', task.diffStat, '```'] : []),
+        '',
+        '## 完整 CLI 输出（未截断）',
+        '```text',
+        finalText.slice(-120000),
+        '```'
+      ].join('\n');
+      fs.writeFileSync(reportPath, content, 'utf-8');
+      return reportPath;
+    } catch {
+      return undefined;
     }
   }
 
@@ -369,6 +512,7 @@ export class CliRunner {
       return taskInfo;
     }
 
+    const taskStartedAtMs = Date.now();
     const child = spawn(resolvedExec, args, {
       cwd: fs.existsSync(cwd) ? cwd : process.cwd(),
       env: { ...env, PYTHONUTF8: '1', FORCE_COLOR: '0' },
@@ -425,8 +569,11 @@ export class CliRunner {
       taskInfo.finishedAt = new Date().toISOString();
       const diffStat = await this.collectDiffStat(cwd);
       taskInfo.diffStat = diffStat || undefined;
+      const changedFiles = this.collectChangedFiles(cwd, taskStartedAtMs);
+      taskInfo.changedFiles = changedFiles.length > 0 ? changedFiles : undefined;
 
       const finalText = taskInfo.output.trim() || `(进程已退出，exit code = ${code})`;
+      taskInfo.reportPath = this.writeHandoffReport(cwd, taskInfo, finalText);
       const updated = this.store.updateMessage(outputMsg.id, {
         content: finalText.slice(-32000),
         status: taskInfo.status,

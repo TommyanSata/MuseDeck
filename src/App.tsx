@@ -95,7 +95,17 @@ export const App: React.FC = () => {
   const [activeCliId, setActiveCliId] = useState<string>('codex');
   const [copiedBrief, setCopiedBrief] = useState(false);
 
-  // Sidebar interactions: collapsible folders & quick search
+  // Sidebar interactions: collapsible folders, quick search & resizable width
+  const [leftWidth, setLeftWidth] = useState<number>(() => {
+    try {
+      const saved = Number.parseInt(window.localStorage.getItem('musedeck:left-sidebar-width') || '', 10);
+      if (Number.isFinite(saved) && saved >= 172 && saved <= 380) return saved;
+    } catch {
+      // ignore
+    }
+    return 256;
+  });
+  const [draggingLeft, setDraggingLeft] = useState(false);
   const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -648,11 +658,45 @@ export const App: React.FC = () => {
 
   const enabledClis = clis.filter((c) => c.config.enabled);
   const q = searchQuery.trim().toLowerCase();
+  const autoCompactMuse = leftWidth < 216;
+  const showExpandedMuseAvatar =
+    (state.settings?.museDisplayMode || 'avatar') === 'avatar' && !autoCompactMuse;
+
+  const handleStartResizeLeft = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = leftWidth;
+    setDraggingLeft(true);
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    let latestW = startW;
+    const onMove = (ev: MouseEvent) => {
+      latestW = Math.max(172, Math.min(380, Math.round(startW + (ev.clientX - startX))));
+      setLeftWidth(latestW);
+    };
+    const onUp = () => {
+      setDraggingLeft(false);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      try {
+        window.localStorage.setItem('musedeck:left-sidebar-width', String(latestW));
+      } catch {
+        // ignore
+      }
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
 
   return (
     <div className="flex h-screen bg-white text-[#111827] select-none">
-      {/* Codex-Host Style Left Sidebar */}
-      <aside className="flex w-[264px] shrink-0 flex-col border-r border-[#eaecef] bg-[#f9f9fa]">
+      {/* Resizable Left Sidebar */}
+      <aside
+        style={{ width: `${leftWidth}px` }}
+        className="relative flex shrink-0 flex-col border-r border-[#eaecef] bg-[#f9f9fa]"
+      >
         {/* Top Title & Action Icons (matches codex-host screenshot) */}
         <div className="flex h-11 shrink-0 items-center justify-between px-4">
           <div ref={fmcMenuRef} className="relative">
@@ -761,9 +805,9 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        {/* Primary Action: Muse Custom Avatar Card OR Compact Text Button */}
+        {/* Primary Action: Muse Custom Avatar Card OR Compact Row (auto-collapses when left sidebar < 216px) */}
         <div className="px-2.5 pb-2">
-          {(state.settings?.museDisplayMode || 'avatar') === 'avatar' ? (
+          {showExpandedMuseAvatar ? (
             <div
               onClick={() => switchTab('muse')}
               role="button"
@@ -850,17 +894,38 @@ export const App: React.FC = () => {
           ) : (
             <button
               onClick={() => switchTab('muse')}
-              className={`flex h-9 w-full items-center justify-between rounded-xl px-2.5 text-[13.5px] transition-colors ${
+              className={`flex h-9 w-full items-center justify-between gap-2 rounded-xl border px-2.5 text-[12.5px] transition-colors ${
                 activeTab === 'muse'
-                  ? 'bg-[#ececef] font-medium text-[#111827]'
-                  : 'text-[#27272a] hover:bg-[#f0f0f2]'
+                  ? 'border-[#d4d4d8] bg-white font-medium text-[#111827] shadow-2xs'
+                  : 'border-[#eaecef] bg-white/70 text-[#27272a] hover:bg-white'
               }`}
+              title={
+                autoCompactMuse
+                  ? '左栏较窄，已自动收纳 Muse 动态形象（拉宽左栏自动展开）'
+                  : '点击进入 Muse 总管对话'
+              }
             >
-              <span className="flex items-center gap-2.5">
-                <SquarePen className="h-4 w-4 text-[#52525b]" />
-                <span>Muse 总管对话</span>
+              <span className="flex min-w-0 items-center gap-2">
+                {museLive.avatarUrl || state.muse.avatarUrl ? (
+                  <img
+                    src={museLive.avatarUrl || state.muse.avatarUrl}
+                    alt="Muse"
+                    className="h-5 w-5 shrink-0 rounded-full border border-[#eaecef] object-cover"
+                  />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#52525b]" />
+                )}
+                <span className="truncate">Muse 总管</span>
               </span>
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+              <span
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  museLive.isBusy
+                    ? 'animate-pulse bg-emerald-500'
+                    : tunnelStatus.state === 'running'
+                      ? 'bg-emerald-500'
+                      : 'bg-[#a1a1aa]'
+                }`}
+              />
             </button>
           )}
         </div>
@@ -1167,11 +1232,13 @@ export const App: React.FC = () => {
           >
             <span className="flex items-center gap-2">
               <Radio className="h-3.5 w-3.5" />
-              <span>飞书 & Muse 桥接</span>
+              <span>手机直连 & 桥接</span>
             </span>
             <span
               className={`h-1.5 w-1.5 rounded-full ${
-                feishuStatus.state === 'connected' ? 'bg-emerald-500' : 'bg-[#d4d4d8]'
+                feishuStatus.state === 'connected' || (state.mobile?.pairedDevices?.length || 0) > 0
+                  ? 'bg-emerald-500'
+                  : 'bg-[#d4d4d8]'
               }`}
             />
           </button>
@@ -1195,19 +1262,43 @@ export const App: React.FC = () => {
             )}
           </button>
 
-          <div className="mt-1 flex items-center justify-between px-2 pt-1 text-[11px] text-[#8a8f98]">
+          <button
+            onClick={() => void window.fmc.resetOnboarding()}
+            className="mt-1 flex h-8 w-full items-center justify-between rounded-lg border border-[#e4e4e7] bg-white px-2.5 text-[12px] font-medium text-[#3f3f46] shadow-2xs transition-colors hover:border-[#18181b] hover:bg-[#fafafa] hover:text-[#111827]"
+            title="重新打开初始设置引导（画像 / 隧道 / Muse / 手机直连或飞书）"
+          >
+            <span className="flex items-center gap-2">
+              <RotateCcw className="h-3.5 w-3.5 text-[#52525b]" />
+              <span>重新打开初始引导</span>
+            </span>
+            <span className="rounded bg-[#f4f4f5] px-1.5 py-0.5 text-[10px] font-medium text-[#71717a]">
+              向导
+            </span>
+          </button>
+
+          <div className="mt-1 flex items-center justify-between px-2 pt-0.5 text-[11px] text-[#8a8f98]">
             <span className="truncate font-mono">
               :{state.controlApi.port} · {tunnelStatus.state === 'running' ? '443 在线' : '本地'}
             </span>
-            <button
-              onClick={() => void window.fmc.resetOnboarding()}
-              className="rounded-md p-1 text-[#8a8f98] transition-colors hover:bg-[#e4e4e7] hover:text-[#111827]"
-              title="重新打开初始向导"
-            >
-              <RotateCcw className="h-3 w-3" />
-            </button>
           </div>
         </div>
+
+        {/* Left Sidebar Drag-Resize Handle */}
+        <div
+          onMouseDown={handleStartResizeLeft}
+          onDoubleClick={() => {
+            setLeftWidth(256);
+            try {
+              window.localStorage.setItem('musedeck:left-sidebar-width', '256');
+            } catch {
+              // ignore
+            }
+          }}
+          className={`absolute top-0 -right-[3px] z-30 h-full w-[6px] cursor-col-resize transition-colors ${
+            draggingLeft ? 'bg-[#18181b]/20' : 'hover:bg-[#18181b]/15'
+          }`}
+          title="左右拖拽调整侧栏宽度（双击恢复默认；拉窄自动收纳 Muse 动态形象）"
+        />
       </aside>
 
       {/* Main Content Area */}

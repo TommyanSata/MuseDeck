@@ -73,6 +73,11 @@ export interface FmcApi {
     messages: import('./types').MuseChatMessage[];
     hasPendingPermission: boolean;
   }>;
+  getMuseActivity: () => Promise<import('./types').MuseActivityTrace | null>;
+  startMuseVoice: () => Promise<{ ok: boolean; message: string }>;
+  stopMuseVoice: (
+    cancel?: boolean
+  ) => Promise<{ ok: boolean; transcript?: string; autoSent?: boolean; message: string }>;
   clickMuseAction: (actionId: string) => Promise<{ ok: boolean; message: string }>;
   saveMediaFile: (
     url: string,
@@ -272,6 +277,23 @@ export interface FmcApi {
   ) => Promise<{ ok: boolean; message: string }>;
   deleteMdDoc: (docId: string) => Promise<import('./types').PublishedMdDocItem[]>;
   openMuseMdCard: (domId: string) => Promise<{ ok: boolean; message: string }>;
+
+  getMobilePairingInfo: (options?: {
+    regenerate?: boolean;
+  }) => Promise<import('./types').MobilePairingInfo>;
+  updateMobileConfig: (patch: {
+    preferredMode?: import('./types').MobileAccessMode;
+    enabled?: boolean;
+    customPasscode?: string;
+  }) => Promise<FmcState>;
+  revokeMobileDevice: (deviceId: string) => Promise<FmcState>;
+  sendArtifactToCli: (payload: {
+    kind: 'space' | 'md';
+    id: string;
+    projectId?: string;
+    agentId: string;
+    instruction?: string;
+  }) => Promise<{ ok: boolean; message: string; stagedPath?: string; taskId?: string }>;
 
   onEvent: (channel: string, cb: (payload: unknown) => void) => () => void;
 }

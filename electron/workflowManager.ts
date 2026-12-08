@@ -1,4 +1,5 @@
-import { DispatchRequest, RunningTaskInfo } from './cliRunner';
+import fs from 'fs';
+import { DispatchRequest, RunningTaskInfo, TaskChangedFile } from './cliRunner';
 import { QuotaManager } from './quotaManager';
 import { formatPresetCliSummary, matchCustomPresetByTask } from './roleRecommender';
 import { FmcStore, WorkflowConfig } from './store';
@@ -65,6 +66,8 @@ interface CompletedBatchItem {
   status: 'done' | 'error' | 'cancelled';
   cleanOutput: string;
   diffStat?: string;
+  changedFiles?: TaskChangedFile[];
+  reportPath?: string;
   cwd?: string;
   prompt: string;
   quotaExhausted?: boolean;
@@ -97,7 +100,7 @@ export function extractTokensFromOutput(prompt: string, output: string): number 
   return Math.max(100, Math.round(chars / 3));
 }
 
-function cleanBriefOutput(raw: string): string {
+function cleanBriefOutput(raw: string, reportPath?: string): string {
   const normalized = (raw || '')
     // eslint-disable-next-line no-control-regex
     .replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '')
@@ -105,7 +108,32 @@ function cleanBriefOutput(raw: string): string {
     .trim();
   const afterTokens = normalized.match(/\ntokens used\n[\d,]+\s*\n([\s\S]+)$/i);
   const body = afterTokens?.[1]?.trim() || normalized;
-  return body.length > 1800 ? `${body.slice(0, 1800)}\n...(已截断，完整内容见 MuseDeck 桌面端)` : body;
+  if (body.length <= 3600) return body;
+  const head = body.slice(0, 1000).trimEnd();
+  const tail = body.slice(-2600).trimStart();
+  const readHint = reportPath
+    ? `完整原始输出已落盘至 \`${reportPath}\`，如需逐字核验请调 GET /api/v1/files/read?path=${encodeURIComponent(reportPath)}`
+    : '完整内容见 MuseDeck 桌面端';
+  return `${head}\n\n...（中间省略 ${body.length - 3600} 字；${readHint}）...\n\n${tail}`;
+}
+
+function buildArtifactExcerpts(files?: TaskChangedFile[]): string {
+  if (!files || files.length === 0) return '';
+  const dataOrDoc = files.filter(
+    (f) => (f.kind === 'markdown' || f.kind === 'data') && f.sizeBytes > 0 && f.sizeBytes <= 512 * 1024
+  );
+  const snippets: string[] = [];
+  for (const f of dataOrDoc.slice(0, 2)) {
+    try {
+      const txt = fs.readFileSync(f.path, 'utf-8').trim();
+      if (!txt) continue;
+      const preview = txt.length > 650 ? `${txt.slice(0, 650)}\n...(完整内容请用 GET /api/v1/files/read 读取)` : txt;
+      snippets.push(`- 产物摘录 \`${f.relPath}\`:\n\`\`\`\n${preview}\n\`\`\``);
+    } catch {
+      // ignore binary/unreadable
+    }
+  }
+  return snippets.join('\n');
 }
 
 export class WorkflowManager {
@@ -350,8 +378,10 @@ export class WorkflowManager {
       agentId: task.agentId,
       model: task.model,
       status: task.status === 'running' ? 'done' : task.status,
-      cleanOutput: cleanBriefOutput(task.output),
+      cleanOutput: cleanBriefOutput(task.output, task.reportPath),
       diffStat: task.diffStat,
+      changedFiles: task.changedFiles,
+      reportPath: task.reportPath,
       cwd: task.cwd || task.worktreePath,
       prompt,
       quotaExhausted: task.quotaExhausted,
@@ -582,9 +612,35 @@ ${handoffDetails}
     const taskSummaries = results
       .map((r, i) => {
         const diffPart = r.diffStat ? `\n[Git Diff]\n${r.diffStat}` : '';
-        return `### 子任务 ${i + 1}: ${r.agentId} (${r.model}) — 状态: ${r.status} | 约 ${Math.round(r.tokens / 1000)}k tokens\n${r.cleanOutput}${diffPart}`;
+        const reportPart = r.reportPath
+          ? `\n[完整交接报告路径] \`${r.reportPath}\`（若上方输出有省略，可调 \`GET /api/v1/files/read?path=${encodeURIComponent(r.reportPath)}\` 读取完整原始输出）`
+          : '';
+        const filesPart =
+          r.changedFiles && r.changedFiles.length > 0
+            ? `\n[本次新增/修改文件 (${r.changedFiles.length} 个)]\n${r.changedFiles
+                .slice(0, 18)
+                .map(
+                  (f) =>
+                    `- [${f.kind}] \`${f.relPath}\` (${Math.max(1, Math.round(f.sizeBytes / 1024))} KB) → \`${f.path}\``
+                )
+                .join('\n')}`
+            : '';
+        const imgFiles = (r.changedFiles || []).filter((f) => f.kind === 'image');
+        const imgPart =
+          imgFiles.length > 0
+            ? `\n[生成图片产物（可直接放进 ask-user 的 images 数组展示给用户）]\n${imgFiles
+                .slice(0, 6)
+                .map((f) => `- \`${f.path}\``)
+                .join('\n')}`
+            : '';
+        const excerptText = buildArtifactExcerpts(r.changedFiles);
+        const excerptPart = excerptText ? `\n[新生成文档/数据摘录]\n${excerptText}` : '';
+        return `### 子任务 ${i + 1}: ${r.agentId} (${r.model}) — 状态: ${r.status} | 约 ${Math.round(r.tokens / 1000)}k tokens\n${r.cleanOutput}${reportPart}${filesPart}${imgPart}${excerptPart}${diffPart}`;
       })
       .join('\n\n');
+
+    const dataVerifyTip =
+      '\n⚠️ **协同数据零遗漏核验**：审阅与汇报前，请核对上方 `[本次新增/修改文件]` 与 `[完整交接报告路径]`；若有关键数据文件或截断详情，先用 `GET /api/v1/files/read` 读全再汇报，并把效果图路径放进 `ask-user` 的 `images`、重要交付文件放进 `files`！';
 
     let nextInstruction = '';
     if (reachedMaxRounds) {
@@ -612,7 +668,7 @@ ${handoffDetails}
 ${taskSummaries}
 
 【下一步指令】
-${nextInstruction}`;
+${nextInstruction}${dataVerifyTip}`;
 
     await this.wakeMuse(wakeupPrompt);
   }
