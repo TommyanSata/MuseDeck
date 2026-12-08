@@ -1,0 +1,416 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import { app, BrowserWindow } from 'electron';
+
+export interface PublishedSpace {
+  id: string;
+  key: string;
+  title: string;
+  summary?: string;
+  projectId?: string;
+  htmlPath: string;
+  previewPngPath?: string;
+  pdfPath?: string;
+  createdAt: string;
+}
+
+export class SpaceManager {
+  private readonly baseDir: string;
+  private readonly indexFile: string;
+  private spaces: PublishedSpace[] = [];
+
+  constructor() {
+    this.baseDir = path.join(app.getPath('userData'), 'spaces');
+    this.indexFile = path.join(this.baseDir, 'index.json');
+    fs.mkdirSync(this.baseDir, { recursive: true });
+    this.loadIndex();
+  }
+
+  private loadIndex(): void {
+    try {
+      if (fs.existsSync(this.indexFile)) {
+        const parsed = JSON.parse(fs.readFileSync(this.indexFile, 'utf8'));
+        if (Array.isArray(parsed)) {
+          this.spaces = parsed.filter(
+            (s) => s && typeof s.id === 'string' && typeof s.htmlPath === 'string' && fs.existsSync(s.htmlPath)
+          );
+        }
+      }
+    } catch {
+      this.spaces = [];
+    }
+  }
+
+  private saveIndex(): void {
+    try {
+      fs.mkdirSync(this.baseDir, { recursive: true });
+      fs.writeFileSync(this.indexFile, JSON.stringify(this.spaces.slice(0, 60), null, 2), 'utf8');
+    } catch {
+      // ignore
+    }
+  }
+
+  listSpaces(): PublishedSpace[] {
+    return [...this.spaces];
+  }
+
+  getSpace(id: string): PublishedSpace | undefined {
+    return this.spaces.find((s) => s.id === id);
+  }
+
+  verifyAndReadHtml(id: string, key?: string, bypassKey = false): { space: PublishedSpace; html: Buffer } | null {
+    const space = this.getSpace(id);
+    if (!space || !fs.existsSync(space.htmlPath)) return null;
+    if (!bypassKey && space.key && key !== space.key) return null;
+    return {
+      space,
+      html: fs.readFileSync(space.htmlPath)
+    };
+  }
+
+  buildLocalUrl(space: PublishedSpace, port: number): string {
+    return `http://127.0.0.1:${port}/s/${encodeURIComponent(space.id)}?k=${encodeURIComponent(space.key)}`;
+  }
+
+  buildPublicUrl(space: PublishedSpace, tunnelUrl?: string): string {
+    const base = (tunnelUrl || '').trim().replace(/\/+$/, '');
+    if (!base || !/^https?:\/\//i.test(base)) return '';
+    return `${base}/s/${encodeURIComponent(space.id)}?k=${encodeURIComponent(space.key)}`;
+  }
+
+  private normalizeHtmlDocument(rawHtml: string, title: string): string {
+    const trimmed = (rawHtml || '').trim();
+    if (!trimmed) return '';
+    const hasHtmlTag = /<html[\s>]/i.test(trimmed);
+    const hasViewport = /name=["']viewport["']/i.test(trimmed);
+    const hasCharset = /charset=/i.test(trimmed);
+    if (!hasHtmlTag) {
+      return `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${title.replace(/</g, '&lt;').replace(/>/g, '&gt;')}</title>
+</head>
+<body>
+${trimmed}
+</body>
+</html>`;
+    }
+    let out = trimmed;
+    if (!hasCharset || !hasViewport) {
+      const inject = [
+        !hasCharset ? '<meta charset="utf-8" />' : '',
+        !hasViewport ? '<meta name="viewport" content="width=device-width, initial-scale=1.0" />' : ''
+      ]
+        .filter(Boolean)
+        .join('\n  ');
+      if (/<head[\s>]/i.test(out)) {
+        out = out.replace(/<head([^>]*)>/i, `<head$1>\n  ${inject}`);
+      }
+    }
+    return out;
+  }
+
+  async publishHtml(input: {
+    title?: string;
+    html: string;
+    summary?: string;
+    projectId?: string;
+  }): Promise<PublishedSpace> {
+    const id = `sp-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+    const key = crypto.randomBytes(6).toString('hex');
+    const dir = path.join(this.baseDir, id);
+    fs.mkdirSync(dir, { recursive: true });
+
+    // Auto-extract <title> from HTML if caller didn't supply a title
+    const titleMatch = (input.html || '').match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const derivedTitle =
+      (input.title || '').trim() ||
+      (titleMatch?.[1] ? titleMatch[1].replace(/\s+/g, ' ').trim().slice(0, 80) : '') ||
+      'Muse 交互空间';
+
+    const finalHtml = this.normalizeHtmlDocument(input.html, derivedTitle);
+    const htmlPath = path.join(dir, 'index.html');
+    fs.writeFileSync(htmlPath, finalHtml, 'utf8');
+
+    const space: PublishedSpace = {
+      id,
+      key,
+      title: derivedTitle,
+      summary: (input.summary || '').trim() || undefined,
+      projectId: input.projectId,
+      htmlPath,
+      createdAt: new Date().toISOString()
+    };
+
+    // Best-effort hero preview screenshot via offscreen Electron BrowserWindow
+    try {
+      const previewPath = path.join(dir, 'preview.png');
+      const ok = await this.renderPreviewPng(htmlPath, previewPath);
+      if (ok) space.previewPngPath = previewPath;
+    } catch {
+      // preview is optional
+    }
+
+    this.spaces = [space, ...this.spaces.filter((s) => s.id !== space.id)].slice(0, 60);
+    this.saveIndex();
+    return space;
+  }
+
+  async publishFromFile(
+    filePath: string,
+    opts?: { title?: string; summary?: string; projectId?: string }
+  ): Promise<PublishedSpace> {
+    const html = fs.readFileSync(filePath, 'utf8');
+    const fallbackTitle = path.basename(filePath, path.extname(filePath));
+    return this.publishHtml({
+      title: opts?.title || fallbackTitle,
+      html,
+      summary: opts?.summary,
+      projectId: opts?.projectId
+    });
+  }
+
+  private async renderPreviewPng(htmlPath: string, outPngPath: string): Promise<boolean> {
+    let win: BrowserWindow | null = null;
+    try {
+      win = new BrowserWindow({
+        width: 1120,
+        height: 760,
+        show: false,
+        backgroundColor: '#ffffff',
+        webPreferences: {
+          offscreen: true,
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false
+        }
+      });
+      await win.loadFile(htmlPath);
+      await new Promise((r) => setTimeout(r, 700));
+      const img = await win.webContents.capturePage();
+      const png = img.toPNG();
+      if (png.length > 500) {
+        fs.writeFileSync(outPngPath, png);
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    } finally {
+      if (win && !win.isDestroyed()) win.destroy();
+    }
+  }
+
+  async exportPdf(id: string): Promise<string | null> {
+    const space = this.getSpace(id);
+    if (!space || !fs.existsSync(space.htmlPath)) return null;
+    if (space.pdfPath && fs.existsSync(space.pdfPath)) return space.pdfPath;
+
+    const dir = path.dirname(space.htmlPath);
+    const safeName = space.title.replace(/[\\/:*?"<>|]+/g, '_').slice(0, 48) || space.id;
+    const outPdfPath = path.join(dir, `${safeName}.pdf`);
+
+    let win: BrowserWindow | null = null;
+    try {
+      win = new BrowserWindow({
+        width: 1120,
+        height: 820,
+        show: false,
+        backgroundColor: '#ffffff',
+        webPreferences: {
+          offscreen: true,
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false
+        }
+      });
+      await win.loadFile(space.htmlPath);
+      await new Promise((r) => setTimeout(r, 800));
+      const pdfBuf = await win.webContents.printToPDF({
+        printBackground: true,
+        preferCSSPageSize: true,
+        pageSize: 'A4'
+      });
+      if (pdfBuf.length > 500) {
+        fs.writeFileSync(outPdfPath, pdfBuf);
+        space.pdfPath = outPdfPath;
+        this.saveIndex();
+        return outPdfPath;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      if (win && !win.isDestroyed()) win.destroy();
+    }
+  }
+
+  deleteSpace(id: string): boolean {
+    const target = this.getSpace(id);
+    if (!target) return false;
+    this.spaces = this.spaces.filter((s) => s.id !== id);
+    this.saveIndex();
+    try {
+      fs.rmSync(path.dirname(target.htmlPath), { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+    return true;
+  }
+}
+
+export interface PublishedMdDoc {
+  id: string;
+  title: string;
+  summary?: string;
+  excerpt: string;
+  mdPath: string;
+  projectId?: string;
+  source?: 'muse_api' | 'muse_download' | 'research' | 'import';
+  createdAt: string;
+}
+
+export class MdDocManager {
+  private readonly baseDir: string;
+  private readonly indexFile: string;
+  private docs: PublishedMdDoc[] = [];
+
+  constructor() {
+    this.baseDir = path.join(app.getPath('userData'), 'md-docs');
+    this.indexFile = path.join(this.baseDir, 'index.json');
+    fs.mkdirSync(this.baseDir, { recursive: true });
+    this.loadIndex();
+  }
+
+  private loadIndex(): void {
+    try {
+      if (fs.existsSync(this.indexFile)) {
+        const parsed = JSON.parse(fs.readFileSync(this.indexFile, 'utf8'));
+        if (Array.isArray(parsed)) {
+          this.docs = parsed.filter(
+            (d) => d && typeof d.id === 'string' && typeof d.mdPath === 'string' && fs.existsSync(d.mdPath)
+          );
+        }
+      }
+    } catch {
+      this.docs = [];
+    }
+  }
+
+  private saveIndex(): void {
+    try {
+      fs.mkdirSync(this.baseDir, { recursive: true });
+      fs.writeFileSync(this.indexFile, JSON.stringify(this.docs.slice(0, 80), null, 2), 'utf8');
+    } catch {
+      // ignore
+    }
+  }
+
+  listDocs(): PublishedMdDoc[] {
+    return [...this.docs];
+  }
+
+  getDoc(id: string): PublishedMdDoc | undefined {
+    return this.docs.find((d) => d.id === id);
+  }
+
+  readDocContent(id: string): { doc: PublishedMdDoc; content: string } | null {
+    const doc = this.getDoc(id);
+    if (!doc || !fs.existsSync(doc.mdPath)) return null;
+    try {
+      return { doc, content: fs.readFileSync(doc.mdPath, 'utf8') };
+    } catch {
+      return null;
+    }
+  }
+
+  private deriveTitleAndExcerpt(content: string, fallbackTitle?: string): { title: string; excerpt: string } {
+    const headingMatch = content.match(/^#{1,3}\s+(.+)$/m);
+    const title =
+      (fallbackTitle || '').trim() ||
+      (headingMatch?.[1] ? headingMatch[1].replace(/[*`]/g, '').trim().slice(0, 80) : '') ||
+      'Muse Markdown 文档';
+    const plain = content
+      .replace(/^#{1,4}\s+.+$/gm, '')
+      .replace(/```[\s\S]*?```/g, '')
+      .replace(/[*`_>]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const excerpt = plain.slice(0, 140) || title;
+    return { title, excerpt };
+  }
+
+  publishMarkdown(input: {
+    title?: string;
+    content: string;
+    summary?: string;
+    projectId?: string;
+    source?: PublishedMdDoc['source'];
+    existingFilePath?: string;
+  }): PublishedMdDoc {
+    const content = (input.content || '').trim();
+    const { title, excerpt } = this.deriveTitleAndExcerpt(content, input.title);
+    const id = `md-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+
+    let mdPath = input.existingFilePath && fs.existsSync(input.existingFilePath) ? input.existingFilePath : '';
+    if (!mdPath) {
+      const dir = path.join(this.baseDir, id);
+      fs.mkdirSync(dir, { recursive: true });
+      const safeName = title.replace(/[\\/:*?"<>|]+/g, '_').slice(0, 56) || id;
+      mdPath = path.join(dir, `${safeName}.md`);
+      fs.writeFileSync(mdPath, content, 'utf8');
+    }
+
+    const doc: PublishedMdDoc = {
+      id,
+      title,
+      summary: (input.summary || '').trim() || undefined,
+      excerpt: (input.summary || '').trim() || excerpt,
+      mdPath,
+      projectId: input.projectId,
+      source: input.source || 'muse_api',
+      createdAt: new Date().toISOString()
+    };
+
+    // Deduplicate if same title + identical file path or identical excerpt within recent entries
+    this.docs = [
+      doc,
+      ...this.docs.filter((d) => d.mdPath !== doc.mdPath && !(d.title === doc.title && d.excerpt === doc.excerpt))
+    ].slice(0, 80);
+    this.saveIndex();
+    return doc;
+  }
+
+  publishFromFile(
+    filePath: string,
+    opts?: { title?: string; summary?: string; projectId?: string; source?: PublishedMdDoc['source'] }
+  ): PublishedMdDoc {
+    const content = fs.readFileSync(filePath, 'utf8');
+    const rawBase = path.basename(filePath, path.extname(filePath)).replace(/^\d{10,14}-/, '');
+    return this.publishMarkdown({
+      title: opts?.title || rawBase,
+      content,
+      summary: opts?.summary,
+      projectId: opts?.projectId,
+      source: opts?.source || 'import'
+    });
+  }
+
+  deleteDoc(id: string): boolean {
+    const target = this.getDoc(id);
+    if (!target) return false;
+    this.docs = this.docs.filter((d) => d.id !== id);
+    this.saveIndex();
+    try {
+      if (path.dirname(target.mdPath).startsWith(this.baseDir)) {
+        fs.rmSync(path.dirname(target.mdPath), { recursive: true, force: true });
+      }
+    } catch {
+      // ignore
+    }
+    return true;
+  }
+}

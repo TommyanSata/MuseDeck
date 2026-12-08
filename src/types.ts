@@ -489,6 +489,34 @@ export interface MuseChatMessage {
   links?: Array<{ href: string; label: string }>;
   actions?: MuseChatAction[];
   hasInteractiveCard?: boolean;
+  spaceCard?: { id: string; title: string };
+  mdCard?: { id: string; title: string };
+}
+
+export interface PublishedMdDocItem {
+  id: string;
+  title: string;
+  summary?: string;
+  excerpt: string;
+  mdPath: string;
+  projectId?: string;
+  source?: 'muse_api' | 'muse_download' | 'research' | 'import';
+  createdAt: string;
+}
+
+export interface PublishedSpaceItem {
+  id: string;
+  key: string;
+  title: string;
+  summary?: string;
+  projectId?: string;
+  htmlPath: string;
+  previewPngPath?: string;
+  pdfPath?: string;
+  createdAt: string;
+  localUrl: string;
+  publicUrl: string;
+  previewUrl: string;
 }
 
 export interface ModelScanResult {

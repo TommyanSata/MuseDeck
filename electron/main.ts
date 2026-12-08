@@ -48,6 +48,7 @@ import {
   computeSmartRoleRecommendations
 } from './roleRecommender';
 import { readLocalCliSessionMessages, scanLocalCliSessions } from './sessionScanner';
+import { MdDocManager, PublishedMdDoc, PublishedSpace, SpaceManager } from './spaceManager';
 import {
   AppSettings,
   CliId,
@@ -78,6 +79,8 @@ let tunnel: TunnelManager;
 let workflow: WorkflowManager;
 let benchmarks: BenchmarkManager;
 let quotas: QuotaManager;
+let spaces: SpaceManager;
+let mdDocs: MdDocManager;
 let localBrowser: LocalBrowserController;
 let feishuSpotlight: FeishuSpotlightController | null = null;
 let feishuPopupWin: BrowserWindow | null = null;
@@ -104,12 +107,90 @@ interface MuseRichMessage {
   links?: Array<{ href: string; label: string }>;
   actions?: MuseRichAction[];
   hasInteractiveCard?: boolean;
+  spaceCard?: { id: string; title: string };
+  mdCard?: { id: string; title: string };
 }
 
 let activeEmbedded: 'feishu' | 'muse' | null = null;
 let museHistoryCache: MuseRichMessage[] = [];
 const localMirroredMessages: MuseRichMessage[] = [];
 let museInitialHydrated = false;
+let museHistorySaveTimer: NodeJS.Timeout | null = null;
+let lastSavedMuseHistorySig = '';
+
+function getMuseHistoryFilePath(): string {
+  return path.join(app.getPath('userData'), 'muse-chat-history.json');
+}
+
+function sanitizeMessagesForDisk(list: MuseRichMessage[]): MuseRichMessage[] {
+  return list.slice(-120).map((m) => ({
+    role: m.role,
+    text: m.text || '',
+    time: m.time,
+    images: m.images?.filter((im) => im.src && (!im.src.startsWith('data:') || im.src.length < 220_000)),
+    links: m.links,
+    hasInteractiveCard: m.hasInteractiveCard,
+    spaceCard: m.spaceCard
+  }));
+}
+
+function loadPersistedMuseHistory(): void {
+  try {
+    const file = getMuseHistoryFilePath();
+    if (!fs.existsSync(file)) return;
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (Array.isArray(parsed)) {
+      museHistoryCache = parsed
+        .filter((m) => m && (m.role === 'user' || m.role === 'muse') && (typeof m.text === 'string' || m.images?.length))
+        .slice(-120);
+      lastSavedMuseHistorySig = JSON.stringify(museHistoryCache);
+      // Restore proactive baseline from the last persisted Muse message so autonomous thoughts
+      // generated while MuseDeck was closed/asleep are IMMEDIATELY detected and pushed to Feishu!
+      const lastPersistedMuse = [...museHistoryCache]
+        .reverse()
+        .find((m) => m.role === 'muse' && (m.text || '').trim().length > 4)?.text;
+      if (lastPersistedMuse) {
+        lastObservedMuseReply = lastPersistedMuse.trim();
+        proactiveBaselineReady = true;
+      }
+    }
+  } catch {
+    // ignore corrupted history file
+  }
+}
+
+function scheduleSaveMuseHistory(list: MuseRichMessage[], immediate = false): void {
+  const sanitized = sanitizeMessagesForDisk(list);
+  if (sanitized.length === 0) return;
+  const serialized = JSON.stringify(sanitized);
+  if (serialized === lastSavedMuseHistorySig) return;
+
+  const writeNow = () => {
+    try {
+      const file = getMuseHistoryFilePath();
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, serialized, 'utf8');
+      lastSavedMuseHistorySig = serialized;
+    } catch {
+      // ignore disk write errors
+    }
+  };
+
+  if (immediate) {
+    if (museHistorySaveTimer) {
+      clearTimeout(museHistorySaveTimer);
+      museHistorySaveTimer = null;
+    }
+    writeNow();
+    return;
+  }
+
+  if (museHistorySaveTimer) clearTimeout(museHistorySaveTimer);
+  museHistorySaveTimer = setTimeout(() => {
+    museHistorySaveTimer = null;
+    writeNow();
+  }, 700);
+}
 
 function recordMirroredNativeMessage(role: 'user' | 'muse', rawText: string): void {
   const text = (rawText || '').trim();
@@ -124,6 +205,7 @@ function recordMirroredNativeMessage(role: 'user' | 'muse', rawText: string): vo
   if (localMirroredMessages.length > 30) {
     localMirroredMessages.splice(0, localMirroredMessages.length - 30);
   }
+  scheduleSaveMuseHistory([...museHistoryCache, ...localMirroredMessages]);
 }
 let pendingMuseActions: MuseRichAction[] = [];
 let lastPushedActionsSig = '';
@@ -191,11 +273,148 @@ function attachOffscreenMuse(view: WebContentsView): void {
   });
 }
 
+let museDownloadHooked = false;
+let autoSendNextDownloadedSpace = false;
+
+function enrichSpaceItem(sp: PublishedSpace) {
+  const st = store.getState();
+  const port = st.controlApi.port || 18787;
+  const tunnelUrl = tunnel?.getStatus().url || st.controlApi.tunnelUrl || '';
+  return {
+    ...sp,
+    localUrl: spaces.buildLocalUrl(sp, port),
+    publicUrl: spaces.buildPublicUrl(sp, tunnelUrl),
+    previewUrl: sp.previewPngPath
+      ? `http://127.0.0.1:${port}/s/${encodeURIComponent(sp.id)}/preview.png?k=${encodeURIComponent(sp.key)}`
+      : ''
+  };
+}
+
+function enrichSpacesList() {
+  if (!spaces) return [];
+  return spaces.listSpaces().map((sp) => enrichSpaceItem(sp));
+}
+
+async function deliverSpaceToFeishu(
+  sp: PublishedSpace,
+  mode: 'link' | 'pdf'
+): Promise<{ ok: boolean; message: string }> {
+  const chatId = store.getState().feishu.lastChatId || '';
+  if (!chatId || feishu?.getStatus().state !== 'connected') {
+    return { ok: false, message: '飞书尚未连接或未验收对话，请先在「飞书 & Muse 桥接」完成连接' };
+  }
+  const item = enrichSpaceItem(sp);
+  if (mode === 'pdf') {
+    const pdfPath = await spaces.exportPdf(sp.id);
+    if (!pdfPath || !fs.existsSync(pdfPath)) {
+      return { ok: false, message: 'PDF 渲染导出失败，请重试' };
+    }
+    await feishu.sendText(
+      chatId,
+      `📄 【Muse 空间离线存档 · 静态 PDF】《${sp.title}》\n（说明：PDF 适合离线阅读、打印与点击 DOI 链接；如需操作原网页中的切换/筛选互动按钮，请点在线交互链接）`
+    );
+    const sent = await feishu.sendFile(chatId, pdfPath);
+    if (sent) {
+      lastDirectFeishuPushAt = Date.now();
+      return { ok: true, message: '已将静态 PDF 存档推送到飞书' };
+    }
+    return { ok: false, message: '飞书文件发送失败，请检查机器人文件上传权限' };
+  }
+
+  if (!item.publicUrl) {
+    return { ok: false, message: '当前未开启公网隧道，无法生成手机在线交互链接（可先开启 Tailscale/自建公网，或改发静态 PDF）' };
+  }
+  const lines = [
+    `✨ 【Muse 交互空间】《${sp.title}》`,
+    sp.summary || '',
+    `\n🌐 手机点开直接交互浏览（完整保留切换 / 筛选 / 按钮功能）：\n${item.publicUrl}`,
+    '（保持电脑 MuseDeck 在线即可随时打开互动）'
+  ].filter(Boolean);
+  const ok = await feishu.sendText(chatId, lines.join('\n'));
+  if (sp.previewPngPath && fs.existsSync(sp.previewPngPath)) {
+    await feishu.sendImage(chatId, sp.previewPngPath);
+  }
+  if (ok) {
+    lastDirectFeishuPushAt = Date.now();
+    return { ok: true, message: '已将在线交互链接与预览图推送到飞书！' };
+  }
+  return { ok: false, message: '飞书消息推送失败' };
+}
+
+async function deliverMdDocToFeishu(
+  doc: PublishedMdDoc,
+  mode: 'file' | 'text' = 'file'
+): Promise<{ ok: boolean; message: string }> {
+  const chatId = store.getState().feishu.lastChatId || '';
+  if (!chatId || feishu?.getStatus().state !== 'connected') {
+    return { ok: false, message: '飞书尚未连接或未验收对话，请先在「飞书 & Muse 桥接」完成连接' };
+  }
+  if (mode === 'text') {
+    const read = mdDocs?.readDocContent(doc.id);
+    const bodyText = (read?.content || doc.excerpt || '').slice(0, 2800);
+    const ok = await feishu.sendText(chatId, `📝 【Markdown 文档】《${doc.title}》\n\n${bodyText}`);
+    if (ok) {
+      lastDirectFeishuPushAt = Date.now();
+      return { ok: true, message: '已将文档正文摘要推送到飞书' };
+    }
+    return { ok: false, message: '飞书消息推送失败' };
+  }
+  await feishu.sendText(
+    chatId,
+    `📝 【Markdown 文档】《${doc.title}》\n${doc.summary || doc.excerpt}\n（完整 .md 文件见下方附件）`
+  );
+  const sent = fs.existsSync(doc.mdPath) ? await feishu.sendFile(chatId, doc.mdPath) : false;
+  if (sent) {
+    lastDirectFeishuPushAt = Date.now();
+    return { ok: true, message: '已将 .md 原文件推送到飞书！' };
+  }
+  return { ok: false, message: '飞书文件发送失败，请检查机器人文件上传权限' };
+}
+
 function ensureEmbeddedView(target: 'feishu' | 'muse', initialUrl?: string): WebContentsView {
   let view = embeddedViews[target];
   if (!view) {
     const partition = target === 'muse' ? 'persist:fmc-muse' : 'persist:fmc-feishu';
     const ses = session.fromPartition(partition);
+    if (target === 'muse' && !museDownloadHooked) {
+      museDownloadHooked = true;
+      ses.on('will-download', (_ev, item) => {
+        const fname = item.getFilename() || '';
+        const isHtml = /\.html?$/i.test(fname);
+        const isMd = /\.(?:md|markdown)$/i.test(fname);
+        if (!isHtml && !isMd) return;
+        const subFolder = isHtml ? 'spaces' : 'md-docs';
+        const dlDir = path.join(app.getPath('userData'), subFolder, '_downloads');
+        fs.mkdirSync(dlDir, { recursive: true });
+        const savePath = path.join(dlDir, `${Date.now()}-${fname.replace(/[\\/:*?"<>|]+/g, '_')}`);
+        item.setSavePath(savePath);
+        item.once('done', (_e, state) => {
+          if (state !== 'completed' || !fs.existsSync(savePath)) return;
+          if (isHtml && spaces) {
+            const shouldPushFeishu = autoSendNextDownloadedSpace;
+            autoSendNextDownloadedSpace = false;
+            void (async () => {
+              try {
+                const published = await spaces.publishFromFile(savePath);
+                broadcast('spaces:updated', enrichSpacesList());
+                if (shouldPushFeishu) {
+                  await deliverSpaceToFeishu(published, 'link');
+                }
+              } catch {
+                // ignore
+              }
+            })();
+          } else if (isMd && mdDocs) {
+            try {
+              mdDocs.publishFromFile(savePath, { source: 'muse_download' });
+              broadcast('mddocs:updated', mdDocs.listDocs());
+            } catch {
+              // ignore
+            }
+          }
+        });
+      });
+    }
     view = new WebContentsView({
       webPreferences: {
         session: ses,
@@ -756,6 +975,9 @@ function deliverProactiveMuseThought(
     return;
   }
 
+  // Always mirror proactive Muse thoughts into desktop native chat too!
+  recordMirroredNativeMessage('muse', cleaned);
+
   const nowIso = new Date().toISOString();
   const nextState = store.update((s) => {
     s.muse.unreadProactiveCount = (s.muse.unreadProactiveCount || 0) + 1;
@@ -1007,41 +1229,128 @@ async function pollMuseLiveState(): Promise<void> {
           }
         }
 
-        // Also extract latest Muse reply, images & option buttons so background Feishu auto-reply works with text + images + ABCD options
+        // Also extract latest Muse reply (all consecutive Muse bubbles after last user bubble), images & option buttons
+        // Works even on Meta StyleX hashed-class DOMs without <main> or class*="message"!
         let latestMuseReply = '';
         const bgActions = [];
         const bgImages = [];
-        const allBubbles = Array.from(
-          document.querySelectorAll('[class*="message"], [class*="bubble"], [role="article"], main div')
-        ).filter((el) => {
-          if (el.closest('header, nav, aside, form, button, [role="dialog"]')) return false;
-          if (el.children.length > 16) return false;
-          const r = el.getBoundingClientRect();
-          if (r.width < 60 || r.height < 16 || r.left > window.innerWidth * 0.36) return false;
-          const txt = (el.innerText || '').trim();
-          return txt.length >= 2 && txt.length < 8000;
-        });
-        if (allBubbles.length > 0) {
-          const lastEl = allBubbles[allBubbles.length - 1];
-          latestMuseReply = (lastEl.innerText || '').trim();
-          window.__fmcActCounter = window.__fmcActCounter || 1;
-          for (const b of Array.from(lastEl.querySelectorAll('button, [role="button"]'))) {
-            const lbl = (b.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 48);
-            if (!lbl || /^(复制|点赞|点踩|回复|更多|分享|Copy|Like|Dislike)$/i.test(lbl)) continue;
-            let aid = b.getAttribute('data-fmc-action-id');
-            if (!aid) {
-              aid = 'fmc-act-' + (window.__fmcActCounter++);
-              b.setAttribute('data-fmc-action-id', aid);
-            }
-            bgActions.push({ id: aid, label: lbl });
+
+        const chatScrollersBg = Array.from(document.querySelectorAll('main, [role="main"], [role="log"], div'))
+          .filter((el) => {
+            if (el.clientHeight < 180 || el.clientWidth < 300 || el.scrollHeight <= el.clientHeight + 20) return false;
+            const cs = window.getComputedStyle(el);
+            const ov = cs.overflowY || '';
+            return ov === 'auto' || ov === 'scroll' || ov === 'overlay';
+          })
+          .sort((a, b) => b.clientWidth * b.scrollHeight - a.clientWidth * a.scrollHeight);
+        const bgRoot = chatScrollersBg[0] || document.body;
+
+        // When Muse view is hidden in background, keep it anchored to bottom & click "查看更多" so proactive thoughts mount!
+        if (${activeEmbedded !== 'muse'}) {
+          const jumpBtnBg = Array.from(document.querySelectorAll('button, [role="button"]')).find((b) => {
+            const t = (b.innerText || '').trim();
+            const r = b.getBoundingClientRect();
+            return r.top > window.innerHeight * 0.45 && /^(查看更多|滚动到底部|新消息|有新消息|Scroll to bottom|New messages)/i.test(t);
+          });
+          if (jumpBtnBg && jumpBtnBg instanceof HTMLElement) {
+            jumpBtnBg.click();
           }
-          for (const im of Array.from(lastEl.querySelectorAll('img'))) {
-            const ir = im.getBoundingClientRect();
-            if (ir.width < 48 || ir.height < 48) continue;
-            const rawImSrc = im.currentSrc || im.src || '';
-            const resolvedIm = await resolveMediaSrc(rawImSrc);
-            if (resolvedIm && (/^https?:\\/\\//i.test(resolvedIm) || resolvedIm.startsWith('data:image/'))) {
-              if (!bgImages.includes(resolvedIm)) bgImages.push(resolvedIm);
+          for (const sc of chatScrollersBg.slice(0, 2)) {
+            const cs = window.getComputedStyle(sc);
+            if (cs.flexDirection === 'column-reverse') sc.scrollTop = 0;
+            else sc.scrollTop = sc.scrollHeight;
+          }
+        }
+
+        const bgRootRect = bgRoot.getBoundingClientRect();
+        const bgColLeft = bgRootRect.width > 300 ? bgRootRect.left : 80;
+        const bgColRight = bgRootRect.width > 300 ? bgRootRect.right : window.innerWidth;
+
+        const isVisibleBgColor = (bg) =>
+          Boolean(bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)' && !bg.endsWith(', 0)'));
+
+        const rawBgNodes = Array.from(
+          bgRoot.querySelectorAll('[class*="message"], [class*="bubble"], [role="article"], [role="row"], div')
+        );
+        const bgCandidates = [];
+        for (const el of rawBgNodes) {
+          if (el.closest('header, nav, aside, form, button, [role="dialog"]')) continue;
+          if (el.querySelector('textarea, [contenteditable="true"]')) continue;
+          const r = el.getBoundingClientRect();
+          if (r.width < 60 || r.height < 18 || r.width > bgRootRect.width * 0.88) continue;
+          if (r.left < 60) continue;
+          if (el.children.length > 36) continue;
+          const cs = window.getComputedStyle(el);
+          const rad = parseFloat(cs.borderTopLeftRadius || '0') || 0;
+          const hasBubbleStyle = rad >= 8 && isVisibleBgColor(cs.backgroundColor || '');
+          const isSemantic = el.matches('[class*="message"], [class*="bubble"], [role="article"]');
+          if (!hasBubbleStyle && !isSemantic) continue;
+          const txt = (el.innerText || '').trim();
+          if (txt.length < 2 || txt.length > 8000) continue;
+          if (/^(聊天|邀请|消息|查看更多|显示更多|加载更多|滚动到底部|Muse)$/.test(txt)) continue;
+          const distLeft = r.left - bgColLeft;
+          const distRight = bgColRight - r.right;
+          const isUserBubble =
+            distRight + 28 < distLeft ||
+            /^【来自手机飞书的|^【(?:MuseDeck|FMC)\s*调度协议/.test(txt);
+          bgCandidates.push({ el, top: r.top, text: txt, isUser: isUserBubble });
+        }
+
+        // Deduplicate nested containers keeping outermost bubble per text
+        const bgBubbles = bgCandidates
+          .filter((item, idx) =>
+            !bgCandidates.some(
+              (other, j) =>
+                j !== idx &&
+                other.el.contains(item.el) &&
+                other.text.includes(item.text)
+            )
+          )
+          .sort((a, b) => a.top - b.top);
+
+        if (bgBubbles.length > 0) {
+          // Collect all consecutive trailing Muse bubbles after the last User bubble
+          let lastUserIdx = -1;
+          for (let i = bgBubbles.length - 1; i >= 0; i--) {
+            if (bgBubbles[i].isUser) {
+              lastUserIdx = i;
+              break;
+            }
+          }
+          const trailingMuse = bgBubbles
+            .slice(lastUserIdx + 1)
+            .filter((b) => !b.isUser)
+            .slice(-6);
+          if (trailingMuse.length > 0) {
+            latestMuseReply = trailingMuse.map((b) => b.text).join('\n\n');
+            window.__fmcActCounter = window.__fmcActCounter || 1;
+            for (const bItem of trailingMuse) {
+              const lastEl = bItem.el;
+              for (const b of Array.from(lastEl.querySelectorAll('button, [role="button"]'))) {
+                const lbl = (b.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 48);
+                if (
+                  !lbl ||
+                  /^(复制|复制回复|复制代码|点赞|点踩|好回复|差回复|回复|更多|分享|查看更多|Copy|Like|Dislike)$/i.test(lbl)
+                )
+                  continue;
+                let aid = b.getAttribute('data-fmc-action-id');
+                if (!aid) {
+                  aid = 'fmc-act-' + (window.__fmcActCounter++);
+                  b.setAttribute('data-fmc-action-id', aid);
+                }
+                if (!bgActions.some((x) => x.label === lbl)) {
+                  bgActions.push({ id: aid, label: lbl });
+                }
+              }
+              for (const im of Array.from(lastEl.querySelectorAll('img'))) {
+                const ir = im.getBoundingClientRect();
+                if (ir.width < 48 || ir.height < 48) continue;
+                const rawImSrc = im.currentSrc || im.src || '';
+                const resolvedIm = await resolveMediaSrc(rawImSrc);
+                if (resolvedIm && (/^https?:\\/\\//i.test(resolvedIm) || resolvedIm.startsWith('data:image/'))) {
+                  if (!bgImages.includes(resolvedIm)) bgImages.push(resolvedIm);
+                }
+              }
             }
           }
         }
@@ -1121,7 +1430,7 @@ async function pollMuseLiveState(): Promise<void> {
         Math.max(controlServer?.lastFeishuPushAt || 0, lastDirectFeishuPushAt) >=
         pendingFeishuTurn.startedAt;
 
-      if (apiAlreadyPushed || elapsed > 90000) {
+      if (apiAlreadyPushed || elapsed > 240000) {
         pendingFeishuTurn = null;
       } else if (!res?.isBusy && hasNewReply && (pendingFeishuTurn.sawBusy || elapsed > 6500)) {
         const turnCopy = pendingFeishuTurn;
@@ -1165,21 +1474,28 @@ async function pollMuseLiveState(): Promise<void> {
       }
     } else {
       // Passive Proactive Muse Thought Detector:
-      // Establish baseline on first idle poll after launch so historical messages never misfire;
-      // afterwards, if Muse speaks on its own >120s after the last user/system interaction, capture & push!
+      // Baseline is pre-hydrated from disk history (muse-chat-history.json), so autonomous thoughts
+      // sent by Muse overnight / while minimized / after restart are immediately captured & pushed!
       const latestText = (res?.latestMuseReply || '').trim();
       if (!res?.isBusy && latestText) {
+        const normCompare = (s: string) => s.replace(/\s+/g, '').slice(-120);
         if (!proactiveBaselineReady) {
           lastObservedMuseReply = latestText;
           proactiveBaselineReady = true;
-        } else if (latestText !== lastObservedMuseReply) {
+        } else if (normCompare(latestText) !== normCompare(lastObservedMuseReply)) {
+          // Also check it's not merely a shorter subset of what we already pushed
+          const alreadyKnown =
+            lastObservedMuseReply.includes(latestText) ||
+            museHistoryCache.some((m) => m.role === 'muse' && m.text.includes(latestText.slice(0, 60)));
           lastObservedMuseReply = latestText;
           const idleMs = Date.now() - lastMuseInteractionAt;
           const apiRecentlyPushed =
             Math.max(controlServer?.lastFeishuPushAt || 0, lastDirectFeishuPushAt) >
             Date.now() - 15000;
-          if (idleMs > 120_000 && !apiRecentlyPushed) {
+          if (!alreadyKnown && idleMs > 30_000 && !apiRecentlyPushed) {
             deliverProactiveMuseThought(latestText, res?.bgActions, proxiedBgImages);
+          } else if (!alreadyKnown) {
+            recordMirroredNativeMessage('muse', latestText);
           }
         }
       }
@@ -1288,6 +1604,16 @@ function registerIpcHandlers(): void {
   ipcMain.handle('muse:sendChat', async (_ev, text: string) => {
     syncUserApprovalFromChatOrButton(text);
     recordMirroredNativeMessage('user', text);
+    // Also arm background Feishu sync when Feishu is connected so desktop-initiated research/replies sync to mobile too
+    const chatId = store.getState().feishu.lastChatId || '';
+    if (chatId && feishu?.getStatus().state === 'connected') {
+      const lastMuseMsg = [...museHistoryCache].reverse().find((m) => m.role === 'muse')?.text || '';
+      pendingFeishuTurn = {
+        startedAt: Date.now(),
+        sawBusy: false,
+        baselineMuseText: lastMuseMsg
+      };
+    }
     return sendTextToMuseChat(text);
   });
 
@@ -1303,24 +1629,32 @@ function registerIpcHandlers(): void {
           const bodyText = document.body?.innerText || '';
           const hasPendingPermission = bodyText.includes('总是允许此站点') || bodyText.includes('允许Muse访问');
 
-          // When hidden in native mode, keep actual scrollable chat containers anchored at latest messages
+          // When hidden in native mode, click any floating "查看更多 / 滚动到底部" button and anchor scrollers to bottom
+          const chatScrollers = Array.from(document.querySelectorAll('main, [role="main"], [role="log"], [class*="scroll"], [class*="chat"], div'))
+            .filter((el) => {
+              if (el.clientHeight < 180 || el.clientWidth < 300 || el.scrollHeight <= el.clientHeight + 20) return false;
+              const cs = window.getComputedStyle(el);
+              const ov = cs.overflowY || '';
+              return ov === 'auto' || ov === 'scroll' || ov === 'overlay';
+            })
+            .sort((a, b) => b.clientWidth * b.scrollHeight - a.clientWidth * a.scrollHeight);
+
           if (${keepBottom}) {
-            const scrollers = Array.from(document.querySelectorAll('main, [class*="scroll"], [class*="chat"], div'))
-              .filter((el) => {
-                if (el.clientHeight < 180 || el.scrollHeight <= el.clientHeight + 40) return false;
-                const cs = window.getComputedStyle(el);
-                const ov = cs.overflowY || '';
-                return ov === 'auto' || ov === 'scroll' || ov === 'overlay';
-              });
-            if (scrollers.length > 0) {
-              scrollers.sort((a, b) => b.scrollHeight - a.scrollHeight);
-              for (const sc of scrollers.slice(0, 2)) {
-                const cs = window.getComputedStyle(sc);
-                if (cs.flexDirection === 'column-reverse') {
-                  sc.scrollTop = 0;
-                } else {
-                  sc.scrollTop = sc.scrollHeight;
-                }
+            // Click floating "查看更多" / "滚动到底部" / "新消息" jump pill if visible
+            const jumpBtn = Array.from(document.querySelectorAll('button, [role="button"]')).find((b) => {
+              const t = (b.innerText || '').trim();
+              const r = b.getBoundingClientRect();
+              return r.top > window.innerHeight * 0.5 && /^(查看更多|滚动到底部|新消息|有新消息|Scroll to bottom|New messages)/i.test(t);
+            });
+            if (jumpBtn && jumpBtn instanceof HTMLElement) {
+              jumpBtn.click();
+            }
+            for (const sc of chatScrollers.slice(0, 2)) {
+              const cs = window.getComputedStyle(sc);
+              if (cs.flexDirection === 'column-reverse') {
+                sc.scrollTop = 0;
+              } else {
+                sc.scrollTop = sc.scrollHeight;
               }
             }
           }
@@ -1366,9 +1700,29 @@ function registerIpcHandlers(): void {
           }
           timeDividers.sort((a, b) => a.top - b.top);
 
-          const candidates = Array.from(
-            document.querySelectorAll('[class*="message"], [class*="bubble"], [role="article"], main p, main div')
+          const chatRoot = chatScrollers[0] || document.body;
+          const chatRootRect = chatRoot.getBoundingClientRect();
+          const chatColLeft = chatRootRect.width > 300 ? chatRootRect.left : 80;
+          const chatColRight = chatRootRect.width > 300 ? chatRootRect.right : window.innerWidth;
+
+          const isVisibleBg = (bg) =>
+            Boolean(bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)' && !bg.endsWith(', 0)'));
+
+          // Collect semantic message nodes + Meta StyleX rounded bubble divs inside the chat container
+          const semanticCandidates = Array.from(
+            chatRoot.querySelectorAll('[class*="message"], [class*="bubble"], [role="article"], [role="row"], main p, main div')
           );
+          const stylexBubbleCandidates = Array.from(chatRoot.querySelectorAll('div')).filter((el) => {
+            if (el.closest('header, nav, aside, form, button, [role="dialog"]')) return false;
+            if (el.querySelector('textarea, [contenteditable="true"]')) return false;
+            const r = el.getBoundingClientRect();
+            if (r.width < 60 || r.height < 18 || r.width > chatRootRect.width * 0.88) return false;
+            if (r.left < 60) return false;
+            const cs = window.getComputedStyle(el);
+            const rad = parseFloat(cs.borderTopLeftRadius || '0') || 0;
+            return rad >= 8 && isVisibleBg(cs.backgroundColor || '');
+          });
+          const candidates = Array.from(new Set([...semanticCandidates, ...stylexBubbleCandidates]));
           const seenKeys = new Set();
           const extracted = [];
 
@@ -1534,12 +1888,16 @@ function registerIpcHandlers(): void {
               /^【(?:MuseDeck|FMC)\s*调度协议/i.test(cleanText) ||
               /^【(?:用户已|FMC\s*工作流|工作流自动回执|⚡\s*CLI\s*额度|额度恢复|额度冷却)/.test(cleanText) ||
               cleanText.includes('仍在发送中');
+            const distFromColLeft = rect.left - chatColLeft;
+            const distFromColRight = chatColRight - rect.right;
+            const isRightAligned = distFromColRight + 28 < distFromColLeft;
             const isUser =
               looksLikeUserText ||
+              isRightAligned ||
               bg.includes('180, 213') ||
               bg.includes('173, 216') ||
               bg.includes('59, 130') ||
-              rect.left > window.innerWidth * 0.38;
+              rect.left > window.innerWidth * 0.42;
             const normalizedText = isUser
               ? cleanText
                   .replace(/^你[:：]\s*\n+/, '')
@@ -1585,6 +1943,46 @@ function registerIpcHandlers(): void {
               if (nearest) msgTime = nearest;
             }
 
+            const isSpaceCard =
+              !isUser &&
+              cleanText.length >= 4 &&
+              cleanText.length <= 220 &&
+              /(?:^|\n)(?:空间|Space)\s*$/i.test(cleanText);
+            let spaceCard = undefined;
+            if (isSpaceCard) {
+              window.__fmcSpaceCounter = window.__fmcSpaceCounter || 1;
+              let sid = el.getAttribute('data-fmc-space-id');
+              if (!sid) {
+                sid = 'fmc-space-' + (window.__fmcSpaceCounter++);
+                el.setAttribute('data-fmc-space-id', sid);
+              }
+              const spTitle = cleanText.replace(/\n+(?:空间|Space)\s*$/i, '').trim() || 'Muse 交互空间';
+              spaceCard = { id: sid, title: spTitle };
+            }
+
+            const isMdCard =
+              !isUser &&
+              !spaceCard &&
+              cleanText.length >= 4 &&
+              cleanText.length <= 1600 &&
+              /(?:^|\n)(?:MD|Markdown)\s*$/i.test(cleanText);
+            let mdCard = undefined;
+            if (isMdCard) {
+              window.__fmcMdCounter = window.__fmcMdCounter || 1;
+              let mid = el.getAttribute('data-fmc-md-id');
+              if (!mid) {
+                mid = 'fmc-md-' + (window.__fmcMdCounter++);
+                el.setAttribute('data-fmc-md-id', mid);
+              }
+              const linesArr = cleanText
+                .replace(/\n+(?:MD|Markdown)\s*$/i, '')
+                .split('\n')
+                .map((l) => l.trim())
+                .filter(Boolean);
+              const mdTitle = (linesArr[linesArr.length - 1] || linesArr[0] || 'Muse Markdown 文档').slice(0, 80);
+              mdCard = { id: mid, title: mdTitle };
+            }
+
             extracted.push({
               role: isUser ? 'user' : 'muse',
               text: normalizedText,
@@ -1595,7 +1993,9 @@ function registerIpcHandlers(): void {
               audios: audios.length > 0 ? audios : undefined,
               links: links.length > 0 ? links.slice(0, 6) : undefined,
               actions: !isUser && actions.length > 0 ? actions.slice(0, 8) : undefined,
-              hasInteractiveCard: hasInteractiveCard || undefined
+              hasInteractiveCard: hasInteractiveCard || Boolean(spaceCard) || Boolean(mdCard) || undefined,
+              spaceCard,
+              mdCard
             });
           }
 
@@ -1740,11 +2140,23 @@ function registerIpcHandlers(): void {
           });
 
           if (firstAnchorInNew === -1) {
-            // No overlap (e.g. switched chat or jumped far): replace cleanly with top-to-bottom DOM order
-            museHistoryCache = proxiedMessages.map((item) => ({
-              ...item,
-              time: item.time || (isFirstHydrate ? undefined : nowTimeLabel)
-            }));
+            // If we loaded persisted history from disk before the first DOM scrape, append new DOM messages
+            // rather than wiping out saved history; otherwise replace cleanly if user switched chat thread
+            if (isFirstHydrate && museHistoryCache.length > 0) {
+              const existingKeys = new Set(museHistoryCache.map(keyOf));
+              for (const item of proxiedMessages) {
+                const k = keyOf(item);
+                if (!existingKeys.has(k)) {
+                  museHistoryCache.push({ ...item, time: item.time || undefined });
+                  existingKeys.add(k);
+                }
+              }
+            } else {
+              museHistoryCache = proxiedMessages.map((item) => ({
+                ...item,
+                time: item.time || (isFirstHydrate ? undefined : nowTimeLabel)
+              }));
+            }
           } else {
             const existingKeys = new Set(museHistoryCache.map(keyOf));
             // 1. Prepend older messages appearing ABOVE the first anchor (no fake current time!)
@@ -1824,6 +2236,10 @@ function registerIpcHandlers(): void {
         existingSnippets.add(sig);
       }
 
+      if (baseMessages.length > 0) {
+        scheduleSaveMuseHistory(baseMessages);
+      }
+
       return {
         messages: baseMessages,
         hasPendingPermission: res.hasPendingPermission
@@ -1834,6 +2250,328 @@ function registerIpcHandlers(): void {
         hasPendingPermission: false
       };
     }
+  });
+
+  ipcMain.handle('spaces:list', () => enrichSpacesList());
+
+  ipcMain.handle('spaces:openCardInMuse', async (_ev, domId: string) => {
+    const view = ensureEmbeddedView('muse');
+    if (!view || view.webContents.isDestroyed()) {
+      return { ok: false, message: 'Muse 视图未就绪' };
+    }
+    try {
+      const ok = (await view.webContents.executeJavaScript(
+        `(() => {
+          const el = document.querySelector('[data-fmc-space-id=${JSON.stringify(domId)}]');
+          if (!el || !(el instanceof HTMLElement)) return false;
+          el.scrollIntoView({ behavior: 'auto', block: 'center' });
+          el.click();
+          const clickable = el.querySelector('a, button, [role="button"]');
+          if (clickable && clickable instanceof HTMLElement) clickable.click();
+          return true;
+        })()`,
+        true
+      )) as boolean;
+      return ok ? { ok: true, message: '已在网页视图中打开该空间' } : { ok: false, message: '未找到该空间卡片，已切换至网页视图' };
+    } catch {
+      return { ok: false, message: '已切换至网页视图' };
+    }
+  });
+
+  ipcMain.handle('spaces:captureFromMuse', async (_ev, sendToFeishu = true) => {
+    const view = ensureEmbeddedView('muse');
+    if (!view || view.webContents.isDestroyed()) {
+      return { ok: false, message: 'Muse 网页视图未就绪' };
+    }
+
+    const extractFromSubtreeOrInline = async (): Promise<{ html: string; title: string } | null> => {
+      // 1. Electron Main Process privileged cross-origin child frame inspection (bypasses CORS / sandbox cleanly!)
+      try {
+        const mainFrame = view.webContents.mainFrame;
+        const childFrames = (mainFrame.framesInSubtree || []).filter((f) => f !== mainFrame);
+        let best: { html: string; title: string; score: number } | null = null;
+        for (const frame of childFrames) {
+          try {
+            const info = (await frame.executeJavaScript(
+              `(() => {
+                const html = document.documentElement?.outerHTML || '';
+                const textLen = (document.body?.innerText || '').trim().length;
+                const title = (document.title || document.querySelector('h1')?.innerText || '').trim();
+                return { html, textLen, title };
+              })()`,
+              true
+            )) as { html?: string; textLen?: number; title?: string };
+            if (info?.html && info.html.length > 500 && (info.textLen || 0) > 20) {
+              const score = info.html.length + (info.textLen || 0) * 4;
+              if (!best || score > best.score) {
+                best = {
+                  html: /^<!doctype/i.test(info.html) ? info.html : `<!doctype html>\n${info.html}`,
+                  title: info.title || '',
+                  score
+                };
+              }
+            }
+          } catch {
+            // frame may be navigating or detached
+          }
+        }
+        if (best) return { html: best.html, title: best.title };
+      } catch {
+        // ignore
+      }
+
+      // 2. Fallback: inline <iframe srcdoc> or blob: iframe inside mainFrame
+      try {
+        const inline = (await view.webContents.executeJavaScript(
+          `(async () => {
+            const iframes = Array.from(document.querySelectorAll('iframe'));
+            for (const fr of iframes) {
+              const srcdoc = fr.getAttribute('srcdoc');
+              if (srcdoc && srcdoc.length > 300) {
+                return { html: srcdoc, title: fr.getAttribute('title') || '' };
+              }
+              const src = fr.src || '';
+              if (src.startsWith('blob:')) {
+                try {
+                  const resp = await fetch(src);
+                  const text = await resp.text();
+                  if (text && text.length > 300) {
+                    return { html: text, title: fr.getAttribute('title') || '' };
+                  }
+                } catch {}
+              }
+            }
+            return null;
+          })()`,
+          true
+        )) as { html: string; title: string } | null;
+        if (inline?.html) return inline;
+      } catch {
+        // ignore
+      }
+      return null;
+    };
+
+    try {
+      let extracted = await extractFromSubtreeOrInline();
+
+      // If no Space iframe is open yet (user clicked Capture directly from the chat screen),
+      // auto-click the latest visible "空间 / Space" card in chat and wait briefly for its iframe to mount!
+      let autoOpenedTitle = '';
+      if (!extracted) {
+        const openRes = (await view.webContents.executeJavaScript(
+          `(() => {
+            // Dismiss any accidental "下载应用" modal if open
+            const closeBtn = Array.from(document.querySelectorAll('[role="dialog"] button')).find(
+              (b) => (b.getBoundingClientRect().width <= 44 && b.getBoundingClientRect().height <= 44)
+            );
+            if (closeBtn && (document.body?.innerText || '').includes('下载应用')) {
+              closeBtn.click();
+            }
+            const tagged = Array.from(document.querySelectorAll('[data-fmc-space-id]'));
+            let target = tagged[tagged.length - 1] || null;
+            if (!target) {
+              const divs = Array.from(document.querySelectorAll('div')).filter((el) => {
+                if (el.closest('nav, aside, header, form, [role="dialog"]')) return false;
+                const r = el.getBoundingClientRect();
+                if (r.left < 100 || r.width < 120 || r.height < 60 || r.width > 560) return false;
+                const t = (el.innerText || '').trim();
+                return t.length >= 4 && t.length <= 160 && /(?:^|\\n)(?:空间|Space)\\s*$/i.test(t);
+              });
+              // Pick the bottom-most (latest) innermost Space card
+              divs.sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top);
+              target = divs[0] || null;
+            }
+            if (!target || !(target instanceof HTMLElement)) return { clicked: false, title: '' };
+            const title = (target.innerText || '').replace(/\\n+(?:空间|Space)\\s*$/i, '').trim();
+            target.scrollIntoView({ behavior: 'auto', block: 'center' });
+            target.click();
+            const inner = target.querySelector('a, button, [role="button"]');
+            if (inner && inner instanceof HTMLElement) inner.click();
+            return { clicked: true, title };
+          })()`,
+          true
+        )) as { clicked?: boolean; title?: string };
+
+        if (openRes?.clicked) {
+          autoOpenedTitle = openRes.title || '';
+          for (let attempt = 0; attempt < 8; attempt++) {
+            await new Promise((r) => setTimeout(r, 450));
+            extracted = await extractFromSubtreeOrInline();
+            if (extracted) break;
+          }
+        }
+      }
+
+      if (extracted?.html) {
+        const sp = await spaces.publishHtml({
+          title: extracted.title || autoOpenedTitle || '',
+          html: extracted.html
+        });
+        const enriched = enrichSpaceItem(sp);
+        broadcast('spaces:updated', enrichSpacesList());
+        if (sendToFeishu) {
+          const sent = await deliverSpaceToFeishu(sp, 'link');
+          return {
+            ok: true,
+            space: enriched,
+            publicUrl: enriched.publicUrl,
+            message: sent.ok
+              ? `已捕获《${sp.title}》并发送手机交互链接到飞书！`
+              : `已捕获《${sp.title}》（${sent.message}）`
+          };
+        }
+        return {
+          ok: true,
+          space: enriched,
+          publicUrl: enriched.publicUrl,
+          message: `已捕获交互空间《${sp.title}》`
+        };
+      }
+
+      // Final safe fallback: only click a download/export button inside the TOP-RIGHT Space toolbar
+      // (strictly excluding the left sidebar rail r.left < 160 and any "下载应用 / App" button!)
+      const clickedSafeDl = (await view.webContents.executeJavaScript(
+        `(() => {
+          const dlBtn = Array.from(document.querySelectorAll('button, a, [role="button"]')).find((b) => {
+            if (b.closest('nav, aside, [role="dialog"]')) return false;
+            const r = b.getBoundingClientRect();
+            if (r.left < 160 || r.top > 140 || r.width < 14 || r.height < 14) return false;
+            const txt = (b.innerText || b.getAttribute('aria-label') || b.getAttribute('title') || '').trim();
+            if (!txt || /(应用|App|客户端|二维码|扫码|Install|iOS|Android)/i.test(txt)) return false;
+            return /(下载|导出|Download|Export)/i.test(txt);
+          });
+          if (dlBtn && dlBtn instanceof HTMLElement) {
+            dlBtn.click();
+            return true;
+          }
+          return false;
+        })()`,
+        true
+      )) as boolean;
+
+      if (clickedSafeDl) {
+        autoSendNextDownloadedSpace = Boolean(sendToFeishu);
+        return {
+          ok: true,
+          message: '已触发空间 HTML 下载，下载完成后将自动入库并推送手机交互链接到飞书！'
+        };
+      }
+
+      return {
+        ok: false,
+        message:
+          '请先点进具体「空间」详情页再点捕获，或直接点空间内的导出/下载 HTML（MuseDeck 会自动接管并托管成手机交互链接）！'
+      };
+    } catch (err) {
+      return { ok: false, message: `捕获失败：${err instanceof Error ? err.message : String(err)}` };
+    }
+  });
+
+  ipcMain.handle('spaces:importHtml', async (_ev, sendToFeishu = false) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, message: '窗口未就绪' };
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: '选择 Muse 空间 HTML 文件导入',
+      properties: ['openFile'],
+      filters: [{ name: 'HTML 交互页面', extensions: ['html', 'htm'] }]
+    });
+    if (picked.canceled || !picked.filePaths[0]) {
+      return { ok: false, message: '已取消选择' };
+    }
+    const sp = await spaces.publishFromFile(picked.filePaths[0]);
+    const enriched = enrichSpaceItem(sp);
+    broadcast('spaces:updated', enrichSpacesList());
+    if (sendToFeishu) {
+      const sent = await deliverSpaceToFeishu(sp, 'link');
+      return {
+        ok: true,
+        space: enriched,
+        publicUrl: enriched.publicUrl,
+        message: sent.ok ? `已导入《${sp.title}》并推送交互链接到飞书` : `已导入《${sp.title}》（${sent.message}）`
+      };
+    }
+    return { ok: true, space: enriched, publicUrl: enriched.publicUrl, message: `已导入交互空间《${sp.title}》` };
+  });
+
+  ipcMain.handle('spaces:sendToFeishu', async (_ev, spaceId: string, mode: 'link' | 'pdf') => {
+    const sp = spaces?.getSpace(spaceId);
+    if (!sp) return { ok: false, message: '未找到该交互空间' };
+    return deliverSpaceToFeishu(sp, mode);
+  });
+
+  ipcMain.handle('spaces:delete', (_ev, spaceId: string) => {
+    spaces?.deleteSpace(spaceId);
+    const list = enrichSpacesList();
+    broadcast('spaces:updated', list);
+    return list;
+  });
+
+  ipcMain.handle('mddocs:list', () => mdDocs?.listDocs() || []);
+
+  ipcMain.handle('mddocs:read', (_ev, docId: string) => {
+    const found = mdDocs?.readDocContent(docId);
+    if (!found) return { ok: false };
+    return { ok: true, doc: found.doc, content: found.content };
+  });
+
+  ipcMain.handle('mddocs:openCardInMuse', async (_ev, domId: string) => {
+    const view = ensureEmbeddedView('muse');
+    if (!view || view.webContents.isDestroyed()) {
+      return { ok: false, message: 'Muse 视图未就绪' };
+    }
+    try {
+      const ok = (await view.webContents.executeJavaScript(
+        `(() => {
+          const el = document.querySelector('[data-fmc-md-id=${JSON.stringify(domId)}]');
+          if (!el || !(el instanceof HTMLElement)) return false;
+          el.scrollIntoView({ behavior: 'auto', block: 'center' });
+          el.click();
+          const clickable = el.querySelector('a, button, [role="button"]');
+          if (clickable && clickable instanceof HTMLElement) clickable.click();
+          return true;
+        })()`,
+        true
+      )) as boolean;
+      return ok ? { ok: true, message: '已在网页视图中打开该 MD 文档' } : { ok: false, message: '已切换至网页视图' };
+    } catch {
+      return { ok: false, message: '已切换至网页视图' };
+    }
+  });
+
+  ipcMain.handle('mddocs:import', async (_ev, sendToFeishu = false) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, message: '窗口未就绪' };
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: '选择 Markdown (.md) 文档导入',
+      properties: ['openFile'],
+      filters: [{ name: 'Markdown 文档', extensions: ['md', 'markdown', 'txt'] }]
+    });
+    if (picked.canceled || !picked.filePaths[0]) {
+      return { ok: false, message: '已取消选择' };
+    }
+    const doc = mdDocs.publishFromFile(picked.filePaths[0], { source: 'import' });
+    broadcast('mddocs:updated', mdDocs.listDocs());
+    if (sendToFeishu) {
+      const sent = await deliverMdDocToFeishu(doc, 'file');
+      return {
+        ok: true,
+        doc,
+        message: sent.ok ? `已导入《${doc.title}》并发送至飞书` : `已导入《${doc.title}》（${sent.message}）`
+      };
+    }
+    return { ok: true, doc, message: `已收录 Markdown 文档《${doc.title}》` };
+  });
+
+  ipcMain.handle('mddocs:sendToFeishu', async (_ev, docId: string, mode: 'file' | 'text' = 'file') => {
+    const doc = mdDocs?.getDoc(docId);
+    if (!doc) return { ok: false, message: '未找到该 Markdown 文档' };
+    return deliverMdDocToFeishu(doc, mode);
+  });
+
+  ipcMain.handle('mddocs:delete', (_ev, docId: string) => {
+    mdDocs?.deleteDoc(docId);
+    const list = mdDocs?.listDocs() || [];
+    broadcast('mddocs:updated', list);
+    return list;
   });
 
   ipcMain.handle('muse:clickAction', async (_ev, actionId: string) => {
@@ -3814,6 +4552,8 @@ app.whenReady().then(async () => {
   benchmarks = new BenchmarkManager();
   benchmarks.startDailyScheduler(store.getState().workflow?.autoFetchBenchmarks !== false);
   quotas = new QuotaManager(store);
+  spaces = new SpaceManager();
+  mdDocs = new MdDocManager();
   workflow.attachQuotaServices(quotas, (req: DispatchRequest) => runner.dispatch(req));
   localBrowser = new LocalBrowserController();
   feishuSpotlight = new FeishuSpotlightController({
@@ -3869,6 +4609,14 @@ app.whenReady().then(async () => {
         label: opt,
         kind: 'option'
       }));
+    },
+    spaces,
+    () => {
+      broadcast('spaces:updated', enrichSpacesList());
+    },
+    mdDocs,
+    () => {
+      broadcast('mddocs:updated', mdDocs.listDocs());
     }
   );
   tunnel = new TunnelManager(
@@ -3894,6 +4642,7 @@ app.whenReady().then(async () => {
     }
   );
 
+  loadPersistedMuseHistory();
   await controlServer.start();
   registerIpcHandlers();
   createMainWindow();

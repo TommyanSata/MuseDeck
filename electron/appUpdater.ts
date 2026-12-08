@@ -31,6 +31,15 @@ export interface WhatsNewInfo {
 }
 
 export const BUILTIN_RELEASE_HIGHLIGHTS: Record<string, { title: string; highlights: string[] }> = {
+  '0.9.0': {
+    title: 'Muse 交互空间公网托管与跨源捕获 · Markdown 文档专栏与阅读器 · 原生对话持久化 · 自主思考推送修复',
+    highlights: [
+      '全新「✨ 交互空间 (HTML)」双端直达引擎：支持跨源读取 Muse 空间 iframe 或自动接管下载的 .html 文件，借公网隧道托管为带随机口令的在线链接（手机飞书点开保留 100% 切换/筛选互动按钮），附带首屏预览图、桌面全屏交互预览窗及按需静态离线 PDF 存档',
+      '全新「📝 Markdown 文档 (MD)」右侧专栏与内置排版阅读器：自动接管 Muse 下载的 .md 文件、云端调研落盘与 POST /api/v1/docs/save 接口，原生对话识别 MD 卡片，支持桌面端全屏排版阅读、一键发送 .md 原文件到飞书及本地打开',
+      '原生对话历史磁盘持久化（重启秒恢复上次上下文、切换标签零闪烁）+ 输入框草稿持久化（切换 CLI 管理/设置页或重启绝不丢失未发送文字）',
+      '全面重构 Meta Muse StyleX 通用气泡几何识别：彻底修复高卡片/MD 卡片被视口裁剪、后台未自动滚底及重启吞掉隔夜自主思考消息的问题，桌面提问与自主思考消息均实时同步到原生对话与手机飞书'
+    ]
+  },
   '0.8.0': {
     title: '全局画像与工作细分固定分组 · 三合一自有服务器公网中心 · 精简飞书顺序指引 · Muse 云端榜单与代理更新',
     highlights: [

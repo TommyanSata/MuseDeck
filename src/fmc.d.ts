@@ -235,6 +235,44 @@ export interface FmcApi {
   reloadEmbeddedView: (target: 'feishu' | 'muse') => Promise<boolean>;
   goBackEmbeddedView: (target: 'feishu' | 'muse') => Promise<boolean>;
 
+  listSpaces: () => Promise<import('./types').PublishedSpaceItem[]>;
+  captureMuseSpace: (
+    sendToFeishu?: boolean
+  ) => Promise<{
+    ok: boolean;
+    space?: import('./types').PublishedSpaceItem;
+    publicUrl?: string;
+    message: string;
+  }>;
+  importHtmlSpace: (
+    sendToFeishu?: boolean
+  ) => Promise<{
+    ok: boolean;
+    space?: import('./types').PublishedSpaceItem;
+    publicUrl?: string;
+    message: string;
+  }>;
+  sendSpaceToFeishu: (
+    spaceId: string,
+    mode: 'link' | 'pdf'
+  ) => Promise<{ ok: boolean; message: string }>;
+  deleteSpace: (spaceId: string) => Promise<import('./types').PublishedSpaceItem[]>;
+  openMuseSpaceCard: (domId: string) => Promise<{ ok: boolean; message: string }>;
+
+  listMdDocs: () => Promise<import('./types').PublishedMdDocItem[]>;
+  readMdDoc: (docId: string) => Promise<{ ok: boolean; doc?: import('./types').PublishedMdDocItem; content?: string }>;
+  importMdDoc: (sendToFeishu?: boolean) => Promise<{
+    ok: boolean;
+    doc?: import('./types').PublishedMdDocItem;
+    message: string;
+  }>;
+  sendMdDocToFeishu: (
+    docId: string,
+    mode?: 'file' | 'text'
+  ) => Promise<{ ok: boolean; message: string }>;
+  deleteMdDoc: (docId: string) => Promise<import('./types').PublishedMdDocItem[]>;
+  openMuseMdCard: (domId: string) => Promise<{ ok: boolean; message: string }>;
+
   onEvent: (channel: string, cb: (payload: unknown) => void) => () => void;
 }
 

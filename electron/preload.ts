@@ -161,6 +161,24 @@ contextBridge.exposeInMainWorld('fmc', {
   goBackEmbeddedView: (target: 'feishu' | 'muse') =>
     ipcRenderer.invoke('browser:goBack', target),
 
+  // Interactive HTML Spaces (hosted via public tunnel + static PDF archive)
+  listSpaces: () => ipcRenderer.invoke('spaces:list'),
+  captureMuseSpace: (sendToFeishu?: boolean) => ipcRenderer.invoke('spaces:captureFromMuse', sendToFeishu),
+  importHtmlSpace: (sendToFeishu?: boolean) => ipcRenderer.invoke('spaces:importHtml', sendToFeishu),
+  sendSpaceToFeishu: (spaceId: string, mode: 'link' | 'pdf') =>
+    ipcRenderer.invoke('spaces:sendToFeishu', spaceId, mode),
+  deleteSpace: (spaceId: string) => ipcRenderer.invoke('spaces:delete', spaceId),
+  openMuseSpaceCard: (domId: string) => ipcRenderer.invoke('spaces:openCardInMuse', domId),
+
+  // Generated Markdown Documents (.md)
+  listMdDocs: () => ipcRenderer.invoke('mddocs:list'),
+  readMdDoc: (docId: string) => ipcRenderer.invoke('mddocs:read', docId),
+  importMdDoc: (sendToFeishu?: boolean) => ipcRenderer.invoke('mddocs:import', sendToFeishu),
+  sendMdDocToFeishu: (docId: string, mode?: 'file' | 'text') =>
+    ipcRenderer.invoke('mddocs:sendToFeishu', docId, mode),
+  deleteMdDoc: (docId: string) => ipcRenderer.invoke('mddocs:delete', docId),
+  openMuseMdCard: (domId: string) => ipcRenderer.invoke('mddocs:openCardInMuse', domId),
+
   // Event subscriptions from Main Process
   onEvent: (channel: string, cb: (payload: unknown) => void) => {
     const listener = (_ev: Electron.IpcRendererEvent, payload: unknown) => cb(payload);

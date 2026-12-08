@@ -11,6 +11,7 @@ import { DetectedCli, scanCliModels, scanLocalClis } from './cliScanner';
 import { FeishuBridge } from './feishuBridge';
 import { QuotaManager } from './quotaManager';
 import { formatPresetCliSummary, matchCustomPresetByTask } from './roleRecommender';
+import { MdDocManager, PublishedMdDoc, PublishedSpace, SpaceManager } from './spaceManager';
 import { FmcState, FmcStore, OpenQuestionItem, ResearchNoteItem } from './store';
 import { WorkflowManager } from './workflowManager';
 
@@ -291,6 +292,14 @@ ${openQuestionsBlock}
      - 读取当前页面快照：\`GET ${baseUrl}/api/v1/browser/snapshot?target=default|feishu\`
      - 点击 / 输入 / 按键 / 滚动：\`POST ${baseUrl}/api/v1/browser/act\` Body: \`{"target": "default" | "feishu", "action": "click" | "fill" | "press" | "scroll", "targetId": "b1", "text": "输入内容"}\`
      - 飞书后台零泄密辅助操作（由本机内核在后台代填 JSON 与托管连接，你全程零接触任何密钥）：\`POST ${baseUrl}/api/v1/browser/feishu-assist\` Body: \`{"op": "status" | "fill_permission_json" | "sync_local_bridge"}\`
+19. **【交互空间（HTML）与 Markdown 文档（MD）双端直达发布】**：
+   - 当你为用户制作了「空间」或单页交互式 HTML 学习指南/看板/报告时，请同时调用：
+     \`POST ${baseUrl}/api/v1/spaces/publish\`
+     Body: \`{"title": "空间标题", "summary": "2~3句核心要点摘要", "html": "完整单页HTML代码", "sendToFeishu": true, "alsoSendPdf": false}\`
+   - 当你生成了 **Markdown 文档（\`.md\` 精读笔记 / 准备单 / 报告）** 或完成了后台自主思考提炼时，请调用：
+     \`POST ${baseUrl}/api/v1/docs/save\`
+     Body: \`{"title": "文档标题", "summary": "2~3句核心结论摘要", "content": "完整 Markdown 正文", "sendToFeishu": true}\`
+   - MuseDeck 会把文档自动收录到桌面端右侧「Markdown 文档 (MD)」专栏，并把摘要与 \`.md\` 原文件直接推送到用户手机飞书！
 
 ## 5. 标准闭环流程（省预算 + 递进式完善 + ABCD 清晰交互）
 1. **先定项目归属（A/B）**：收到需求后，先查 \`GET /api/v1/projects\` 和 \`GET /api/v1/clis?goal=需求摘要\`，调 \`propose-project\` 请用户选 \`A\`（采用该项目）或 \`B\`（放入默认总控台）；
@@ -308,7 +317,11 @@ export class ControlServer {
   private benchmarks: BenchmarkManager;
   private quotas: QuotaManager;
   private localBrowser?: LocalBrowserController;
+  private spaces?: SpaceManager;
+  private mdDocs?: MdDocManager;
   private onStateChanged: () => void;
+  private onSpacePublished?: (space: PublishedSpace) => void;
+  private onMdDocPublished?: (doc: PublishedMdDoc) => void;
   private onProactivePush?: (payload: {
     text: string;
     questionId?: string;
@@ -335,7 +348,11 @@ export class ControlServer {
       images?: string[];
     }) => void,
     localBrowser?: LocalBrowserController,
-    onFeishuOptionsPushed?: (options: string[]) => void
+    onFeishuOptionsPushed?: (options: string[]) => void,
+    spaces?: SpaceManager,
+    onSpacePublished?: (space: PublishedSpace) => void,
+    mdDocs?: MdDocManager,
+    onMdDocPublished?: (doc: PublishedMdDoc) => void
   ) {
     this.store = store;
     this.runner = runner;
@@ -347,6 +364,10 @@ export class ControlServer {
     this.onProactivePush = onProactivePush;
     this.localBrowser = localBrowser;
     this.onFeishuOptionsPushed = onFeishuOptionsPushed;
+    this.spaces = spaces;
+    this.onSpacePublished = onSpacePublished;
+    this.mdDocs = mdDocs;
+    this.onMdDocPublished = onMdDocPublished;
   }
 
   start(): Promise<number> {
@@ -562,8 +583,54 @@ export class ControlServer {
       return;
     }
 
-    // Authenticated media proxy reusing persist:muse session cookies (for Muse-generated images/videos)
+    // Public interactive HTML Space viewer (protected by per-space unguessable key ?k=...)
     const expectedToken = this.store.getState().controlApi.token;
+    if (req.method === 'GET' && pathname.startsWith('/s/')) {
+      const rest = pathname.slice(3).replace(/^\/+/, '');
+      const parts = rest.split('/');
+      const spaceId = decodeURIComponent(parts[0] || '');
+      const sub = parts[1] || '';
+      const keyParam = parsed.searchParams.get('k') || '';
+      const tokenParam = parsed.searchParams.get('token') || '';
+      const bypass = tokenParam === expectedToken;
+
+      if (!this.spaces || !spaceId) {
+        res.writeHead(404);
+        res.end('Space not found');
+        return;
+      }
+
+      if (sub === 'preview.png') {
+        const sp = this.spaces.getSpace(spaceId);
+        if (!sp || (!bypass && sp.key !== keyParam) || !sp.previewPngPath || !fs.existsSync(sp.previewPngPath)) {
+          res.writeHead(404);
+          res.end('Preview not found');
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'image/png',
+          'Cache-Control': 'private, max-age=3600',
+          'Access-Control-Allow-Origin': '*'
+        });
+        res.end(fs.readFileSync(sp.previewPngPath));
+        return;
+      }
+
+      const found = this.spaces.verifyAndReadHtml(spaceId, keyParam, bypass);
+      if (!found) {
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('空间链接无效或口令错误');
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'private, max-age=600'
+      });
+      res.end(found.html);
+      return;
+    }
+
+    // Authenticated media proxy reusing persist:muse session cookies (for Muse-generated images/videos)
     if (req.method === 'GET' && pathname === '/api/v1/muse-media') {
       const tokenParam = parsed.searchParams.get('token') || '';
       const targetUrl = parsed.searchParams.get('url') || '';
@@ -608,6 +675,137 @@ export class ControlServer {
         s.muse.tunnelVerified = true;
       });
       this.onStateChanged();
+    }
+
+    if (req.method === 'GET' && pathname === '/api/v1/spaces') {
+      const st = this.store.getState();
+      const port = st.controlApi.port || 18787;
+      const tunnelUrl = st.controlApi.tunnelUrl || '';
+      const list = (this.spaces?.listSpaces() || []).map((sp) => ({
+        ...sp,
+        localUrl: this.spaces!.buildLocalUrl(sp, port),
+        publicUrl: this.spaces!.buildPublicUrl(sp, tunnelUrl),
+        previewUrl: sp.previewPngPath
+          ? `http://127.0.0.1:${port}/s/${encodeURIComponent(sp.id)}/preview.png?k=${encodeURIComponent(sp.key)}`
+          : ''
+      }));
+      this.sendJson(res, 200, { spaces: list });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/v1/spaces/publish') {
+      if (!this.spaces) {
+        this.sendJson(res, 503, { error: 'SpaceManager is not initialized' });
+        return;
+      }
+      const body = await this.readBody(req);
+      const rawHtml = typeof body.html === 'string' ? body.html.trim() : '';
+      const htmlPath = typeof body.htmlPath === 'string' ? body.htmlPath.trim() : '';
+      const title = typeof body.title === 'string' ? body.title.trim() : '';
+      const summary = typeof body.summary === 'string' ? body.summary.trim() : '';
+      const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : undefined;
+      const sendToFeishu = body.sendToFeishu !== false;
+      const alsoSendPdf = body.alsoSendPdf === true;
+
+      let space: PublishedSpace;
+      if (rawHtml) {
+        space = await this.spaces.publishHtml({ title, html: rawHtml, summary, projectId });
+      } else if (htmlPath && this.isPathAllowed(htmlPath) && fs.existsSync(htmlPath)) {
+        space = await this.spaces.publishFromFile(htmlPath, { title, summary, projectId });
+      } else {
+        this.sendJson(res, 400, { error: 'Missing required field: html (or allowed htmlPath)' });
+        return;
+      }
+
+      const st = this.store.getState();
+      const port = st.controlApi.port || 18787;
+      const tunnelUrl = st.controlApi.tunnelUrl || '';
+      const localUrl = this.spaces.buildLocalUrl(space, port);
+      const publicUrl = this.spaces.buildPublicUrl(space, tunnelUrl);
+      this.onSpacePublished?.(space);
+
+      let sentToFeishu = false;
+      let sentPdf = false;
+      const chatId = st.feishu.lastChatId || '';
+      if (sendToFeishu && chatId && this.feishu.getStatus().state === 'connected') {
+        const lines = [
+          `✨ 【Muse 交互空间已就绪】《${space.title}》`,
+          summary ? summary : '',
+          publicUrl
+            ? `\n🌐 手机点开直接交互浏览（完整保留切换/筛选/按钮功能）：\n${publicUrl}\n（提示：保持电脑 MuseDeck 在线即可随时打开互动）`
+            : '\n⚠️ 当前未检测到公网隧道，已为你转为离线静态 PDF 附件推送（注：静态 PDF 不含互动按钮，开启公网后即可在手机直接交互）。'
+        ].filter(Boolean);
+        sentToFeishu = await this.feishu.sendText(chatId, lines.join('\n'));
+        if (space.previewPngPath && fs.existsSync(space.previewPngPath)) {
+          await this.feishu.sendImage(chatId, space.previewPngPath);
+        }
+        if (alsoSendPdf || !publicUrl) {
+          const pdfPath = await this.spaces.exportPdf(space.id);
+          if (pdfPath && fs.existsSync(pdfPath)) {
+            await this.feishu.sendFile(chatId, pdfPath);
+            sentPdf = true;
+          }
+        }
+        if (sentToFeishu) this.lastFeishuPushAt = Date.now();
+      }
+
+      this.sendJson(res, 200, {
+        ok: true,
+        space,
+        localUrl,
+        publicUrl,
+        sentToFeishu,
+        sentPdf
+      });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/v1/docs') {
+      this.sendJson(res, 200, { docs: this.mdDocs?.listDocs() || [] });
+      return;
+    }
+
+    if (req.method === 'POST' && (pathname === '/api/v1/docs/save' || pathname === '/api/v1/docs/publish')) {
+      if (!this.mdDocs) {
+        this.sendJson(res, 503, { error: 'MdDocManager is not initialized' });
+        return;
+      }
+      const body = await this.readBody(req);
+      const title = typeof body.title === 'string' ? body.title.trim() : '';
+      const content = typeof body.content === 'string' ? body.content.trim() : '';
+      const mdPath = typeof body.mdPath === 'string' ? body.mdPath.trim() : '';
+      const summary = typeof body.summary === 'string' ? body.summary.trim() : '';
+      const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : undefined;
+      const sendToFeishu = body.sendToFeishu !== false;
+
+      let doc: PublishedMdDoc;
+      if (content) {
+        doc = this.mdDocs.publishMarkdown({ title, content, summary, projectId, source: 'muse_api' });
+      } else if (mdPath && this.isPathAllowed(mdPath) && fs.existsSync(mdPath)) {
+        doc = this.mdDocs.publishFromFile(mdPath, { title, summary, projectId, source: 'muse_api' });
+      } else {
+        this.sendJson(res, 400, { error: 'Missing required field: content (or allowed mdPath)' });
+        return;
+      }
+      this.onMdDocPublished?.(doc);
+
+      let sentToFeishu = false;
+      const st = this.store.getState();
+      const chatId = st.feishu.lastChatId || '';
+      if (sendToFeishu && chatId && this.feishu.getStatus().state === 'connected') {
+        const msg = [
+          `📝 【Muse 新生成 Markdown 文档】《${doc.title}》`,
+          summary ? summary : doc.excerpt,
+          '（完整 .md 文档已附在下方，同时已收录到电脑端 MuseDeck 右侧「Markdown 文档」栏）'
+        ].join('\n');
+        sentToFeishu = await this.feishu.sendText(chatId, msg);
+        if (fs.existsSync(doc.mdPath)) {
+          await this.feishu.sendFile(chatId, doc.mdPath);
+        }
+        if (sentToFeishu) this.lastFeishuPushAt = Date.now();
+      }
+      this.sendJson(res, 200, { ok: true, doc, sentToFeishu });
+      return;
     }
 
     if (req.method === 'GET' && pathname === '/api/v1/clis') {
@@ -1571,7 +1769,19 @@ export class ControlServer {
         content,
         ''
       ].filter((line) => line !== '');
-      fs.writeFileSync(savedFilePath, mdLines.join('\n'), 'utf-8');
+      const mdText = mdLines.join('\n');
+      fs.writeFileSync(savedFilePath, mdText, 'utf-8');
+      if (this.mdDocs) {
+        const publishedDoc = this.mdDocs.publishMarkdown({
+          title,
+          content: mdText,
+          summary,
+          projectId: proj?.id,
+          source: 'research',
+          existingFilePath: savedFilePath
+        });
+        this.onMdDocPublished?.(publishedDoc);
+      }
 
       const note: ResearchNoteItem = {
         id: `res-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
