@@ -9,6 +9,7 @@ import {
   ExternalLink,
   FolderOpen,
   Globe,
+  HelpCircle,
   KeyRound,
   Loader2,
   RefreshCw,
@@ -81,6 +82,7 @@ export const PublicAccessPanel: React.FC<PublicAccessPanelProps> = ({
   const [verifying, setVerifying] = useState(false);
   const [verifyRes, setVerifyRes] = useState<PublicTunnelVerifyResult | null>(null);
   const [customSavedTip, setCustomSavedTip] = useState('');
+  const [showTsTooltip, setShowTsTooltip] = useState(false);
 
   useEffect(() => {
     if (tunnelStatus.url) {
@@ -296,8 +298,43 @@ export const PublicAccessPanel: React.FC<PublicAccessPanelProps> = ({
         <section className="rounded-2xl border border-[#eaecef] bg-white p-4 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <div className="text-[13.5px] font-semibold text-[#111827]">
-                内置 Tailscale Funnel 永久 443 隧道（免云服务器 · 免装客户端）
+              <div className="flex items-center gap-1.5 text-[13.5px] font-semibold text-[#111827]">
+                <span>内置 Tailscale Funnel 永久 443 隧道（免云服务器 · 免装客户端）</span>
+                <div
+                  className="relative inline-flex items-center"
+                  onMouseEnter={() => setShowTsTooltip(true)}
+                  onMouseLeave={() => setShowTsTooltip(false)}
+                >
+                  <button
+                    type="button"
+                    onClick={() => setShowTsTooltip((v) => !v)}
+                    className="rounded-full p-0.5 text-[#71717a] transition-colors hover:bg-[#f4f4f5] hover:text-[#111827]"
+                    title="查看 Tailscale 443 新手配置教程"
+                  >
+                    <HelpCircle className="h-4 w-4" />
+                  </button>
+                  {showTsTooltip && (
+                    <div className="absolute left-0 top-full z-40 mt-2 w-80 rounded-2xl border border-[#27272a] bg-[#18181b] p-4 text-[11.5px] font-normal leading-relaxed text-zinc-200 shadow-2xl">
+                      <div className="mb-2 text-[12px] font-bold text-white">
+                        Tailscale 443 零配置新手教程（免费永久域名）
+                      </div>
+                      <ol className="list-decimal space-y-1.5 pl-4">
+                        <li>
+                          无需安装官方 Tailscale 客户端，直接点击下方 <b>「一键启动 Tailscale 永久 443 域名」</b>；
+                        </li>
+                        <li>
+                          软件会自动弹出授权页，用 Google / GitHub / Apple / Microsoft 账号登录并点 <b>Connect</b>；
+                        </li>
+                        <li>
+                          若提示需开启 HTTPS 或 Funnel，在 Tailscale 后台点一下 <b>Enable HTTPS</b> 与 <b>Enable Funnel</b>（仅首次需要，之后永久自动生效）；
+                        </li>
+                        <li>
+                          上线后会获得固定的 <code className="text-emerald-300">https://fmc-hub.xxx.ts.net</code> 域名，点击下方 <b>「测试连通性」</b> 看到绿色 200 即大功告成！
+                        </li>
+                      </ol>
+                    </div>
+                  )}
+                </div>
               </div>
               <div className="mt-0.5 text-[11.5px] text-[#71717a]">
                 一次免费网页授权即可获得永久不变的 <code className="font-mono">https://...ts.net</code> 公网域名

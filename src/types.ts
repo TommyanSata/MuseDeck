@@ -210,19 +210,7 @@ export interface CliUserConfig {
   extraArgs: string;
 }
 
-export interface FeishuConfig {
-  appId: string;
-  appSecret: string;
-  verified: boolean;
-  verifiedAppId?: string;
-  verifiedAt?: string;
-  lastChatId?: string;
-  lastSenderOpenId?: string;
-  lastPingMessage?: string;
-  allowOpenIds: string[];
-}
-
-export type MobileAccessMode = 'mobile_web' | 'feishu' | 'both';
+export type MobileAccessMode = 'mobile_web';
 
 export interface MobilePairedDevice {
   id: string;
@@ -319,6 +307,136 @@ export interface ProjectGroup {
   updatedAt: string;
 }
 
+export type OrgDecisionMode = 'smart' | 'habit' | 'custom';
+export type OrgMemberKind = 'user' | 'muse' | 'cli';
+export type OrgMemberStatus = 'idle' | 'busy' | 'error';
+
+export interface OrgMember {
+  id: string;
+  kind: OrgMemberKind;
+  nickname: string;
+  cliId?: string;
+  model?: string;
+  reasoningEffort?: ReasoningEffort;
+  persona: string;
+  avatarColor: string;
+  departmentId?: string;
+  isDepartmentLead?: boolean;
+  status: OrgMemberStatus;
+  currentTaskSummary?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type OrgDepartmentLeadMode = 'cli_lead' | 'muse_direct';
+
+export interface OrgDepartment {
+  id: string;
+  name: string;
+  description: string;
+  leadMode: OrgDepartmentLeadMode;
+  leadMemberId?: string;
+  groupId: string;
+  memberIds: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type OrgChatGroupKind = 'project' | 'department' | 'member_dm';
+
+export interface OrgChatGroup {
+  id: string;
+  kind: OrgChatGroupKind;
+  name: string;
+  description: string;
+  projectId?: string;
+  repoPath: string;
+  departmentId?: string;
+  memberIds: string[];
+  excludedMemberIds?: string[];
+  status: 'idle' | 'pending_confirm' | 'active';
+  lastMessagePreview: string;
+  lastMessageAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrgProposedMember {
+  tempId: string;
+  existingMemberId?: string;
+  nickname: string;
+  cliId: string;
+  model: string;
+  reasoningEffort: ReasoningEffort;
+  persona: string;
+  departmentId?: string;
+  isDepartmentLead?: boolean;
+  taskBrief: string;
+  reason: string;
+}
+
+export interface OrgRosterProposal {
+  proposalId: string;
+  taskTitle: string;
+  taskPrompt: string;
+  decisionMode: OrgDecisionMode;
+  groupAction: 'create_new' | 'use_existing';
+  targetGroupName: string;
+  targetGroupId?: string;
+  repoPath?: string;
+  members: OrgProposedMember[];
+  status: 'pending' | 'confirmed' | 'cancelled';
+  habitHint?: string;
+  createdAt: string;
+  confirmedAt?: string;
+}
+
+export interface OrgChatMessage {
+  id: string;
+  groupId: string;
+  senderId: string;
+  senderName: string;
+  senderKind: OrgMemberKind;
+  kind: 'chat' | 'dispatch' | 'ack' | 'report' | 'roster_proposal' | 'file_share' | 'system';
+  content: string;
+  replyToMessageId?: string;
+  replyToSenderName?: string;
+  replyToSnippet?: string;
+  mentions: Array<{ memberId: string; displayName: string }>;
+  rosterProposal?: OrgRosterProposal;
+  taskId?: string;
+  sharedFileIds?: string[];
+  createdAt: string;
+}
+
+export interface OrgSharedFile {
+  id: string;
+  groupId: string;
+  kind: 'space' | 'markdown' | 'handoff' | 'artifact' | 'other';
+  title: string;
+  summary?: string;
+  filePath: string;
+  relPath?: string;
+  spaceId?: string;
+  docId?: string;
+  sizeBytes: number;
+  sourceMemberId: string;
+  sourceMemberName: string;
+  createdAt: string;
+}
+
+export interface OrgHabitRecord {
+  id: string;
+  taskCategory: string;
+  preferredCliId: string;
+  preferredModel: string;
+  preferredNickname: string;
+  preferredEffort: ReasoningEffort;
+  departmentId?: string;
+  weight: number;
+  updatedAt: string;
+}
+
 export interface CliSessionThread {
   id: string;
   projectId: string;
@@ -360,7 +478,7 @@ export interface AggregatedMessage {
   id: string;
   projectId: string;
   sessionId?: string;
-  source: 'user' | 'muse' | 'feishu' | 'cli' | 'system';
+  source: 'user' | 'muse' | 'cli' | 'system';
   agentId?: CliId;
   model?: string;
   role: 'directive' | 'output' | 'error' | 'summary';
@@ -427,25 +545,6 @@ export interface CliPresetGroup {
   updatedAt: string;
 }
 
-export interface FeishuLiveGuideState {
-  url: string;
-  loggedIn: boolean;
-  detectedAppId: string;
-  hasBotCapability: boolean;
-  onAuthPage: boolean;
-  permissionsImported?: boolean;
-  onBaseInfoPage: boolean;
-  onEventPage: boolean;
-  subscriptionEditExpanded: boolean;
-  longConnectionSaved: boolean;
-  receiveEventAdded: boolean;
-  onVersionPage: boolean;
-  versionPublished: boolean;
-  openModalKind?: 'create_app' | 'import_json' | 'create_version' | null;
-  activeTargetHint: string;
-  spotlightEnabled: boolean;
-}
-
 export interface FmcState {
   onboardingCompleted: boolean;
   lastSeenAppVersion?: string;
@@ -455,7 +554,6 @@ export interface FmcState {
   cliPresets?: CliPresetGroup[];
   settings?: AppSettings;
   workflow?: WorkflowConfig;
-  feishu: FeishuConfig;
   mobile?: MobileConfig;
   muse: MuseConfig;
   controlApi: ControlApiConfig;
@@ -467,19 +565,14 @@ export interface FmcState {
   modelProfiles?: Record<string, ModelCapabilityProfile>;
   cliUpdatesCache?: Record<string, { latestVersion: string; checkedAt: string }>;
   messages: AggregatedMessage[];
-}
-
-export interface FeishuStatusEvent {
-  state: 'disconnected' | 'connecting' | 'connected' | 'error';
-  connectedAppId?: string;
-  message?: string;
-  verified?: boolean;
-  lastPing?: {
-    text: string;
-    senderOpenId: string;
-    chatId: string;
-    receivedAt: string;
-  };
+  orgDecisionMode?: OrgDecisionMode;
+  orgMembers?: OrgMember[];
+  orgDepartments?: OrgDepartment[];
+  orgGroups?: OrgChatGroup[];
+  orgMessages?: OrgChatMessage[];
+  orgSharedFiles?: OrgSharedFile[];
+  orgHabits?: OrgHabitRecord[];
+  pendingMuseProposal?: OrgRosterProposal | null;
 }
 
 export interface EmbeddedBrowserBounds {
@@ -537,21 +630,21 @@ export interface MuseActivityTrace {
   steps: MuseActivityStep[];
 }
 
-export interface FeishuSetupCheckResult {
-  hasCredentials: boolean;
-  credentialsValid: boolean;
-  botEnabled: boolean;
-  botName?: string;
-  wsConnected: boolean;
-  messageVerified: boolean;
-  error?: string;
-}
-
 export interface MuseChatAction {
   id: string;
   label: string;
   thumb?: string;
   kind: 'option' | 'approve' | 'danger' | 'action';
+}
+
+export interface MusePodcastCard {
+  id: string;
+  title: string;
+  subtitle?: string;
+  durationText?: string;
+  coverUrl?: string;
+  audioUrl?: string;
+  podcastId?: string;
 }
 
 export interface MuseChatMessage {
@@ -566,6 +659,27 @@ export interface MuseChatMessage {
   hasInteractiveCard?: boolean;
   spaceCard?: { id: string; title: string };
   mdCard?: { id: string; title: string };
+  podcastCard?: MusePodcastCard;
+}
+
+export interface PublishedPodcastItem {
+  id: string;
+  key: string;
+  title: string;
+  subtitle?: string;
+  summary?: string;
+  durationText?: string;
+  durationSec?: number;
+  mimeType: string;
+  audioPath: string;
+  coverPath?: string;
+  sourceUrl?: string;
+  projectId?: string;
+  source?: 'muse_capture' | 'muse_download' | 'muse_api' | 'import';
+  createdAt: string;
+  localUrl: string;
+  publicUrl: string;
+  coverUrl: string;
 }
 
 export interface PublishedMdDocItem {
@@ -608,23 +722,6 @@ export interface MuseExtensionStatus {
   profileDir?: string;
   version?: string;
   executablePath?: string;
-}
-
-export interface FeishuAutoStepReport {
-  step: string;
-  status: 'ok' | 'warn' | 'manual';
-  detail: string;
-}
-
-export interface FeishuAutoPilotResult {
-  ok: boolean;
-  needLogin?: boolean;
-  appId?: string;
-  appSecret?: string;
-  completedSteps: string[];
-  stepReport?: FeishuAutoStepReport[];
-  nextManualHint?: string;
-  message: string;
 }
 
 export interface AppUpdateCheckResult {

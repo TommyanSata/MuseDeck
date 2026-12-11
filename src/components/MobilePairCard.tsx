@@ -20,13 +20,11 @@ import { FmcState, MobilePairingInfo } from '../types';
 interface MobilePairCardProps {
   state: FmcState;
   compact?: boolean;
-  onSwitchToFeishu?: () => void;
 }
 
 export const MobilePairCard: React.FC<MobilePairCardProps> = ({
   state,
-  compact = false,
-  onSwitchToFeishu
+  compact = false
 }) => {
   const [info, setInfo] = useState<MobilePairingInfo | null>(null);
   const [loading, setLoading] = useState(true);
@@ -408,7 +406,7 @@ export const MobilePairCard: React.FC<MobilePairCardProps> = ({
           <div className="space-y-4">
             <div>
               <div className="text-[13.5px] font-semibold text-[#111827]">
-                30 秒变身独立手机 App（零飞书配置 · iOS 零自签 · 免 VPN）
+                30 秒变身独立手机 App（零额外配置 · iOS 零自签 · 免 VPN）
               </div>
               <p className="mt-1 text-[12px] leading-relaxed text-[#71717a]">
                 你的电脑负责代理连接海外 Meta Muse，手机直接连回你自己的电脑，因此在国内 5G / Wi-Fi 下无需给手机挂 VPN 即可顺畅指挥！
@@ -450,22 +448,6 @@ export const MobilePairCard: React.FC<MobilePairCardProps> = ({
                 </div>
               </li>
             </ol>
-          </div>
-
-          <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-[11.5px] leading-relaxed text-amber-950">
-            <div className="font-semibold">💡 什么时候建议一并开启「飞书机器人」？</div>
-            <div className="mt-0.5 text-amber-900">
-              如果你希望 Muse 半夜自主思考或长任务完工时，在手机锁屏状态收到<strong>国内厂商级必达强提醒</strong>，可以点击上方切换到「飞书机器人」作为辅助推送通道（两者完全兼容，可同时使用）。
-            </div>
-            {onSwitchToFeishu && (
-              <button
-                type="button"
-                onClick={onSwitchToFeishu}
-                className="mt-2 inline-flex items-center gap-1 rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-950 hover:bg-amber-100"
-              >
-                去配置飞书作为备选 / 强提醒通道 →
-              </button>
-            )}
           </div>
         </div>
       )}

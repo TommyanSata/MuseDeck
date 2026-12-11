@@ -12,6 +12,7 @@ import {
   ExternalLink,
   FileText,
   Globe,
+  Headphones,
   HelpCircle,
   Layers,
   Lightbulb,
@@ -22,23 +23,26 @@ import {
   PanelRight,
   Plus,
   Radio,
+  Reply,
   Send,
   Smartphone,
   Sparkles,
   Square,
   Terminal,
   Trash2,
+  Users,
   X,
   XCircle
 } from 'lucide-react';
 import {
   DetectedCli,
-  FeishuStatusEvent,
   FmcState,
   MuseActivityTrace,
   MuseChatMessage,
+  OrgChatGroup,
   PermissionLevel,
   PublishedMdDocItem,
+  PublishedPodcastItem,
   PublishedSpaceItem,
   TunnelStatusEvent,
   WorkflowRunState
@@ -46,12 +50,14 @@ import {
 import { EmbeddedBrowserSlot } from './EmbeddedBrowserSlot';
 import { MobilePairCard } from './MobilePairCard';
 import { MusePixelStage } from './MusePixelStage';
+import { parseInlineAndMultilineOptions } from './OrgAvatar';
 import { PermissionMenu } from './PermissionMenu';
+import { PodcastPlayerCard } from './PodcastPlayerCard';
+import { RosterConfirmCard } from './RosterConfirmCard';
 
 interface MuseChatViewProps {
   state: FmcState;
   clis: DetectedCli[];
-  feishuStatus: FeishuStatusEvent;
   tunnelStatus: TunnelStatusEvent;
   workflowStatus: WorkflowRunState | null;
   onChangePermission: (level: PermissionLevel) => Promise<void>;
@@ -59,6 +65,9 @@ interface MuseChatViewProps {
   copiedBrief: boolean;
   onNavigateBridge: () => void;
   onNavigateClis: () => void;
+  onStateChange?: (next: FmcState) => void;
+  onOpenOrgGroup?: (group: OrgChatGroup) => void;
+  isPopout?: boolean;
 }
 
 const QUICK_PROMPTS = [
@@ -312,14 +321,16 @@ const ChatRichBody: React.FC<{
 export const MuseChatView: React.FC<MuseChatViewProps> = ({
   state,
   clis,
-  feishuStatus,
   tunnelStatus,
   workflowStatus,
   onChangePermission,
   onCopyBrief,
   copiedBrief,
   onNavigateBridge,
-  onNavigateClis
+  onNavigateClis,
+  onStateChange,
+  onOpenOrgGroup,
+  isPopout = false
 }) => {
   const [viewMode, setViewMode] = useState<'native' | 'web'>('native');
   const [showInspector, setShowInspector] = useState(true);
@@ -360,6 +371,10 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
   const [syncingBrief, setSyncingBrief] = useState(false);
   const [syncTip, setSyncTip] = useState('');
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const [replyingTo, setReplyingTo] = useState<{ role: 'user' | 'muse'; snippet: string } | null>(null);
+  const [multiOptionPicks, setMultiOptionPicks] = useState<Record<string, string>>({});
+  const [approvingPerm, setApprovingPerm] = useState(false);
+  const [proposingGroup, setProposingGroup] = useState(false);
   const [copiedDomain, setCopiedDomain] = useState(false);
   const [addingQuestion, setAddingQuestion] = useState(false);
   const [newQuestionText, setNewQuestionText] = useState(() => {
@@ -373,13 +388,14 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
   const [expandedCapsules, setExpandedCapsules] = useState<Record<number, boolean>>({});
   const [spaces, setSpaces] = useState<PublishedSpaceItem[]>([]);
   const [previewSpace, setPreviewSpace] = useState<PublishedSpaceItem | null>(null);
-  const [spaceBusyId, setSpaceBusyId] = useState('');
   const [spaceTip, setSpaceTip] = useState('');
   const [capturingSpace, setCapturingSpace] = useState(false);
   const [mdDocs, setMdDocs] = useState<PublishedMdDocItem[]>([]);
   const [readingMdDoc, setReadingMdDoc] = useState<{ doc: PublishedMdDocItem; content: string } | null>(null);
-  const [mdBusyId, setMdBusyId] = useState('');
   const [mdTip, setMdTip] = useState('');
+  const [podcasts, setPodcasts] = useState<PublishedPodcastItem[]>([]);
+  const [playingPodcastModal, setPlayingPodcastModal] = useState<PublishedPodcastItem | null>(null);
+  const [capturingPodcast, setCapturingPodcast] = useState(false);
   const [activity, setActivity] = useState<MuseActivityTrace | null>(null);
   const [activityExpanded, setActivityExpanded] = useState(true);
   const [activityNow, setActivityNow] = useState(() => Date.now());
@@ -562,6 +578,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
   useEffect(() => {
     void window.fmc.listSpaces().then(setSpaces).catch(() => {});
     void window.fmc.listMdDocs().then(setMdDocs).catch(() => {});
+    void window.fmc.listPodcasts().then(setPodcasts).catch(() => {});
     const offSpaces = window.fmc.onEvent('spaces:updated', (payload) => {
       if (Array.isArray(payload)) {
         setSpaces(payload as PublishedSpaceItem[]);
@@ -572,9 +589,15 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
         setMdDocs(payload as PublishedMdDocItem[]);
       }
     });
+    const offPod = window.fmc.onEvent('podcasts:updated', (payload) => {
+      if (Array.isArray(payload)) {
+        setPodcasts(payload as PublishedPodcastItem[]);
+      }
+    });
     return () => {
       offSpaces();
       offMd();
+      offPod();
     };
   }, []);
 
@@ -607,7 +630,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
   }, [newQuestionText]);
 
   useEffect(() => {
-    if (viewMode === 'native') {
+    if (viewMode === 'native' && !isPopout) {
       void window.fmc.hideEmbeddedViews();
     }
     const poll = async () => {
@@ -638,19 +661,26 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
   }, [viewMode]);
 
   const sendText = async (raw: string, clearComposer = false) => {
-    const text = raw.trim();
-    if (!text || sending) return;
+    const clean = raw.trim();
+    if (!clean || sending) return;
+    const quotePrefix =
+      clearComposer && replyingTo
+        ? `【回复 ${replyingTo.role === 'muse' ? 'Muse' : '我'}：「${replyingTo.snippet}」】\n`
+        : '';
+    const text = `${quotePrefix}${clean}`;
     if ((state.muse.unreadProactiveCount || 0) > 0) {
       void window.fmc.clearProactiveUnread();
     }
     if (clearComposer) {
       setInput('');
+      setReplyingTo(null);
       try {
         window.localStorage.removeItem('musedeck:muse-chat-draft');
       } catch {
         // ignore
       }
     }
+    setMultiOptionPicks({});
     setSending(true);
     setMessages((prev) => [...prev, { role: 'user', text }]);
     try {
@@ -663,6 +693,19 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
       }
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleLaunchGroupProposal = async (taskText: string) => {
+    const clean = taskText.trim();
+    if (!clean || proposingGroup) return;
+    setProposingGroup(true);
+    try {
+      const res = await window.fmc.orgProposeTeam({ taskPrompt: clean });
+      onStateChange?.(res.state);
+      setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 80);
+    } finally {
+      setProposingGroup(false);
     }
   };
 
@@ -720,8 +763,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
         initialUrl={state.muse.webUrl || 'https://muse.ai'}
         visible={true}
         presets={[
-          { label: 'Meta Muse', url: state.muse.webUrl || 'https://muse.ai' },
-          { label: '飞书网页版', url: 'https://www.feishu.cn/messenger/' }
+          { label: 'Meta Muse', url: state.muse.webUrl || 'https://muse.ai' }
         ]}
         headerRight={
           <div className="flex shrink-0 items-center gap-1.5">
@@ -731,21 +773,43 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                 if (capturingSpace) return;
                 setCapturingSpace(true);
                 try {
-                  const res = await window.fmc.captureMuseSpace(true);
+                  const res = await window.fmc.captureMuseSpace();
                   flashSpaceTip(res.message);
                 } finally {
                   setCapturingSpace(false);
                 }
               }}
               className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11.5px] font-medium text-indigo-800 transition-colors hover:bg-indigo-100 disabled:opacity-60"
-              title="捕获当前打开的 Muse 空间 HTML，生成手机可交互链接并推送飞书（若空间受跨域保护，点击空间内的下载图标也会自动接管）"
+              title="捕获当前打开的 Muse 空间 HTML，托管为桌面端与手机 /m 可交互空间（若空间受跨域保护，点击空间内的下载图标也会自动接管）"
             >
               {capturingSpace ? (
                 <Loader2 className="h-3 w-3 animate-spin" />
               ) : (
                 <Sparkles className="h-3 w-3" />
               )}
-              {spaceTip ? spaceTip.slice(0, 24) : '捕获空间发飞书'}
+              {spaceTip ? spaceTip.slice(0, 24) : '捕获交互空间'}
+            </button>
+            <button
+              disabled={capturingPodcast}
+              onClick={async () => {
+                if (capturingPodcast) return;
+                setCapturingPodcast(true);
+                try {
+                  const res = await window.fmc.captureMusePodcast();
+                  flashSpaceTip(res.message);
+                } finally {
+                  setCapturingPodcast(false);
+                }
+              }}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1 text-[11.5px] font-medium text-violet-800 transition-colors hover:bg-violet-100 disabled:opacity-60"
+              title="捕获当前对话中的 Muse 音频播客到本地（桌面与手机 /m 均可直接播放与倍速拖动）"
+            >
+              {capturingPodcast ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Headphones className="h-3 w-3" />
+              )}
+              捕获播客
             </button>
             <button
               onClick={async () => {
@@ -830,13 +894,31 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
             手机扫码
           </button>
 
-          <button
-            onClick={() => setViewMode('web')}
-            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] font-medium text-[#52525b] transition-colors hover:bg-[#f4f4f5] hover:text-[#111827]"
-          >
-            <Globe className="h-3.5 w-3.5" />
-            网页视图
-          </button>
+          {!isPopout && (
+            <>
+              <button
+                onClick={() => setViewMode('web')}
+                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] font-medium text-[#52525b] transition-colors hover:bg-[#f4f4f5] hover:text-[#111827]"
+              >
+                <Globe className="h-3.5 w-3.5" />
+                网页视图
+              </button>
+
+              <button
+                onClick={() =>
+                  void window.fmc.openPopoutWindow({
+                    kind: 'muse',
+                    title: 'Muse 总管 — MuseDeck'
+                  })
+                }
+                className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] font-medium text-[#52525b] transition-colors hover:bg-[#f4f4f5] hover:text-[#111827]"
+                title="在独立窗口打开 Muse 总管（可与多个群聊并排联动）"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                独立窗口
+              </button>
+            </>
+          )}
 
           <div className="mx-1 h-4 w-[1px] bg-[#eaecef]" />
 
@@ -859,17 +941,38 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
         {/* Center Conversation Stream */}
         <div className="flex min-w-0 flex-1 flex-col bg-white">
           {hasPendingPermission && (
-            <div className="flex shrink-0 items-center justify-between border-b border-amber-200/80 bg-amber-50/70 px-5 py-2 text-[12px] text-amber-900">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-200/80 bg-amber-50/80 px-5 py-2 text-[12px] text-amber-900">
               <span className="inline-flex items-center gap-2 font-medium">
                 <AlertTriangle className="h-3.5 w-3.5 text-amber-600" />
-                Muse 正在等待你确认外部站点访问权限，请切至网页视图点击「总是允许此站点」。
+                Muse 正在请求外部站点访问权限：可直接点击右侧「原生一键授权」或去网页确认。
               </span>
-              <button
-                onClick={() => setViewMode('web')}
-                className="rounded-lg bg-[#18181b] px-2.5 py-1 text-[11px] font-medium text-white hover:bg-[#27272a]"
-              >
-                去网页确认
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={approvingPerm}
+                  onClick={async () => {
+                    setApprovingPerm(true);
+                    try {
+                      const res = await window.fmc.autoClickMuseAlwaysAllow();
+                      setSyncTip(res.message);
+                      setTimeout(() => setSyncTip(''), 4000);
+                      if (res.ok) setHasPendingPermission(false);
+                    } finally {
+                      setApprovingPerm(false);
+                    }
+                  }}
+                  className="rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700 disabled:opacity-60"
+                >
+                  {approvingPerm ? '授权中...' : '原生一键授权（总是允许）'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('web')}
+                  className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100"
+                >
+                  去网页确认
+                </button>
+              </div>
             </div>
           )}
 
@@ -1124,10 +1227,72 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                           </div>
                         )}
 
-                        {m.audios && m.audios.length > 0 && (
-                          <div className="mt-2 space-y-1.5">
+                        {m.podcastCard && (() => {
+                          const pc = m.podcastCard!;
+                          const matchedPod =
+                            (pc.podcastId ? podcasts.find((p) => p.id === pc.podcastId) : undefined) ||
+                            podcasts.find(
+                              (p) =>
+                                p.title === pc.title ||
+                                (pc.title.length >= 6 &&
+                                  (p.title.includes(pc.title.slice(0, 10)) ||
+                                    pc.title.includes(p.title.slice(0, 10))))
+                            ) ||
+                            null;
+                          return (
+                            <div className={m.text ? 'mt-2.5' : ''}>
+                              <PodcastPlayerCard
+                                title={matchedPod?.title || pc.title}
+                                subtitle={matchedPod?.subtitle || pc.subtitle || '播客'}
+                                durationText={matchedPod?.durationText || pc.durationText}
+                                coverUrl={matchedPod?.coverUrl || pc.coverUrl}
+                                audioUrl={matchedPod?.localUrl || pc.audioUrl}
+                                onCaptureAudio={async () => {
+                                  const res = await window.fmc.captureMusePodcast({
+                                    domId: pc.id,
+                                    title: pc.title,
+                                    coverUrl: pc.coverUrl,
+                                    durationText: pc.durationText
+                                  });
+                                  if (res.ok && res.podcast) {
+                                    return {
+                                      ok: true,
+                                      audioUrl: res.podcast.localUrl,
+                                      coverUrl: res.podcast.coverUrl,
+                                      message: res.message
+                                    };
+                                  }
+                                  return { ok: false, message: res.message };
+                                }}
+                                onSaveToDisk={
+                                  matchedPod
+                                    ? async () => {
+                                        const r = await window.fmc.savePodcastToDisk(matchedPod.id);
+                                        if (r.message) flashSpaceTip(r.message);
+                                      }
+                                    : undefined
+                                }
+                                onOpenInMuse={() => {
+                                  setViewMode('web');
+                                  setTimeout(() => {
+                                    void window.fmc.openMusePodcastCard(pc.id);
+                                  }, 300);
+                                }}
+                              />
+                            </div>
+                          );
+                        })()}
+
+                        {!m.podcastCard && m.audios && m.audios.length > 0 && (
+                          <div className="mt-2 space-y-2">
                             {m.audios.map((au, idx) => (
-                              <audio key={idx} src={au.src} controls className="w-full" />
+                              <PodcastPlayerCard
+                                key={idx}
+                                title="Muse 音频简报"
+                                subtitle="播客"
+                                audioUrl={au.src}
+                                compact
+                              />
                             ))}
                           </div>
                         )}
@@ -1241,14 +1406,17 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                                       </button>
                                       <button
                                         type="button"
-                                        onClick={async () => {
-                                          const r = await window.fmc.sendSpaceToFeishu(matchedSp.id, 'link');
-                                          flashSpaceTip(r.message);
-                                        }}
+                                        onClick={() =>
+                                          openSendArtifactToCli({
+                                            kind: 'space',
+                                            id: matchedSp.id,
+                                            title: matchedSp.title
+                                          })
+                                        }
                                         className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11.5px] font-medium text-indigo-800 hover:bg-indigo-50"
                                       >
-                                        <Send className="h-3 w-3" />
-                                        发手机交互链接
+                                        <Terminal className="h-3 w-3" />
+                                        传给 CLI
                                       </button>
                                     </>
                                   ) : (
@@ -1259,7 +1427,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                                         onClick={async () => {
                                           setCapturingSpace(true);
                                           try {
-                                            const res = await window.fmc.captureMuseSpace(false);
+                                            const res = await window.fmc.captureMuseSpace();
                                             if (res.ok && res.space) {
                                               setPreviewSpace(res.space);
                                             } else {
@@ -1378,6 +1546,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                         (m.videos && m.videos.length > 0) ||
                         (m.audios && m.audios.length > 0) ||
                         (m.actions && m.actions.length > 0) ||
+                        m.podcastCard ||
                         m.hasInteractiveCard
                     );
 
@@ -1414,8 +1583,6 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                         systemCapsuleLabel = '✅ 已向 Muse 同步确认项目归属';
                       } else if (rawMsgText.startsWith('【用户已批准执行方案】') || rawMsgText.startsWith('【用户已选择 ')) {
                         systemCapsuleLabel = '✅ 已向 Muse 同步批准执行方案';
-                      } else if (rawMsgText.startsWith('【来自手机飞书的选项确认】')) {
-                        systemCapsuleLabel = '📱 已向 Muse 同步手机飞书选项确认';
                       } else if (rawMsgText.startsWith('【用户对项目归属提出修改】')) {
                         systemCapsuleLabel = '✏️ 已向 Muse 同步项目归属修改要求';
                       } else if (rawMsgText.startsWith('【用户对执行方案提出修改意见】')) {
@@ -1437,8 +1604,6 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                         rawMsgText.startsWith('【额度冷却结束')
                       ) {
                         systemCapsuleLabel = '⚡ 检测到 CLI 限额，已自动触发跨工具无缝接力 / 续跑';
-                      } else if (rawMsgText.startsWith('【飞书后台可视化导航代配任务')) {
-                        systemCapsuleLabel = '🤖 已委派 Muse 智能接管飞书配置（本地隐私护盾已开启 · 零密钥接触）';
                       }
                     } else if (
                       m.role === 'muse' &&
@@ -1478,9 +1643,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                       );
                     }
 
-                    // Strip hidden system instruction suffix on Feishu-forwarded user prompts so only clean user text shows
                     let displayUserText = m.text || '';
-                    let fromFeishuBadge = false;
                     let isStillSending = false;
                     if (m.role === 'user') {
                       if (/(\n+仍在发送中|\n+（⏳ 正在发送中\.\.\.）)\s*$/.test(displayUserText)) {
@@ -1489,50 +1652,75 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                           .replace(/(\n+仍在发送中|\n+（⏳ 正在发送中\.\.\.）)\s*$/, '')
                           .trim();
                       }
-                      if (/^【来自手机飞书的(?:新需求|消息)】/.test(displayUserText)) {
-                        fromFeishuBadge = true;
-                        displayUserText = displayUserText
-                          .replace(/^【来自手机飞书的(?:新需求|消息)】/, '')
-                          .replace(/^（飞书话题串\s*#[^）]+）/, '')
-                          .replace(/\n【附带飞书截图已同步粘贴[\s\S]*$/, '')
-                          .replace(/\n（(?:飞书沟通规范|请先调用|若这是联网查资料)[\s\S]*$/, '')
-                          .trim();
-                      }
                     }
 
-                    // Enable clickable A/B/C/D options on the latest Muse reply
+                    // Enable clickable A/B/C/D options across ALL consecutive bubbles in the latest Muse turn!
                     const isLatestMuseBubble =
                       m.role === 'muse' &&
-                      !messages.slice(i + 1).some((later) => later.role === 'muse');
+                      !messages.slice(i + 1).some((later) => later.role === 'user');
+                    const parsedBubbleQuestions =
+                      isLatestMuseBubble && m.text ? parseInlineAndMultilineOptions(m.text) : [];
+                    const totalTurnQuestions = isLatestMuseBubble
+                      ? messages
+                          .slice(
+                            Math.max(
+                              0,
+                              messages.reduce((lastU, cur, idx2) => (cur.role === 'user' ? idx2 + 1 : lastU), 0)
+                            )
+                          )
+                          .filter((x) => x.role === 'muse' && x.text)
+                          .reduce((acc, x) => acc + parseInlineAndMultilineOptions(x.text).length, 0)
+                      : 0;
 
                     return m.role === 'user' ? (
                       <div key={i} className="group flex items-start justify-end gap-2.5">
                         <div className="flex max-w-[78%] flex-col items-end gap-1">
                           <div className="flex items-center gap-1.5 px-1 text-[11px] text-[#8a8f98]">
                             {displayUserText && (
-                              <button
-                                type="button"
-                                onClick={() => void handleCopyMessage(i, displayUserText)}
-                                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] text-[#8a8f98] opacity-0 transition-all group-hover:opacity-100 hover:bg-[#f4f4f5] hover:text-[#111827]"
-                                title="复制消息"
-                              >
-                                {copiedIdx === i ? (
-                                  <Check className="h-3 w-3 text-emerald-600" />
-                                ) : (
-                                  <Copy className="h-3 w-3" />
-                                )}
-                                {copiedIdx === i ? '已复制' : '复制'}
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={proposingGroup}
+                                  onClick={() => void handleLaunchGroupProposal(displayUserText)}
+                                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] text-indigo-600 opacity-0 transition-all group-hover:opacity-100 hover:bg-indigo-50"
+                                  title="以这条任务发起项目群组建（步骤 1 & 2 组队确认）"
+                                >
+                                  <Users className="h-3 w-3" />
+                                  建群协同
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setReplyingTo({
+                                      role: 'user',
+                                      snippet: displayUserText.replace(/\s+/g, ' ').slice(0, 80)
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] text-[#8a8f98] opacity-0 transition-all group-hover:opacity-100 hover:bg-[#f4f4f5] hover:text-[#111827]"
+                                  title="单独引用回复此条消息"
+                                >
+                                  <Reply className="h-3 w-3" />
+                                  回复
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCopyMessage(i, displayUserText)}
+                                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] text-[#8a8f98] opacity-0 transition-all group-hover:opacity-100 hover:bg-[#f4f4f5] hover:text-[#111827]"
+                                  title="复制消息"
+                                >
+                                  {copiedIdx === i ? (
+                                    <Check className="h-3 w-3 text-emerald-600" />
+                                  ) : (
+                                    <Copy className="h-3 w-3" />
+                                  )}
+                                  {copiedIdx === i ? '已复制' : '复制'}
+                                </button>
+                              </>
                             )}
                             {isStillSending && (
                               <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-amber-200/80">
                                 <Loader2 className="h-2.5 w-2.5 animate-spin" />
                                 发送中
-                              </span>
-                            )}
-                            {fromFeishuBadge && (
-                              <span className="rounded-md bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 ring-1 ring-sky-200/70">
-                                📱 手机飞书
                               </span>
                             )}
                             <span className="font-medium text-[#71717a]">你</span>
@@ -1588,34 +1776,137 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                               )}
                             </div>
                             {m.text && (
-                              <button
-                                onClick={() => void handleCopyMessage(i, m.text)}
-                                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[#8a8f98] opacity-0 transition-all group-hover:opacity-100 hover:bg-[#f4f4f5] hover:text-[#111827]"
-                                title="复制回复"
-                              >
-                                {copiedIdx === i ? (
-                                  <Check className="h-3 w-3 text-emerald-600" />
-                                ) : (
-                                  <Copy className="h-3 w-3" />
-                                )}
-                                {copiedIdx === i ? '已复制' : '复制'}
-                              </button>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setReplyingTo({
+                                      role: 'muse',
+                                      snippet: m.text.replace(/\s+/g, ' ').slice(0, 80)
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[#8a8f98] opacity-0 transition-all group-hover:opacity-100 hover:bg-[#f4f4f5] hover:text-[#111827]"
+                                  title="单独引用回复此条消息"
+                                >
+                                  <Reply className="h-3 w-3" />
+                                  回复
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleCopyMessage(i, m.text)}
+                                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[#8a8f98] opacity-0 transition-all group-hover:opacity-100 hover:bg-[#f4f4f5] hover:text-[#111827]"
+                                  title="复制回复"
+                                >
+                                  {copiedIdx === i ? (
+                                    <Check className="h-3 w-3 text-emerald-600" />
+                                  ) : (
+                                    <Copy className="h-3 w-3" />
+                                  )}
+                                  {copiedIdx === i ? '已复制' : '复制'}
+                                </button>
+                              </div>
                             )}
                           </div>
-                          <div className="max-w-[90%] rounded-2xl rounded-tl-sm border border-[#eaecef] bg-white px-4 py-3 text-[13.5px] leading-[1.72] text-[#111827] shadow-2xs transition-shadow hover:shadow-xs">
-                            {m.text && (
-                              <ChatRichBody
-                                text={m.text}
-                                interactiveOptions={isLatestMuseBubble}
-                                onPickOption={(letter) => void sendText(letter)}
-                              />
-                            )}
-                            {renderRichMedia()}
-                          </div>
+                          {m.podcastCard && !m.text ? (
+                            <div className="max-w-[90%]">{renderRichMedia()}</div>
+                          ) : (
+                            <div className="max-w-[90%] rounded-2xl rounded-tl-sm border border-[#eaecef] bg-white px-4 py-3 text-[13.5px] leading-[1.72] text-[#111827] shadow-2xs transition-shadow hover:shadow-xs">
+                              {m.text && (
+                                <ChatRichBody
+                                  text={m.text}
+                                  interactiveOptions={isLatestMuseBubble}
+                                  onPickOption={(letter) => void sendText(letter)}
+                                />
+                              )}
+                              {renderRichMedia()}
+                            </div>
+                          )}
+
+                          {/* Inline & Multi-Bubble Interactive A/B/C/D Option Buttons */}
+                          {parsedBubbleQuestions.length > 0 && (
+                            <div className="mt-1.5 max-w-[90%] space-y-1.5">
+                              {parsedBubbleQuestions.map((q) => {
+                                const qKey = `${i}:${q.id}`;
+                                return (
+                                  <div
+                                    key={q.id}
+                                    className="rounded-xl border border-[#e4e4e7] bg-[#fafafa] p-2.5 space-y-1.5"
+                                  >
+                                    {q.prompt && (
+                                      <div className="text-[11px] font-medium text-[#52525b]">{q.prompt}</div>
+                                    )}
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {q.options.map((opt) => {
+                                        const isPicked = multiOptionPicks[qKey]?.includes(`选 ${opt.key}（`);
+                                        return (
+                                          <button
+                                            key={opt.key}
+                                            type="button"
+                                            onClick={() => {
+                                              if (totalTurnQuestions <= 1) {
+                                                void sendText(`${opt.key}. ${opt.label}`);
+                                              } else {
+                                                setMultiOptionPicks((prev) => ({
+                                                  ...prev,
+                                                  [qKey]: `${q.prompt ? `${q.prompt} → ` : ''}选 ${opt.key}（${opt.label}）`
+                                                }));
+                                              }
+                                            }}
+                                            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-left text-[12px] transition-all ${
+                                              isPicked
+                                                ? 'border-[#18181b] bg-[#18181b] text-white'
+                                                : 'border-[#e4e4e7] bg-white text-[#18181b] hover:border-[#18181b]'
+                                            }`}
+                                          >
+                                            <span
+                                              className={`flex h-5 w-5 shrink-0 items-center justify-center rounded font-mono text-[10.5px] font-bold ${
+                                                isPicked ? 'bg-white/20 text-white' : 'bg-[#18181b] text-white'
+                                              }`}
+                                            >
+                                              {opt.key}
+                                            </span>
+                                            <span className="leading-snug">{opt.label}</span>
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
                       </div>
                     );
                   })}
+                  {Object.keys(multiOptionPicks).length > 0 && (
+                    <div className="flex justify-center pt-1">
+                      <button
+                        type="button"
+                        onClick={() => void sendText(Object.values(multiOptionPicks).join('\n'))}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-[#18181b] px-4 py-1.5 text-[12px] font-semibold text-white shadow-md hover:bg-[#27272a]"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        一键提交已选的 {Object.keys(multiOptionPicks).length} 项决策
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Step 1 & 2 Project Group Roster Confirmation Card (triggered from Muse DM) */}
+              {state.pendingMuseProposal && (
+                <div className="mt-4">
+                  <RosterConfirmCard
+                    state={state}
+                    clis={clis}
+                    proposal={state.pendingMuseProposal}
+                    onConfirmed={(grp, nextState) => {
+                      onStateChange?.(nextState);
+                      onOpenOrgGroup?.(grp);
+                    }}
+                    onCancelled={(nextState) => onStateChange?.(nextState)}
+                  />
                 </div>
               )}
 
@@ -1748,7 +2039,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                 <div className="mt-5 rounded-2xl border border-sky-200 bg-sky-50/60 p-4 shadow-2xs">
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-sky-950">
-                      📁 项目归属确认（已同步推送至手机飞书）
+                      📁 项目归属确认（同步桌面端与手机 /m）
                     </span>
                     <span className="rounded-md bg-sky-100 px-2 py-0.5 text-[10.5px] font-medium text-sky-800">
                       等待你选择 A / B
@@ -1800,7 +2091,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                   <div className="mt-5 rounded-2xl border border-indigo-200 bg-indigo-50/50 p-4 shadow-2xs">
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-indigo-950">
-                        📝 执行方案与模型分工选择（已同步推送至手机飞书）
+                        📝 执行方案与模型分工选择（同步桌面端与手机 /m）
                       </span>
                       <span className="rounded-md bg-indigo-100 px-2 py-0.5 text-[10.5px] font-medium text-indigo-800">
                         等待你选择 A / B / C
@@ -1888,6 +2179,21 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                 openQuestionCount={openQuestions.length}
               />
               <div className="relative z-10 rounded-2xl border border-[#e4e4e7] bg-white px-3.5 pt-3 pb-2 shadow-composer transition-all focus-within:border-[#a1a1aa] focus-within:shadow-composer-focus">
+                {replyingTo && (
+                  <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-[#e4e4e7] bg-[#fafafa] px-3 py-1.5 text-[11.5px] text-[#52525b]">
+                    <span className="truncate">
+                      <Reply className="mr-1 inline h-3 w-3 text-[#71717a]" />
+                      引用回复 <b>{replyingTo.role === 'muse' ? 'Muse' : '我'}</b>：{replyingTo.snippet}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setReplyingTo(null)}
+                      className="rounded p-0.5 text-[#71717a] hover:bg-[#e4e4e7] hover:text-[#111827]"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
                 <textarea
                   rows={2}
                   value={input}
@@ -1991,6 +2297,16 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                         />
                       </span>
                     </button>
+                    <button
+                      type="button"
+                      disabled={!input.trim() || proposingGroup}
+                      onClick={() => void handleLaunchGroupProposal(input)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2 py-1 text-[11px] font-medium text-indigo-800 transition-colors hover:bg-indigo-100 disabled:opacity-40"
+                      title="把当前输入框任务发给 Muse 进行步骤 1 建群决策 + 步骤 2 成员确认卡"
+                    >
+                      <Users className="h-3 w-3" />
+                      <span>建群组队</span>
+                    </button>
                   </div>
 
                   <div className="flex items-center gap-1.5">
@@ -2092,21 +2408,17 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                     >
                       <span className="inline-flex items-center gap-2 text-[#111827]">
                         <Radio className="h-3.5 w-3.5 text-[#52525b]" />
-                        <span>飞书 & 公网</span>
+                        <span>公网 443 隧道</span>
                       </span>
                       <span className="inline-flex items-center gap-1 text-[11px] text-[#71717a]">
                         <span
                           className={`h-1.5 w-1.5 rounded-full ${
-                            feishuStatus.state === 'connected' || tunnelStatus.state === 'running'
+                            tunnelStatus.state === 'running'
                               ? 'bg-emerald-500'
                               : 'bg-[#d4d4d8]'
                           }`}
                         />
-                        {feishuStatus.state === 'connected'
-                          ? '飞书在线'
-                          : tunnelStatus.state === 'running'
-                            ? '443 在线'
-                            : '未连接'}
+                        {tunnelStatus.state === 'running' ? '443 在线' : '未连接'}
                         <ChevronRight className="h-3 w-3 text-[#a1a1aa]" />
                       </span>
                     </button>
@@ -2196,10 +2508,11 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                   )}
                 </div>
 
-                {/* 3. 生成文件与空间 (Unified Spaces + MD Docs + Research Notes List) */}
+                {/* 3. 生成文件与空间 (Unified Spaces + Podcasts + MD Docs + Research Notes List) */}
                 {(() => {
                   type UnifiedArtifact =
                     | { kind: 'space'; id: string; title: string; createdAt: string; space: PublishedSpaceItem }
+                    | { kind: 'podcast'; id: string; title: string; createdAt: string; podcast: PublishedPodcastItem }
                     | { kind: 'md'; id: string; title: string; createdAt: string; doc: PublishedMdDocItem }
                     | { kind: 'note'; id: string; title: string; createdAt: string; path?: string; summary: string };
                   const allArtifacts: UnifiedArtifact[] = [
@@ -2209,6 +2522,13 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                       title: sp.title,
                       createdAt: sp.createdAt,
                       space: sp
+                    })),
+                    ...podcasts.map((pod) => ({
+                      kind: 'podcast' as const,
+                      id: `pod:${pod.id}`,
+                      title: pod.title,
+                      createdAt: pod.createdAt,
+                      podcast: pod
                     })),
                     ...mdDocs.map((d) => ({
                       kind: 'md' as const,
@@ -2238,11 +2558,11 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                             {allArtifacts.length}
                           </span>
                         </div>
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center gap-0.5">
                           <button
                             type="button"
                             onClick={async () => {
-                              const res = await window.fmc.importHtmlSpace(false);
+                              const res = await window.fmc.importHtmlSpace();
                               if (res.message) flashSpaceTip(res.message);
                             }}
                             className="rounded px-1.5 py-0.5 text-[10px] font-medium text-[#71717a] hover:bg-[#f4f4f5] hover:text-[#111827]"
@@ -2253,13 +2573,24 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                           <button
                             type="button"
                             onClick={async () => {
-                              const res = await window.fmc.importMdDoc(false);
+                              const res = await window.fmc.importMdDoc();
                               if (res.message) flashMdTip(res.message);
                             }}
                             className="rounded px-1.5 py-0.5 text-[10px] font-medium text-[#71717a] hover:bg-[#f4f4f5] hover:text-[#111827]"
                             title="导入本地 Markdown 文档"
                           >
                             +MD
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await window.fmc.importAudioPodcast();
+                              if (res.message) flashSpaceTip(res.message);
+                            }}
+                            className="rounded px-1.5 py-0.5 text-[10px] font-medium text-[#71717a] hover:bg-[#f4f4f5] hover:text-[#111827]"
+                            title="导入本地音频 / 播客文件 (.mp3 / .m4a / .wav)"
+                          >
+                            +播客
                           </button>
                         </div>
                       </div>
@@ -2272,7 +2603,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
 
                       {allArtifacts.length === 0 ? (
                         <div className="py-1 text-[11px] text-[#a1a1aa]">
-                          Muse 生成的交互空间、MD 文档与调研报告会自动收录于此
+                          Muse 生成的交互空间、播客音频、MD 文档与调研报告会自动收录于此
                         </div>
                       ) : (
                         <div className="space-y-1">
@@ -2286,6 +2617,8 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                                 onClick={async () => {
                                   if (art.kind === 'space') {
                                     setPreviewSpace(art.space);
+                                  } else if (art.kind === 'podcast') {
+                                    setPlayingPodcastModal(art.podcast);
                                   } else if (art.kind === 'md') {
                                     const r = await window.fmc.readMdDoc(art.doc.id);
                                     if (r.ok && r.doc && typeof r.content === 'string') {
@@ -2300,6 +2633,8 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                               >
                                 {art.kind === 'space' ? (
                                   <Layers className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+                                ) : art.kind === 'podcast' ? (
+                                  <Headphones className="h-3.5 w-3.5 shrink-0 text-violet-600" />
                                 ) : art.kind === 'md' ? (
                                   <FileText className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
                                 ) : (
@@ -2308,9 +2643,14 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                                 <span className="truncate text-[12px] font-medium text-[#111827]">
                                   {art.title}
                                 </span>
+                                {art.kind === 'podcast' && art.podcast.durationText && (
+                                  <span className="shrink-0 font-mono text-[10px] text-[#8a8f98]">
+                                    {art.podcast.durationText}
+                                  </span>
+                                )}
                               </button>
 
-                              {/* Compact hover actions: Send to CLI / Send to Feishu / Delete */}
+                              {/* Compact hover actions: Send to CLI / Download / Delete */}
                               <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
                                 {(art.kind === 'space' || art.kind === 'md') && (
                                   <button
@@ -2328,42 +2668,17 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                                     <Terminal className="h-3 w-3" />
                                   </button>
                                 )}
-                                {art.kind === 'space' && (
+                                {art.kind === 'podcast' && (
                                   <button
                                     type="button"
-                                    disabled={spaceBusyId === `${art.space.id}:link`}
                                     onClick={async () => {
-                                      setSpaceBusyId(`${art.space.id}:link`);
-                                      try {
-                                        const r = await window.fmc.sendSpaceToFeishu(art.space.id, 'link');
-                                        flashSpaceTip(r.message);
-                                      } finally {
-                                        setSpaceBusyId('');
-                                      }
+                                      const r = await window.fmc.savePodcastToDisk(art.podcast.id);
+                                      if (r.message) flashSpaceTip(r.message);
                                     }}
-                                    className="rounded p-1 text-[#71717a] hover:bg-white hover:text-indigo-700"
-                                    title="推送交互链接到飞书"
+                                    className="rounded p-1 text-[#71717a] hover:bg-white hover:text-[#111827]"
+                                    title="另存播客音频文件"
                                   >
-                                    <Send className="h-3 w-3" />
-                                  </button>
-                                )}
-                                {art.kind === 'md' && (
-                                  <button
-                                    type="button"
-                                    disabled={mdBusyId === `${art.doc.id}:file`}
-                                    onClick={async () => {
-                                      setMdBusyId(`${art.doc.id}:file`);
-                                      try {
-                                        const r = await window.fmc.sendMdDocToFeishu(art.doc.id, 'file');
-                                        flashMdTip(r.message);
-                                      } finally {
-                                        setMdBusyId('');
-                                      }
-                                    }}
-                                    className="rounded p-1 text-[#71717a] hover:bg-white hover:text-emerald-700"
-                                    title="发送 .md 文件到飞书"
-                                  >
-                                    <Send className="h-3 w-3" />
+                                    <Download className="h-3 w-3" />
                                   </button>
                                 )}
                                 <button
@@ -2372,6 +2687,9 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                                     if (art.kind === 'space') {
                                       const list = await window.fmc.deleteSpace(art.space.id);
                                       setSpaces(list);
+                                    } else if (art.kind === 'podcast') {
+                                      const list = await window.fmc.deletePodcast(art.podcast.id);
+                                      setPodcasts(list);
                                     } else if (art.kind === 'md') {
                                       const list = await window.fmc.deleteMdDoc(art.doc.id);
                                       setMdDocs(list);
@@ -2643,6 +2961,72 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
           </aside>
         )}
       </div>
+      {/* Podcast Player Modal (from Right Inspector list) */}
+      {playingPodcastModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[1px]"
+          onClick={() => setPlayingPodcastModal(null)}
+        >
+          <div
+            className="w-full max-w-[480px] rounded-2xl border border-[#e4e4e7] bg-white p-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Headphones className="h-4 w-4 text-violet-600" />
+                <span className="text-[13.5px] font-semibold text-[#111827]">Muse 播客播放器</span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {playingPodcastModal.publicUrl && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await navigator.clipboard.writeText(playingPodcastModal.publicUrl);
+                      flashSpaceTip('已复制播客公网直链');
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#e4e4e7] bg-white px-2 py-1 text-[11px] font-medium text-[#52525b] hover:bg-[#f4f4f5]"
+                  >
+                    <Copy className="h-3 w-3" />
+                    复制链接
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void window.fmc.openPath(playingPodcastModal.audioPath)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#e4e4e7] bg-white px-2 py-1 text-[11px] font-medium text-[#52525b] hover:bg-[#f4f4f5]"
+                >
+                  <ExternalLink className="h-3 w-3" />
+                  本地打开
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPlayingPodcastModal(null)}
+                  className="rounded-lg p-1 text-[#71717a] hover:bg-[#f4f4f5] hover:text-[#111827]"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <PodcastPlayerCard
+              title={playingPodcastModal.title}
+              subtitle={playingPodcastModal.subtitle || '播客'}
+              durationText={playingPodcastModal.durationText}
+              coverUrl={playingPodcastModal.coverUrl}
+              audioUrl={playingPodcastModal.localUrl}
+              onSaveToDisk={async () => {
+                const r = await window.fmc.savePodcastToDisk(playingPodcastModal.id);
+                if (r.message) flashSpaceTip(r.message);
+              }}
+            />
+            {playingPodcastModal.summary && (
+              <p className="mt-3 rounded-xl bg-[#fafafa] px-3 py-2 text-[12px] leading-relaxed text-[#52525b]">
+                {playingPodcastModal.summary}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Fullscreen Formatted Markdown Document Reader Modal */}
       {readingMdDoc && (
         <div
@@ -2683,23 +3067,6 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                 >
                   <Terminal className="h-3 w-3" />
                   传给 CLI
-                </button>
-                <button
-                  type="button"
-                  disabled={mdBusyId === `${readingMdDoc.doc.id}:file`}
-                  onClick={async () => {
-                    setMdBusyId(`${readingMdDoc.doc.id}:file`);
-                    try {
-                      const r = await window.fmc.sendMdDocToFeishu(readingMdDoc.doc.id, 'file');
-                      flashMdTip(r.message);
-                    } finally {
-                      setMdBusyId('');
-                    }
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#18181b] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#27272a] disabled:opacity-50"
-                >
-                  <Send className="h-3 w-3" />
-                  发送 .md 文件到飞书
                 </button>
                 <button
                   type="button"
@@ -2778,23 +3145,6 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                   <Terminal className="h-3 w-3" />
                   传给 CLI
                 </button>
-                <button
-                  type="button"
-                  disabled={spaceBusyId === `${previewSpace.id}:link`}
-                  onClick={async () => {
-                    setSpaceBusyId(`${previewSpace.id}:link`);
-                    try {
-                      const r = await window.fmc.sendSpaceToFeishu(previewSpace.id, 'link');
-                      flashSpaceTip(r.message);
-                    } finally {
-                      setSpaceBusyId('');
-                    }
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#18181b] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#27272a] disabled:opacity-50"
-                >
-                  <Send className="h-3 w-3" />
-                  发手机交互链接到飞书
-                </button>
                 {previewSpace.publicUrl && (
                   <button
                     type="button"
@@ -2802,30 +3152,12 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                       await navigator.clipboard.writeText(previewSpace.publicUrl);
                       flashSpaceTip('已复制公网交互链接');
                     }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[#e4e4e7] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[#3f3f46] hover:bg-[#f4f4f5]"
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#18181b] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#27272a]"
                   >
                     <Copy className="h-3 w-3" />
                     复制公网链接
                   </button>
                 )}
-                <button
-                  type="button"
-                  disabled={spaceBusyId === `${previewSpace.id}:pdf`}
-                  onClick={async () => {
-                    setSpaceBusyId(`${previewSpace.id}:pdf`);
-                    try {
-                      const r = await window.fmc.sendSpaceToFeishu(previewSpace.id, 'pdf');
-                      flashSpaceTip(r.message);
-                    } finally {
-                      setSpaceBusyId('');
-                    }
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[#e4e4e7] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[#52525b] hover:bg-[#f4f4f5]"
-                  title="仅静态离线归档，不含互动按钮"
-                >
-                  <FileText className="h-3 w-3" />
-                  发静态 PDF 存档
-                </button>
                 <button
                   type="button"
                   onClick={() => void window.fmc.openExternal(previewSpace.publicUrl || previewSpace.localUrl)}
@@ -3007,13 +3339,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <MobilePairCard
-              state={state}
-              onSwitchToFeishu={() => {
-                setShowMobilePairModal(false);
-                onNavigateBridge();
-              }}
-            />
+            <MobilePairCard state={state} />
           </div>
         </div>
       )}

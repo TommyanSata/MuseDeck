@@ -101,15 +101,6 @@ contextBridge.exposeInMainWorld('fmc', {
   cancelTask: (taskId: string) => ipcRenderer.invoke('task:cancel', taskId),
   getMuseBrief: () => ipcRenderer.invoke('muse:getBrief'),
 
-  // Feishu bridge
-  getFeishuStatus: () => ipcRenderer.invoke('feishu:status'),
-  checkFeishuSetup: (appId?: string, appSecret?: string) =>
-    ipcRenderer.invoke('feishu:checkSetup', appId, appSecret),
-  connectFeishu: (appId: string, appSecret: string) =>
-    ipcRenderer.invoke('feishu:connect', appId, appSecret),
-  disconnectFeishu: () => ipcRenderer.invoke('feishu:disconnect'),
-  resetFeishuVerification: () => ipcRenderer.invoke('feishu:resetVerification'),
-  sendFeishuTest: (text: string) => ipcRenderer.invoke('feishu:sendTest', text),
   clearProactiveUnread: () => ipcRenderer.invoke('muse:clearProactiveUnread'),
   mutateOpenQuestion: (payload: Record<string, unknown>) =>
     ipcRenderer.invoke('questions:mutate', payload),
@@ -119,21 +110,6 @@ contextBridge.exposeInMainWorld('fmc', {
     ipcRenderer.invoke('browser:launchExtensionHost', openStore),
   openLocalControlledBrowser: (url?: string) =>
     ipcRenderer.invoke('browser:openLocalControlled', url),
-  runFeishuAutoPilot: (params?: { botName?: string; botDesc?: string; existingAppId?: string }) =>
-    ipcRenderer.invoke('autopilot:feishu', params),
-  runMuseFeishuCoPilot: (params?: { botName?: string; botDesc?: string }) =>
-    ipcRenderer.invoke('autopilot:museFeishu', params),
-  setFeishuSpotlightEnabled: (enabled: boolean) =>
-    ipcRenderer.invoke('feishuGuide:setSpotlight', enabled),
-  syncFeishuGuideControl: (payload: { activeStep?: number | null; disabledSteps?: number[] }) =>
-    ipcRenderer.invoke('feishuGuide:syncUserControl', payload),
-  jumpFeishuGuideStep: (step: number, appIdHint?: string) =>
-    ipcRenderer.invoke('feishuGuide:jumpStep', step, appIdHint),
-  quickFillFeishuStep: (
-    kind: 'app_info' | 'permission_json' | 'version_draft',
-    params?: { botName?: string; botDesc?: string }
-  ) => ipcRenderer.invoke('feishuGuide:quickFill', kind, params),
-  readClipboardCredential: () => ipcRenderer.invoke('feishuGuide:readClipboard'),
   getWhatsNew: () => ipcRenderer.invoke('app:getWhatsNew'),
   ackWhatsNew: () => ipcRenderer.invoke('app:ackWhatsNew'),
   checkAppUpdate: () => ipcRenderer.invoke('app:checkUpdate'),
@@ -150,37 +126,46 @@ contextBridge.exposeInMainWorld('fmc', {
   stopTunnel: () => ipcRenderer.invoke('tunnel:stop'),
   openExternal: (url: string) => ipcRenderer.invoke('shell:openExternal', url),
 
-  // Embedded Chromium WebContentsView controls (persist:feishu & persist:muse)
+  // Embedded Chromium WebContentsView controls (persist:fmc-muse)
   showEmbeddedView: (
-    target: 'feishu' | 'muse',
+    target: 'muse',
     bounds: { x: number; y: number; width: number; height: number },
     url?: string
   ) => ipcRenderer.invoke('browser:show', target, bounds, url),
   hideEmbeddedViews: () => ipcRenderer.invoke('browser:hideAll'),
-  navigateEmbeddedView: (target: 'feishu' | 'muse', url: string) =>
+  navigateEmbeddedView: (target: 'muse', url: string) =>
     ipcRenderer.invoke('browser:navigate', target, url),
-  reloadEmbeddedView: (target: 'feishu' | 'muse') =>
+  reloadEmbeddedView: (target: 'muse') =>
     ipcRenderer.invoke('browser:reload', target),
-  goBackEmbeddedView: (target: 'feishu' | 'muse') =>
+  goBackEmbeddedView: (target: 'muse') =>
     ipcRenderer.invoke('browser:goBack', target),
 
   // Interactive HTML Spaces (hosted via public tunnel + static PDF archive)
   listSpaces: () => ipcRenderer.invoke('spaces:list'),
-  captureMuseSpace: (sendToFeishu?: boolean) => ipcRenderer.invoke('spaces:captureFromMuse', sendToFeishu),
-  importHtmlSpace: (sendToFeishu?: boolean) => ipcRenderer.invoke('spaces:importHtml', sendToFeishu),
-  sendSpaceToFeishu: (spaceId: string, mode: 'link' | 'pdf') =>
-    ipcRenderer.invoke('spaces:sendToFeishu', spaceId, mode),
+  captureMuseSpace: () => ipcRenderer.invoke('spaces:captureFromMuse'),
+  importHtmlSpace: () => ipcRenderer.invoke('spaces:importHtml'),
   deleteSpace: (spaceId: string) => ipcRenderer.invoke('spaces:delete', spaceId),
   openMuseSpaceCard: (domId: string) => ipcRenderer.invoke('spaces:openCardInMuse', domId),
 
   // Generated Markdown Documents (.md)
   listMdDocs: () => ipcRenderer.invoke('mddocs:list'),
   readMdDoc: (docId: string) => ipcRenderer.invoke('mddocs:read', docId),
-  importMdDoc: (sendToFeishu?: boolean) => ipcRenderer.invoke('mddocs:import', sendToFeishu),
-  sendMdDocToFeishu: (docId: string, mode?: 'file' | 'text') =>
-    ipcRenderer.invoke('mddocs:sendToFeishu', docId, mode),
+  importMdDoc: () => ipcRenderer.invoke('mddocs:import'),
   deleteMdDoc: (docId: string) => ipcRenderer.invoke('mddocs:delete', docId),
   openMuseMdCard: (domId: string) => ipcRenderer.invoke('mddocs:openCardInMuse', domId),
+
+  // Generated Podcasts / Audio Briefings (.mp3 / .m4a / .wav)
+  listPodcasts: () => ipcRenderer.invoke('podcasts:list'),
+  captureMusePodcast: (opts?: {
+    domId?: string;
+    title?: string;
+    coverUrl?: string;
+    durationText?: string;
+  }) => ipcRenderer.invoke('podcasts:captureFromMuse', opts),
+  importAudioPodcast: () => ipcRenderer.invoke('podcasts:importAudio'),
+  deletePodcast: (podcastId: string) => ipcRenderer.invoke('podcasts:delete', podcastId),
+  openMusePodcastCard: (domId: string) => ipcRenderer.invoke('podcasts:openCardInMuse', domId),
+  savePodcastToDisk: (podcastId: string) => ipcRenderer.invoke('podcasts:saveToDisk', podcastId),
 
   // Mobile Direct Workbench (/m PWA pairing & device management)
   getMobilePairingInfo: (options?: { regenerate?: boolean }) =>
@@ -195,6 +180,35 @@ contextBridge.exposeInMainWorld('fmc', {
     agentId: string;
     instruction?: string;
   }) => ipcRenderer.invoke('artifacts:sendToCli', payload),
+
+  orgProposeTeam: (params: Record<string, unknown>) => ipcRenderer.invoke('org:proposeTeam', params),
+  orgConfirmRoster: (input: Record<string, unknown>) => ipcRenderer.invoke('org:confirmRoster', input),
+  orgCancelPendingProposal: () => ipcRenderer.invoke('org:cancelPendingProposal'),
+  orgSendGroupMessage: (params: Record<string, unknown>) => ipcRenderer.invoke('org:sendGroupMessage', params),
+  orgCreateProjectGroup: (input: Record<string, unknown>) => ipcRenderer.invoke('org:createProjectGroup', input),
+  orgDeleteGroup: (groupId: string) => ipcRenderer.invoke('org:deleteGroup', groupId),
+  orgCreateDepartment: (input: Record<string, unknown>) => ipcRenderer.invoke('org:createDepartment', input),
+  orgDeleteDepartment: (deptId: string) => ipcRenderer.invoke('org:deleteDepartment', deptId),
+  orgUpdateMember: (memberId: string, patch: Record<string, unknown>) =>
+    ipcRenderer.invoke('org:updateMember', memberId, patch),
+  orgAddMemberToGroup: (groupId: string, params: Record<string, unknown>) =>
+    ipcRenderer.invoke('org:addMemberToGroup', groupId, params),
+  orgRemoveMemberFromGroup: (groupId: string, memberId: string) =>
+    ipcRenderer.invoke('org:removeMemberFromGroup', groupId, memberId),
+  orgSendMemberProcessMessage: (params: Record<string, unknown>) =>
+    ipcRenderer.invoke('org:sendMemberProcessMessage', params),
+  orgOpenMemberDm: (memberId: string) => ipcRenderer.invoke('org:openMemberDm', memberId),
+  orgSetDecisionMode: (mode: 'smart' | 'habit' | 'custom') => ipcRenderer.invoke('org:setDecisionMode', mode),
+  orgShareFileToGroup: (params: Record<string, unknown>) => ipcRenderer.invoke('org:shareFileToGroup', params),
+  orgReadSharedFile: (fileId: string) => ipcRenderer.invoke('org:readSharedFile', fileId),
+  orgGetMemberTasks: (memberId: string) => ipcRenderer.invoke('org:getMemberTasks', memberId),
+  openPopoutWindow: (req: {
+    kind: 'group' | 'member' | 'muse';
+    groupId?: string;
+    memberId?: string;
+    projectId?: string;
+    title?: string;
+  }) => ipcRenderer.invoke('window:openPopout', req),
 
   // Event subscriptions from Main Process
   onEvent: (channel: string, cb: (payload: unknown) => void) => {

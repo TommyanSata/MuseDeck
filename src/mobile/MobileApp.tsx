@@ -11,6 +11,7 @@ import {
   ExternalLink,
   FileText,
   Globe,
+  Headphones,
   HelpCircle,
   KeyRound,
   Layers,
@@ -38,6 +39,7 @@ import {
   PublishedMdDocItem,
   WorkflowRunState
 } from '../types';
+import { PodcastPlayerCard } from '../components/PodcastPlayerCard';
 
 type MobileTab = 'chat' | 'spaces' | 'docs' | 'console';
 
@@ -52,6 +54,21 @@ interface MobileSpaceItem {
   previewUrl?: string;
 }
 
+interface MobilePodcastItem {
+  id: string;
+  key: string;
+  title: string;
+  subtitle?: string;
+  summary?: string;
+  durationText?: string;
+  durationSec?: number;
+  mimeType?: string;
+  projectId?: string;
+  createdAt: string;
+  relativeUrl: string;
+  coverUrl?: string;
+}
+
 interface MobileBootstrapData {
   deviceName?: string;
   messages: MuseChatMessage[];
@@ -62,6 +79,7 @@ interface MobileBootstrapData {
   permissionLevel: PermissionLevel;
   spaces: MobileSpaceItem[];
   mdDocs: PublishedMdDocItem[];
+  podcasts?: MobilePodcastItem[];
   projects: Array<{ id: string; name: string; description?: string; repoPath?: string; updatedAt: string }>;
   openQuestions: OpenQuestionItem[];
   recentCliMessages: AggregatedMessage[];
@@ -70,7 +88,6 @@ interface MobileBootstrapData {
   endpoints: {
     lanUrl: string;
     publicUrl: string;
-    feishuConnected: boolean;
     desktopHost: string;
   };
 }
@@ -294,7 +311,8 @@ export const MobileApp: React.FC = () => {
   const [deviceNickname, setDeviceNickname] = useState('');
 
   const [tab, setTab] = useState<MobileTab>('chat');
-  const [docsSubTab, setDocsSubTab] = useState<'md' | 'questions'>('md');
+  const [docsSubTab, setDocsSubTab] = useState<'md' | 'podcasts' | 'questions'>('md');
+  const [capturingPodcast, setCapturingPodcast] = useState(false);
   const [connState, setConnState] = useState<'connecting' | 'online' | 'reconnecting'>('connecting');
   const [syncing, setSyncing] = useState(false);
   const [toast, setToast] = useState('');
@@ -314,12 +332,13 @@ export const MobileApp: React.FC = () => {
       permissionLevel: 'auto',
       spaces: [],
       mdDocs: [],
+      podcasts: [],
       projects: [],
       openQuestions: [],
       recentCliMessages: [],
       enabledClis: [],
       activePresetName: 'Muse 智能决策组',
-      endpoints: { lanUrl: '', publicUrl: '', feishuConnected: false, desktopHost: '' }
+      endpoints: { lanUrl: '', publicUrl: '', desktopHost: '' }
     };
   });
 
@@ -612,6 +631,21 @@ export const MobileApp: React.FC = () => {
         }
       });
 
+      es.addEventListener('podcasts', (ev) => {
+        try {
+          const list = JSON.parse((ev as MessageEvent).data) as MobilePodcastItem[];
+          if (Array.isArray(list)) {
+            setData((prev) => {
+              const next = { ...prev, podcasts: list };
+              persistCache(next);
+              return next;
+            });
+          }
+        } catch {
+          // ignore
+        }
+      });
+
       es.addEventListener('proactive', (ev) => {
         try {
           const p = JSON.parse((ev as MessageEvent).data) as { text?: string };
@@ -642,23 +676,14 @@ export const MobileApp: React.FC = () => {
 
       es.addEventListener('state', (ev) => {
         try {
-          const patch = JSON.parse((ev as MessageEvent).data) as Partial<MobileBootstrapData> & {
-            feishuConnected?: boolean;
-          };
+          const patch = JSON.parse((ev as MessageEvent).data) as Partial<MobileBootstrapData>;
           setData((prev) => {
             const next: MobileBootstrapData = {
               ...prev,
               permissionLevel: patch.permissionLevel || prev.permissionLevel,
               openQuestions: patch.openQuestions || prev.openQuestions,
               projects: patch.projects || prev.projects,
-              recentCliMessages: patch.recentCliMessages || prev.recentCliMessages,
-              endpoints: {
-                ...prev.endpoints,
-                feishuConnected:
-                  patch.feishuConnected !== undefined
-                    ? patch.feishuConnected
-                    : prev.endpoints.feishuConnected
-              }
+              recentCliMessages: patch.recentCliMessages || prev.recentCliMessages
             };
             persistCache(next);
             return next;
@@ -1142,7 +1167,15 @@ export const MobileApp: React.FC = () => {
               data.messages.map((m, idx) => {
                 const isUser = m.role === 'user';
                 const displayText = isUser ? cleanUserText(m.text) : m.text;
-                if (!displayText && !m.spaceCard && !m.mdCard && !(m.images && m.images.length > 0)) {
+                if (
+                  !displayText &&
+                  !m.spaceCard &&
+                  !m.mdCard &&
+                  !m.podcastCard &&
+                  !(m.images && m.images.length > 0) &&
+                  !(m.audios && m.audios.length > 0) &&
+                  !(m.actions && m.actions.length > 0)
+                ) {
                   return null;
                 }
                 if (isProtocolNoise(m.text)) {
@@ -1186,6 +1219,20 @@ export const MobileApp: React.FC = () => {
                   ? data.mdDocs.find((d) =>
                       d.title.includes(m.mdCard!.title.slice(0, 8))
                     ) || data.mdDocs[0]
+                  : null;
+                const podcastsList = data.podcasts || [];
+                const matchedPodcast = m.podcastCard
+                  ? (m.podcastCard.podcastId
+                      ? podcastsList.find((p) => p.id === m.podcastCard!.podcastId)
+                      : undefined) ||
+                    podcastsList.find(
+                      (p) =>
+                        p.title === m.podcastCard!.title ||
+                        (m.podcastCard!.title.length >= 6 &&
+                          (p.title.includes(m.podcastCard!.title.slice(0, 10)) ||
+                            m.podcastCard!.title.includes(p.title.slice(0, 10))))
+                    ) ||
+                    null
                   : null;
 
                 return (
@@ -1275,6 +1322,105 @@ export const MobileApp: React.FC = () => {
                             阅读
                           </span>
                         </button>
+                      )}
+
+                      {/* Inline Podcast Audio Player Card */}
+                      {m.podcastCard && (
+                        <div className={displayText ? 'mt-2.5' : ''}>
+                          <PodcastPlayerCard
+                            compact
+                            title={matchedPodcast?.title || m.podcastCard.title}
+                            subtitle={matchedPodcast?.subtitle || m.podcastCard.subtitle || '播客'}
+                            durationText={matchedPodcast?.durationText || m.podcastCard.durationText}
+                            coverUrl={matchedPodcast?.coverUrl || m.podcastCard.coverUrl}
+                            audioUrl={matchedPodcast?.relativeUrl || m.podcastCard.audioUrl}
+                            onCaptureAudio={async () => {
+                              try {
+                                const json = await apiFetch<{
+                                  ok?: boolean;
+                                  message?: string;
+                                  podcast?: { id?: string; key?: string; coverPath?: string };
+                                  podcasts?: MobilePodcastItem[];
+                                }>('/api/mobile/podcasts/capture', {
+                                  method: 'POST',
+                                  body: JSON.stringify({
+                                    domId: m.podcastCard!.id,
+                                    title: m.podcastCard!.title,
+                                    coverUrl: m.podcastCard!.coverUrl,
+                                    durationText: m.podcastCard!.durationText
+                                  })
+                                });
+                                if (Array.isArray(json.podcasts)) {
+                                  setData((prev) => {
+                                    const next = { ...prev, podcasts: json.podcasts! };
+                                    persistCache(next);
+                                    return next;
+                                  });
+                                }
+                                if (json.ok && json.podcast?.id && json.podcast?.key) {
+                                  return {
+                                    ok: true,
+                                    audioUrl: `/p/${encodeURIComponent(json.podcast.id)}?k=${encodeURIComponent(json.podcast.key)}`,
+                                    coverUrl: json.podcast.coverPath
+                                      ? `/p/${encodeURIComponent(json.podcast.id)}/cover?k=${encodeURIComponent(json.podcast.key)}`
+                                      : undefined,
+                                    message: json.message
+                                  };
+                                }
+                                return { ok: false, message: json.message || '暂未能捕获播客音频' };
+                              } catch {
+                                return { ok: false, message: '网络异常，捕获失败' };
+                              }
+                            }}
+                          />
+                        </div>
+                      )}
+
+                      {!m.podcastCard && m.audios && m.audios.length > 0 && (
+                        <div className="mt-2 space-y-2">
+                          {m.audios.map((au, aIdx) => (
+                            <PodcastPlayerCard
+                              key={aIdx}
+                              compact
+                              title="Muse 音频简报"
+                              subtitle="播客"
+                              audioUrl={au.src}
+                            />
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Muse Interactive Choice Buttons (e.g. follow-up choice pills) */}
+                      {!isUser && m.actions && m.actions.length > 0 && (
+                        <div className="mt-2.5 flex flex-col gap-1.5 border-t border-[#f1f1f3] pt-2.5">
+                          {m.actions.map((act) => (
+                            <button
+                              key={act.id}
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  const json = await apiFetch<{ ok?: boolean; message?: string }>(
+                                    '/api/mobile/chat/action',
+                                    {
+                                      method: 'POST',
+                                      body: JSON.stringify({ actionId: act.id })
+                                    }
+                                  );
+                                  if (!json.ok) {
+                                    await handleSend(act.label, false);
+                                  } else if (json.message) {
+                                    showToast(json.message);
+                                  }
+                                } catch {
+                                  await handleSend(act.label, false);
+                                }
+                              }}
+                              className="w-full rounded-xl border border-[#e4e4e7] bg-[#fafafa] px-3 py-2 text-left text-[12.5px] font-medium text-[#111827] active:bg-[#18181b] active:text-white"
+                            >
+                              {act.label}
+                            </button>
+                          ))}
+                        </div>
                       )}
 
                       {/* Quick A/B/C/D Reply Chips */}
@@ -1607,30 +1753,109 @@ export const MobileApp: React.FC = () => {
       {tab === 'docs' && (
         <div className="flex min-h-0 flex-1 flex-col">
           <div className="shrink-0 border-b border-[#eaecef] bg-white px-4 py-2.5">
-            <div className="grid grid-cols-2 rounded-xl bg-[#f4f4f5] p-1">
+            <div className="grid grid-cols-3 rounded-xl bg-[#f4f4f5] p-1">
               <button
                 type="button"
                 onClick={() => setDocsSubTab('md')}
-                className={`rounded-lg py-1.5 text-[12.5px] font-semibold transition-colors ${
+                className={`rounded-lg py-1.5 text-[12px] font-semibold transition-colors ${
                   docsSubTab === 'md' ? 'bg-white text-[#111827] shadow-2xs' : 'text-[#71717a]'
                 }`}
               >
-                📝 MD 文档 ({data.mdDocs.length})
+                📝 MD ({data.mdDocs.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setDocsSubTab('podcasts')}
+                className={`rounded-lg py-1.5 text-[12px] font-semibold transition-colors ${
+                  docsSubTab === 'podcasts' ? 'bg-white text-[#111827] shadow-2xs' : 'text-[#71717a]'
+                }`}
+              >
+                🎧 播客 ({(data.podcasts || []).length})
               </button>
               <button
                 type="button"
                 onClick={() => setDocsSubTab('questions')}
-                className={`rounded-lg py-1.5 text-[12.5px] font-semibold transition-colors ${
+                className={`rounded-lg py-1.5 text-[12px] font-semibold transition-colors ${
                   docsSubTab === 'questions' ? 'bg-white text-[#111827] shadow-2xs' : 'text-[#71717a]'
                 }`}
               >
-                💡 未决议题 ({openQuestionsCount})
+                💡 议题 ({openQuestionsCount})
               </button>
             </div>
           </div>
 
           <div className="flex-1 overflow-y-auto px-4 py-3.5">
-            {docsSubTab === 'md' ? (
+            {docsSubTab === 'podcasts' ? (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[14px] font-semibold text-[#111827]">Muse 音频播客</div>
+                    <div className="text-[11px] text-[#71717a]">支持锁屏续播、15 秒快进退与倍速调节</div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={capturingPodcast}
+                    onClick={async () => {
+                      setCapturingPodcast(true);
+                      try {
+                        const json = await apiFetch<{
+                          ok?: boolean;
+                          message?: string;
+                          podcasts?: MobilePodcastItem[];
+                        }>('/api/mobile/podcasts/capture', {
+                          method: 'POST',
+                          body: JSON.stringify({})
+                        });
+                        if (Array.isArray(json.podcasts)) {
+                          setData((prev) => {
+                            const next = { ...prev, podcasts: json.podcasts! };
+                            persistCache(next);
+                            return next;
+                          });
+                        }
+                        if (json.message) showToast(json.message);
+                      } finally {
+                        setCapturingPodcast(false);
+                      }
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[#18181b] px-3 py-1.5 text-[11.5px] font-medium text-white active:bg-[#27272a] disabled:opacity-50"
+                  >
+                    {capturingPodcast ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Headphones className="h-3.5 w-3.5" />
+                    )}
+                    捕获最新播客
+                  </button>
+                </div>
+
+                {(data.podcasts || []).length === 0 ? (
+                  <div className="mt-6 rounded-2xl border border-dashed border-[#d4d4d8] bg-white p-6 text-center">
+                    <Headphones className="mx-auto h-7 w-7 text-[#a1a1aa]" />
+                    <div className="mt-2 text-[13.5px] font-semibold text-[#111827]">
+                      暂无已收录的播客音频
+                    </div>
+                    <p className="mt-1 text-[12px] text-[#71717a]">
+                      Muse 生成播客音频后会自动收录于此，也可以点右上角「捕获最新播客」立即同步到手机随时听。
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {(data.podcasts || []).map((pod) => (
+                      <PodcastPlayerCard
+                        key={pod.id}
+                        compact
+                        title={pod.title}
+                        subtitle={pod.subtitle || '播客'}
+                        durationText={pod.durationText}
+                        coverUrl={pod.coverUrl}
+                        audioUrl={pod.relativeUrl}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : docsSubTab === 'md' ? (
               data.mdDocs.length === 0 ? (
                 <div className="mt-8 rounded-2xl border border-dashed border-[#d4d4d8] bg-white p-6 text-center">
                   <FileText className="mx-auto h-7 w-7 text-[#a1a1aa]" />
@@ -1767,18 +1992,6 @@ export const MobileApp: React.FC = () => {
             <div className="mt-2.5 space-y-1.5 text-[12px] text-[#52525b]">
               <div>
                 当前访问：<span className="font-mono text-[#111827]">{window.location.origin}</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <span>飞书强推送通道：</span>
-                <span
-                  className={
-                    data.endpoints.feishuConnected
-                      ? 'font-medium text-emerald-700'
-                      : 'text-[#a1a1aa]'
-                  }
-                >
-                  {data.endpoints.feishuConnected ? '已连接（同步推送中）' : '未启用（纯 /m 直连模式）'}
-                </span>
               </div>
             </div>
 

@@ -7,7 +7,7 @@ interface PresetTab {
 }
 
 interface EmbeddedBrowserSlotProps {
-  target: 'feishu' | 'muse';
+  target: 'muse';
   initialUrl: string;
   presets?: PresetTab[];
   visible?: boolean;
@@ -130,7 +130,7 @@ export const EmbeddedBrowserSlot: React.FC<EmbeddedBrowserSlotProps> = ({
 
       <div ref={containerRef} className="relative flex-1 bg-[#f7f7f8]">
         <div className="flex h-full items-center justify-center text-xs text-[#8a8f98]">
-          内嵌 Chromium 视窗（独立持久化分区：{target === 'muse' ? 'persist:fmc-muse' : 'persist:fmc-feishu'}）
+          内嵌 Chromium 视窗（独立持久化分区：persist:fmc-muse）
         </div>
       </div>
     </div>

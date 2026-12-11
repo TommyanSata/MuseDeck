@@ -140,7 +140,7 @@ export class WorkflowManager {
   private store: FmcStore;
   private onStatus: (status: WorkflowRunState) => void;
   private wakeMuse: (text: string) => Promise<{ ok: boolean; message: string }>;
-  private notifyFeishu: (text: string) => Promise<boolean>;
+  private notifyUser: (text: string) => Promise<boolean>;
   private quotas?: QuotaManager;
   private redispatchTask?: (req: DispatchRequest) => Promise<RunningTaskInfo>;
 
@@ -164,12 +164,12 @@ export class WorkflowManager {
     store: FmcStore,
     onStatus: (status: WorkflowRunState) => void,
     wakeMuse: (text: string) => Promise<{ ok: boolean; message: string }>,
-    notifyFeishu: (text: string) => Promise<boolean>
+    notifyUser: (text: string) => Promise<boolean>
   ) {
     this.store = store;
     this.onStatus = onStatus;
     this.wakeMuse = wakeMuse;
-    this.notifyFeishu = notifyFeishu;
+    this.notifyUser = notifyUser;
     this.run = this.createIdleRun();
   }
 
@@ -235,7 +235,7 @@ export class WorkflowManager {
     return { ...this.run, activeTaskIds: [...this.run.activeTaskIds] };
   }
 
-  /** Called when a user sends a new high-level requirement to Muse (desktop or Feishu) */
+  /** Called when a user sends a new high-level requirement to Muse (desktop or mobile /m) */
   startNewGoal(goal: string): void {
     const cfg = this.getConfig();
     this.clearTimers();
@@ -329,7 +329,7 @@ export class WorkflowManager {
     return { allowed: true, statusCode: 200 };
   }
 
-  onTaskDispatched(task: RunningTaskInfo, prompt: string, source: 'user' | 'muse' | 'feishu'): void {
+  onTaskDispatched(task: RunningTaskInfo, prompt: string, source: 'user' | 'muse'): void {
     if (source !== 'muse') return;
     this.clearTimers();
     this.run.quotaRetryAt = undefined;
@@ -406,7 +406,7 @@ export class WorkflowManager {
     this.run.quotaRetryAt = undefined;
     this.run.pauseReason = reason;
     this.emit();
-    void this.notifyFeishu(
+    void this.notifyUser(
       `⚠️ 【MuseDeck 工作流已自动暂停】\n原因：${reason}\n已完成子任务：${this.run.completedTaskCount} 个，累计消耗约 ${Math.round(this.run.tokensUsed / 1000)}k tokens。\n请在桌面端点击继续或直接回复修改意见。`
     );
   }
@@ -507,7 +507,7 @@ export class WorkflowManager {
         this.run.pauseReason = `检测到 ${exhaustedNames} 额度触顶，正在自动移交 ${backupClis.map((b) => b.id).join('/')} 接力`;
         this.emit();
 
-        void this.notifyFeishu(
+        void this.notifyUser(
           `⚡ 【额度触顶 · 自动无缝接力】\n检测到 [${exhaustedNames}] 触发额度/速率上限（${quotaHitItems[0].quotaReason || 'Usage limit'}）。\nMuseDeck 已自动唤醒 Muse 将同一工作区无缝移交给备选工具 [${backupClis.map((b) => b.id).join(' / ')}] 接力完成，无需你手动干预！`
         );
 
@@ -564,7 +564,7 @@ ${handoffDetails}
           void this.retryQuotaNow();
         }, delayMs);
 
-        void this.notifyFeishu(
+        void this.notifyUser(
           `⏳ 【额度冷却等待 · 到点自动续跑】\n[${exhaustedNames}] 暂时触发限额（${quotaHitItems[0].quotaReason || 'Usage limit'}），当前未启用其他备选 CLI。\n系统将在约 ${waitMin} 分钟后自动在同一工作区续跑（第 ${this.quotaRetryCount}/3 次）；你也可开启其他 CLI，或回复「继续」立即重试。`
         );
         return;
@@ -681,7 +681,7 @@ ${nextInstruction}${dataVerifyTip}`;
   /** Stage 1: Called by Muse via POST /api/v1/workflow/propose-project before plan & dispatch */
   async proposeProject(
     proposal: PendingProjectProposal,
-    sendToFeishu = true
+    shouldNotify = true
   ): Promise<boolean> {
     this.run.phase = 'awaiting_project_approval';
     this.run.pendingProjectProposal = proposal;
@@ -689,7 +689,7 @@ ${nextInstruction}${dataVerifyTip}`;
     this.run.pauseReason = undefined;
     this.emit();
 
-    if (sendToFeishu) {
+    if (shouldNotify) {
       const actionLine =
         proposal.action === 'create_new'
           ? `建议新建项目：《${proposal.projectName}》`
@@ -710,7 +710,7 @@ ${nextInstruction}${dataVerifyTip}`;
         ? 'B. 改为新建独立项目（请直接回复你想新建的项目名）'
         : `B. 改为放入《${defaultProjName}》`;
       const msg = `📁 【项目归属确认 · 请回复 A / B】\n${actionLine}${extraLines ? `\n${extraLines}` : ''}\n\nA. 确认采用《${proposal.projectName}》，进入下一步模型与方案选择\n${optionBLine}\n\n👉 请直接回复字母 A${isAlreadyDefault ? '' : ' 或 B'}（也可直接回复你想指定的其他项目名）！`;
-      return this.notifyFeishu(msg);
+      return this.notifyUser(msg);
     }
     return true;
   }
@@ -793,7 +793,7 @@ ${nextInstruction}${dataVerifyTip}`;
           matchedPresetId?: string;
           matchedPresetName?: string;
         },
-    sendToFeishu = true
+    shouldNotify = true
   ): Promise<boolean> {
     const rawObj = typeof input === 'string' ? { plan: input } : input;
     const planText = (rawObj.plan || '').trim();
@@ -852,7 +852,7 @@ ${nextInstruction}${dataVerifyTip}`;
     this.run.pauseReason = undefined;
     this.emit();
 
-    if (sendToFeishu) {
+    if (shouldNotify) {
       // Avoid repeating A/B/C lines if Muse already wrote explicit "A." & "B." & "C." lines inside planText
       const alreadyHasAbc =
         /(?:^|\n)\s*[🅰️A][.、：:\s]/m.test(planText) &&
@@ -864,7 +864,7 @@ ${nextInstruction}${dataVerifyTip}`;
         : `\n\n【请选择本次任务的模型与分工方案】\nA. Muse 推荐：${optionA}\nB. 用户预设推荐：${optionB}\nC. 用户当前预设：${optionC}`;
 
       const msg = `📝 【执行方案与模型分工选择 · 请回复 A / B / C】\n${planText}${abcBlock}\n\n👉 请直接回复字母 A、B 或 C 立即开工（或直接回复修改意见）！`;
-      return this.notifyFeishu(msg);
+      return this.notifyUser(msg);
     }
     return true;
   }
@@ -973,15 +973,15 @@ ${nextInstruction}${dataVerifyTip}`;
     return this.getStatus();
   }
 
-  async markAwaitingUser(summary: string, sendToFeishu = true): Promise<boolean> {
+  async markAwaitingUser(summary: string, shouldNotify = true): Promise<boolean> {
     this.run.phase = 'awaiting_user';
     this.run.lastSummary = summary;
     this.run.pauseReason = undefined;
     this.emit();
 
-    if (sendToFeishu) {
+    if (shouldNotify) {
       const msg = `📋 【Muse 审阅完成 · 请回复 A / B 验收】\n${summary}\n\n（累计 ${this.run.round} 轮 · 约 ${Math.round(this.run.tokensUsed / 1000)}k tokens）\nA. 验收满意，直接结项 ✅\nB. 需要继续调整（请直接发送修改意见或截图）\n\n👉 回复字母 A 立即结项，或直接发送具体修改要求继续迭代！`;
-      return this.notifyFeishu(msg);
+      return this.notifyUser(msg);
     }
     return true;
   }

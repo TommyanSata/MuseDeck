@@ -40,7 +40,7 @@ function stripAnsi(text: string): string {
   return text.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, '');
 }
 
-function cleanCliReply(raw: string, agentId?: string): { clean: string; hasExtra: boolean } {
+export function cleanCliReply(raw: string, agentId?: string): { clean: string; hasExtra: boolean } {
   const normalized = stripAnsi(raw || '').replace(/\r\n/g, '\n').trim();
   if (!normalized) return { clean: '', hasExtra: false };
 
@@ -433,7 +433,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                 {activeCli?.name || activeCliId} · {activeProject?.name || '默认总控台'}
               </h3>
               <p className="mt-1.5 max-w-md text-[12.5px] leading-relaxed text-[#71717a]">
-                这是 {activeCli?.name || activeCliId} 在当前项目中的独立对话窗口。无论是本地下发还是由 Muse / 飞书派单给该 CLI 的任务，都会清晰沉淀在此。
+                这是 {activeCli?.name || activeCliId} 在当前项目中的独立对话窗口。无论是本地下发还是由 Muse 派单给该 CLI 的任务，都会清晰沉淀在此。
               </p>
             </div>
           ) : (
@@ -445,11 +445,9 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                   const senderLabel =
                     msg.source === 'muse'
                       ? 'Muse 派单'
-                      : msg.source === 'feishu'
-                        ? '飞书指令'
-                        : msg.source === 'system'
-                          ? '系统'
-                          : '你';
+                      : msg.source === 'system'
+                        ? '系统'
+                        : '你';
                   return (
                     <div key={msg.id} className="flex items-start justify-end gap-2.5">
                       <div className="flex max-w-[76%] flex-col items-end gap-1">
@@ -480,10 +478,6 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({
                           ) : (
                             <Sparkles className="h-3.5 w-3.5 text-white" />
                           )
-                        ) : msg.source === 'feishu' ? (
-                          <span className="flex h-full w-full items-center justify-center bg-[#3370ff] text-[11px] font-semibold text-white">
-                            飞
-                          </span>
                         ) : (
                           '你'
                         )}

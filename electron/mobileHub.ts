@@ -7,8 +7,7 @@ import zlib from 'zlib';
 import { app } from 'electron';
 import QRCode from 'qrcode';
 import { URL } from 'url';
-import { FeishuBridge } from './feishuBridge';
-import { MdDocManager, PublishedSpace, SpaceManager } from './spaceManager';
+import { MdDocManager, PodcastManager, PublishedPodcast, PublishedSpace, SpaceManager } from './spaceManager';
 import { FmcState, FmcStore, MobilePairedDevice, PermissionLevel } from './store';
 import { WorkflowManager } from './workflowManager';
 
@@ -25,6 +24,13 @@ export interface MobileBridgeHooks {
   };
   getMuseActivity?: () => unknown;
   captureSpaceFromMuse: () => Promise<{ ok: boolean; space?: unknown; message: string }>;
+  capturePodcastFromMuse?: (opts?: {
+    domId?: string;
+    title?: string;
+    coverUrl?: string;
+    durationText?: string;
+  }) => Promise<{ ok: boolean; podcast?: unknown; message: string }>;
+  clickMuseAction?: (actionId: string) => Promise<{ ok: boolean; message: string }>;
   approveProject: (forceDefault?: boolean) => Promise<unknown>;
   approvePlan: (choice?: 'A' | 'B' | 'C') => Promise<unknown>;
   approveWorkflow: () => Promise<unknown>;
@@ -188,10 +194,10 @@ function describeUserAgent(uaRaw: string | undefined, customName?: string): stri
 
 export class MobileHub {
   private store: FmcStore;
-  private feishu: FeishuBridge;
   private workflow: WorkflowManager;
   private spaces?: SpaceManager;
   private mdDocs?: MdDocManager;
+  private podcasts?: PodcastManager;
   private hooks?: MobileBridgeHooks;
   private tickets: PairingTicket[] = [];
   private sseClients = new Map<string, SseClient>();
@@ -201,16 +207,16 @@ export class MobileHub {
 
   constructor(
     store: FmcStore,
-    feishu: FeishuBridge,
     workflow: WorkflowManager,
     spaces?: SpaceManager,
-    mdDocs?: MdDocManager
+    mdDocs?: MdDocManager,
+    podcasts?: PodcastManager
   ) {
     this.store = store;
-    this.feishu = feishu;
     this.workflow = workflow;
     this.spaces = spaces;
     this.mdDocs = mdDocs;
+    this.podcasts = podcasts;
 
     this.heartbeatTimer = setInterval(() => {
       if (this.sseClients.size === 0) return;
@@ -526,6 +532,26 @@ export class MobileHub {
       relativeUrl: `/s/${encodeURIComponent(sp.id)}?k=${encodeURIComponent(sp.key)}`,
       previewUrl: sp.previewPngPath
         ? `/s/${encodeURIComponent(sp.id)}/preview.png?k=${encodeURIComponent(sp.key)}`
+        : ''
+    }));
+  }
+
+  private serializePodcastsForMobile(): Array<Record<string, unknown>> {
+    if (!this.podcasts) return [];
+    return this.podcasts.listPodcasts().map((pod: PublishedPodcast) => ({
+      id: pod.id,
+      key: pod.key,
+      title: pod.title,
+      subtitle: pod.subtitle || '播客',
+      summary: pod.summary || '',
+      durationText: pod.durationText || '',
+      durationSec: pod.durationSec,
+      mimeType: pod.mimeType,
+      projectId: pod.projectId || '',
+      createdAt: pod.createdAt,
+      relativeUrl: `/p/${encodeURIComponent(pod.id)}?k=${encodeURIComponent(pod.key)}`,
+      coverUrl: pod.coverPath
+        ? `/p/${encodeURIComponent(pod.id)}/cover?k=${encodeURIComponent(pod.key)}`
         : ''
     }));
   }
@@ -942,6 +968,7 @@ self.addEventListener('fetch', (event) => {
         permissionLevel: st.permissionLevel,
         spaces: this.serializeSpacesForMobile(),
         mdDocs: this.mdDocs ? this.mdDocs.listDocs() : [],
+        podcasts: this.serializePodcastsForMobile(),
         projects: (st.projects || []).map((p) => ({
           id: p.id,
           name: p.name,
@@ -956,7 +983,6 @@ self.addEventListener('fetch', (event) => {
         endpoints: {
           lanUrl,
           publicUrl,
-          feishuConnected: this.feishu.getStatus().state === 'connected',
           desktopHost: os.hostname()
         }
       });
@@ -1093,6 +1119,36 @@ self.addEventListener('fetch', (event) => {
         ...result,
         spaces: this.serializeSpacesForMobile()
       });
+      return true;
+    }
+
+    // 10.5 Remotely Capture Podcast Audio from Muse WebView
+    if (req.method === 'POST' && pathname === '/api/mobile/podcasts/capture') {
+      const body = await this.readJsonBody(req);
+      const result = this.hooks?.capturePodcastFromMuse
+        ? await this.hooks.capturePodcastFromMuse({
+            domId: typeof body.domId === 'string' ? body.domId : undefined,
+            title: typeof body.title === 'string' ? body.title : undefined,
+            coverUrl: typeof body.coverUrl === 'string' ? body.coverUrl : undefined,
+            durationText: typeof body.durationText === 'string' ? body.durationText : undefined
+          })
+        : { ok: false, message: '桌面端播客捕获未就绪' };
+      this.sendMobileJson(req, res, 200, {
+        ...result,
+        podcasts: this.serializePodcastsForMobile()
+      });
+      return true;
+    }
+
+    // 10.6 Remotely Click a Muse Interactive Action Button
+    if (req.method === 'POST' && pathname === '/api/mobile/chat/action') {
+      const body = await this.readJsonBody(req);
+      const actionId = String(body.actionId || '').trim();
+      const result =
+        actionId && this.hooks?.clickMuseAction
+          ? await this.hooks.clickMuseAction(actionId)
+          : { ok: false, message: '桌面端动作触发未就绪' };
+      this.sendMobileJson(req, res, 200, result);
       return true;
     }
 

@@ -1,14 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Building2,
+  CheckCircle2,
   ChevronDown,
   Download,
   ExternalLink,
   Eye,
   EyeOff,
-  Folder,
   FolderOpen,
   History,
   Loader2,
+  MessageSquare,
   Minimize2,
   Plus,
   Power,
@@ -26,18 +28,22 @@ import {
 import { BridgeView } from './components/BridgeView';
 import { CliBrandIcon } from './components/CliBrandIcon';
 import { CliManagerView } from './components/CliManagerView';
+import { DepartmentModal } from './components/DepartmentModal';
+import { GroupChatView } from './components/GroupChatView';
+import { MemberProcessWindow } from './components/MemberProcessWindow';
 import { MuseChatView } from './components/MuseChatView';
 import { OnboardingWizard } from './components/OnboardingWizard';
+import { OrgGroupMosaicAvatar, OrgMemberAvatar } from './components/OrgAvatar';
 import { DEFAULT_APP_SETTINGS, SettingsView } from './components/SettingsView';
-import { WorkspaceView } from './components/WorkspaceView';
 import {
   AppSettings,
   AppUpdateCheckResult,
   CliUserConfig,
   DetectedCli,
-  FeishuStatusEvent,
   FmcState,
   MuseLiveStateEvent,
+  OrgChatGroup,
+  OrgMember,
   PermissionLevel,
   ProjectGroup,
   ScannedLocalSession,
@@ -46,7 +52,7 @@ import {
   WorkflowRunState
 } from './types';
 
-type NavTab = 'muse' | 'workspace' | 'clis' | 'bridge' | 'settings';
+type NavTab = 'muse' | 'group' | 'clis' | 'bridge' | 'settings';
 
 const FONT_SIZE_ZOOM: Record<AppSettings['fontSize'], string> = {
   small: '0.92',
@@ -69,20 +75,22 @@ const MONO_FONT_MAP: Record<AppSettings['monoFont'], string> = {
   consolas: "Consolas, 'Courier New', monospace"
 };
 
-function cleanThreadTitle(raw: string, fallback: string): string {
-  const firstLine = (raw || '')
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .find(Boolean);
-  if (!firstLine) return fallback;
-  return firstLine.length > 26 ? `${firstLine.slice(0, 26)}…` : firstLine;
-}
-
 export const App: React.FC = () => {
+  const popoutInfo = useMemo(() => {
+    const sp = new URLSearchParams(window.location.search);
+    const kind = sp.get('popout');
+    if (kind !== 'group' && kind !== 'member' && kind !== 'muse') return null;
+    return {
+      kind,
+      groupId: sp.get('groupId') || '',
+      memberId: sp.get('memberId') || '',
+      projectId: sp.get('projectId') || ''
+    };
+  }, []);
+
   const [state, setState] = useState<FmcState | null>(null);
   const [clis, setClis] = useState<DetectedCli[]>([]);
   const [scanning, setScanning] = useState(false);
-  const [feishuStatus, setFeishuStatus] = useState<FeishuStatusEvent>({ state: 'disconnected' });
   const [tunnelStatus, setTunnelStatus] = useState<TunnelStatusEvent>({ state: 'stopped' });
   const [workflowStatus, setWorkflowStatus] = useState<WorkflowRunState | null>(null);
   const [museLive, setMuseLive] = useState<MuseLiveStateEvent>({
@@ -91,11 +99,11 @@ export const App: React.FC = () => {
     hasPendingPermission: false
   });
   const [activeTab, setActiveTab] = useState<NavTab>('muse');
-  const [activeProjectId, setActiveProjectId] = useState<string>('proj-default');
-  const [activeCliId, setActiveCliId] = useState<string>('codex');
+  const [activeOrgGroupId, setActiveOrgGroupId] = useState<string>(popoutInfo?.groupId || '');
+  const [showDepartmentModal, setShowDepartmentModal] = useState(false);
   const [copiedBrief, setCopiedBrief] = useState(false);
 
-  // Sidebar interactions: collapsible folders, quick search & resizable width
+  // Sidebar interactions: quick search & resizable width
   const [leftWidth, setLeftWidth] = useState<number>(() => {
     try {
       const saved = Number.parseInt(window.localStorage.getItem('musedeck:left-sidebar-width') || '', 10);
@@ -106,7 +114,6 @@ export const App: React.FC = () => {
     return 256;
   });
   const [draggingLeft, setDraggingLeft] = useState(false);
-  const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -145,8 +152,6 @@ export const App: React.FC = () => {
   const [editProjName, setEditProjName] = useState('');
   const [editProjDesc, setEditProjDesc] = useState('');
   const [editProjPath, setEditProjPath] = useState('');
-  const [activeSessionId, setActiveSessionId] = useState('');
-  const [expandedCliNodes, setExpandedCliNodes] = useState<Record<string, boolean>>({});
   const [cliConfigProject, setCliConfigProject] = useState<ProjectGroup | null>(null);
   const [cliConfigUseGlobal, setCliConfigUseGlobal] = useState(true);
   const [cliConfigSelected, setCliConfigSelected] = useState<string[]>([]);
@@ -246,13 +251,16 @@ export const App: React.FC = () => {
         open: false,
         importing: false
       }));
-      // Automatically focus the first imported session if imported into a specific project
+      // Automatically focus the imported project's Project Group so the user sees its CLI members on the right panel
       const newest = (res.state.sessions || [])[0];
       if (newest && res.importedCount > 0) {
-        setActiveProjectId(newest.projectId);
-        setActiveCliId(newest.cliId);
-        setActiveSessionId(newest.id);
-        switchTab('workspace');
+        const matchedGroup = (res.state.orgGroups || []).find(
+          (g) => g.kind === 'project' && g.projectId === newest.projectId
+        );
+        if (matchedGroup) {
+          setActiveOrgGroupId(matchedGroup.id);
+          switchTab('group');
+        }
       }
     } finally {
       setImportModal((prev) => ({ ...prev, importing: false }));
@@ -293,29 +301,24 @@ export const App: React.FC = () => {
   const handleDeleteProject = async (proj: ProjectGroup) => {
     setProjectMenu(null);
     if (proj.id === 'proj-default') return;
-    const ok = window.confirm(`确定要删除项目「${proj.name}」及其会话记录吗？（不会删除你磁盘上的代码文件）`);
+    const ok = window.confirm(`确定要删除项目群「${proj.name}」及其会话记录吗？（不会删除你磁盘上的代码文件）`);
     if (!ok) return;
     const next = await window.fmc.deleteProject(proj.id);
     setState(next);
-    if (activeProjectId === proj.id) {
-      setActiveProjectId(next.projects[0]?.id || 'proj-default');
+    if (activeOrgGroupId === `ogrp-${proj.id}`) {
+      setActiveOrgGroupId('ogrp-proj-default');
     }
   };
 
   const loadAll = async () => {
-    const [st, fs, ts, wf] = await Promise.all([
+    const [st, ts, wf] = await Promise.all([
       window.fmc.getState(),
-      window.fmc.getFeishuStatus(),
       window.fmc.getTunnelStatus(),
       window.fmc.getWorkflowStatus()
     ]);
     setState(st);
-    setFeishuStatus(fs);
     setTunnelStatus(ts);
     setWorkflowStatus(wf);
-    if (st.projects.length > 0 && !st.projects.some((p) => p.id === activeProjectId)) {
-      setActiveProjectId(st.projects[0].id);
-    }
   };
 
   const rescanClis = async () => {
@@ -323,12 +326,6 @@ export const App: React.FC = () => {
     try {
       const detected = await window.fmc.scanClis();
       setClis(detected);
-      const firstEnabled = detected.find((c) => c.config.enabled);
-      if (firstEnabled) {
-        setActiveCliId((prev) =>
-          detected.some((c) => c.id === prev) ? prev : firstEnabled.id
-        );
-      }
     } finally {
       setScanning(false);
     }
@@ -349,9 +346,6 @@ export const App: React.FC = () => {
         )
       );
     });
-    const offFeishu = window.fmc.onEvent('feishu:status', (payload) => {
-      setFeishuStatus(payload as FeishuStatusEvent);
-    });
     const offTunnel = window.fmc.onEvent('tunnel:status', (payload) => {
       setTunnelStatus(payload as TunnelStatusEvent);
     });
@@ -362,11 +356,13 @@ export const App: React.FC = () => {
       setMuseLive(payload as MuseLiveStateEvent);
     });
     const offCloseReq = window.fmc.onEvent('window:closeRequested', () => {
+      if (popoutInfo) return;
       setCloseChoice('tray');
       setRememberClose(false);
       setShowCloseModal(true);
     });
     const offUpdateAvail = window.fmc.onEvent('app:updateAvailable', (payload) => {
+      if (popoutInfo) return;
       const upd = payload as AppUpdateCheckResult;
       if (upd?.hasUpdate) {
         setAvailableUpdate(upd);
@@ -379,7 +375,6 @@ export const App: React.FC = () => {
     });
     return () => {
       offState();
-      offFeishu();
       offTunnel();
       offWorkflow();
       offMuseLive();
@@ -390,9 +385,9 @@ export const App: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Show concise What's New summary once on first launch after upgrading to a new version
+  // Show concise What's New summary once on first launch after upgrading to a new version (main window only)
   useEffect(() => {
-    if (!state?.onboardingCompleted || whatsNewCheckedRef.current) return;
+    if (popoutInfo || !state?.onboardingCompleted || whatsNewCheckedRef.current) return;
     whatsNewCheckedRef.current = true;
     void window.fmc.getWhatsNew().then((info) => {
       if (info.shouldShow) {
@@ -400,7 +395,7 @@ export const App: React.FC = () => {
         setWhatsNewModal(info);
       }
     });
-  }, [state?.onboardingCompleted]);
+  }, [popoutInfo, state?.onboardingCompleted]);
 
   // Auto-fetch Muse custom avatar once if in avatar mode and not yet cached
   const avatarAutoFetched = useRef(false);
@@ -447,21 +442,29 @@ export const App: React.FC = () => {
   }, [state?.settings]);
 
   const switchTab = (next: NavTab) => {
-    if (next !== 'muse') {
+    if (next !== 'muse' && !popoutInfo) {
       void window.fmc.hideEmbeddedViews();
     }
     setActiveTab(next);
   };
 
-  const openCliThread = (projId: string, cliId: string) => {
-    void window.fmc.hideEmbeddedViews();
-    setActiveProjectId(projId);
-    setActiveCliId(cliId);
-    setActiveTab('workspace');
+  const openMemberProcessWindow = (memberId: string, projectId?: string, groupId?: string) => {
+    void window.fmc.openPopoutWindow({
+      kind: 'member',
+      memberId,
+      projectId: projectId || 'proj-default',
+      groupId
+    });
   };
 
-  const toggleProjectCollapse = (projId: string) => {
-    setCollapsedProjects((prev) => ({ ...prev, [projId]: !prev[projId] }));
+  const openGroupPopoutWindow = (grp: OrgChatGroup) => {
+    const kindLabel =
+      grp.kind === 'department' ? '部门群' : grp.kind === 'member_dm' ? '私聊' : '项目群';
+    void window.fmc.openPopoutWindow({
+      kind: 'group',
+      groupId: grp.id,
+      title: `${grp.name} · ${kindLabel} — MuseDeck`
+    });
   };
 
   const handleSaveCliConfig = async (cliId: string, config: CliUserConfig) => {
@@ -495,58 +498,86 @@ export const App: React.FC = () => {
     setNewProjDesc('');
     setNewProjPath('');
     setShowNewProj(false);
-    const defaultCli = clis.find((c) => c.config.enabled)?.id || activeCliId || 'codex';
-    openCliThread(proj.id, defaultCli);
-  };
-
-  // Build "最近" (recent active per-CLI threads across all projects)
-  const recentThreads = useMemo(() => {
-    if (!state) return [];
-    const map = new Map<
-      string,
-      {
-        key: string;
-        projectId: string;
-        cliId: string;
-        title: string;
-        updatedAt: string;
-        running: boolean;
-      }
-    >();
-
-    for (const msg of state.messages) {
-      if (!msg.agentId) continue;
-      const key = `${msg.projectId}::${msg.agentId}`;
-      const existing = map.get(key);
-      const cliName = clis.find((c) => c.id === msg.agentId)?.name || msg.agentId;
-      const candidateTitle =
-        msg.role === 'directive'
-          ? cleanThreadTitle(msg.content, `${cliName} 对话`)
-          : existing?.title || cleanThreadTitle(msg.title || msg.content, `${cliName} 对话`);
-
-      if (!existing || msg.createdAt >= existing.updatedAt) {
-        map.set(key, {
-          key,
-          projectId: msg.projectId,
-          cliId: msg.agentId,
-          title: candidateTitle,
-          updatedAt: msg.createdAt,
-          running: msg.status === 'running' || Boolean(existing?.running)
-        });
-      }
+    const nextSt = await window.fmc.getState();
+    setState(nextSt);
+    const createdGroup = (nextSt.orgGroups || []).find(
+      (g) => g.kind === 'project' && g.projectId === proj.id
+    );
+    if (createdGroup) {
+      setActiveOrgGroupId(createdGroup.id);
+      switchTab('group');
     }
-
-    const q = searchQuery.trim().toLowerCase();
-    return Array.from(map.values())
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      .filter((t) => !q || t.title.toLowerCase().includes(q) || t.cliId.toLowerCase().includes(q))
-      .slice(0, 6);
-  }, [state, clis, searchQuery]);
+  };
 
   if (!state) {
     return (
       <div className="flex h-screen items-center justify-center bg-white text-[13px] text-[#71717a]">
         正在启动 MuseDeck...
+      </div>
+    );
+  }
+
+  // Standalone Independent Popout Windows (Group / Department / DM / Member Process / Muse)
+  if (popoutInfo) {
+    if (popoutInfo.kind === 'member') {
+      return (
+        <MemberProcessWindow
+          memberId={popoutInfo.memberId}
+          projectId={popoutInfo.projectId}
+          groupId={popoutInfo.groupId}
+          state={state}
+          clis={clis}
+          onStateChange={(next) => setState(next)}
+          onCancelTask={async (taskId) => {
+            await window.fmc.cancelTask(taskId);
+          }}
+        />
+      );
+    }
+    if (popoutInfo.kind === 'muse') {
+      return (
+        <div className="flex h-screen flex-col overflow-hidden bg-white select-text">
+          <MuseChatView
+            state={state}
+            clis={clis}
+            tunnelStatus={tunnelStatus}
+            workflowStatus={workflowStatus}
+            isPopout
+            onChangePermission={async (level: PermissionLevel) => {
+              const next = await window.fmc.setPermissionLevel(level);
+              setState(next);
+            }}
+            onCopyBrief={handleCopyBrief}
+            copiedBrief={copiedBrief}
+            onNavigateBridge={() => {}}
+            onNavigateClis={() => {}}
+            onStateChange={(next) => setState(next)}
+            onOpenOrgGroup={(grp) => openGroupPopoutWindow(grp)}
+          />
+        </div>
+      );
+    }
+    return (
+      <div className="flex h-screen flex-col overflow-hidden bg-white select-text">
+        <GroupChatView
+          groupId={activeOrgGroupId || popoutInfo.groupId}
+          state={state}
+          clis={clis}
+          isPopout
+          onStateChange={(next) => setState(next)}
+          onSelectGroup={(grp) => setActiveOrgGroupId(grp.id)}
+          onOpenMemberProcess={openMemberProcessWindow}
+          onPopoutGroup={openGroupPopoutWindow}
+          onOpenDepartments={() => setShowDepartmentModal(true)}
+        />
+        <DepartmentModal
+          open={showDepartmentModal}
+          state={state}
+          clis={clis}
+          onClose={() => setShowDepartmentModal(false)}
+          onStateChange={(next) => setState(next)}
+          onOpenGroup={(grp) => setActiveOrgGroupId(grp.id)}
+        />
       </div>
     );
   }
@@ -578,7 +609,7 @@ export const App: React.FC = () => {
             <div>
               <div className="font-medium text-[#111827]">最小化到系统托盘</div>
               <p className="mt-0.5 text-[11.5px] text-[#71717a]">
-                后台保持飞书长连接与 Tailscale 永久域名在线，随时可从右下角托盘恢复窗口。
+                后台保持本地 API、手机直连 (/m) 与 Tailscale 永久域名在线，随时可从右下角托盘恢复窗口。
               </p>
             </div>
           </button>
@@ -596,7 +627,7 @@ export const App: React.FC = () => {
             <div>
               <div className="font-medium text-[#111827]">完全退出程序</div>
               <p className="mt-0.5 text-[11.5px] text-[#71717a]">
-                关闭主窗口并彻底停止本地 API、飞书桥接及内嵌隧道进程。
+                关闭主窗口并彻底停止本地 API、手机直连及内嵌隧道进程。
               </p>
             </div>
           </button>
@@ -643,7 +674,6 @@ export const App: React.FC = () => {
           state={state}
           clis={clis}
           scanning={scanning}
-          feishuStatus={feishuStatus}
           onRescanClis={() => void rescanClis()}
           onSaveCliConfig={handleSaveCliConfig}
           onComplete={async () => {
@@ -775,7 +805,7 @@ export const App: React.FC = () => {
               title={
                 tunnelStatus.state === 'running'
                   ? 'Tailscale 永久域名在线'
-                  : '查看飞书 & 隧道状态'
+                  : '查看手机直连 & 公网隧道状态'
               }
             >
               <Radio className="h-4 w-4" />
@@ -822,6 +852,17 @@ export const App: React.FC = () => {
               }`}
               title="点击进入 Muse 总管对话"
             >
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void window.fmc.openPopoutWindow({ kind: 'muse', title: 'Muse 总管 — MuseDeck' });
+                }}
+                className="absolute top-2 right-2 rounded-lg p-1 text-[#a1a1aa] opacity-0 transition-all hover:bg-[#f4f4f5] hover:text-[#111827] group-hover:opacity-100"
+                title="独立窗口打开 Muse 总管"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+              </button>
               <div className="relative h-[68px] w-[68px]">
                 <div
                   className={`flex h-full w-full items-center justify-center overflow-hidden rounded-full border bg-[#fafafa] transition-all ${
@@ -892,9 +933,8 @@ export const App: React.FC = () => {
               </div>
             </div>
           ) : (
-            <button
-              onClick={() => switchTab('muse')}
-              className={`flex h-9 w-full items-center justify-between gap-2 rounded-xl border px-2.5 text-[12.5px] transition-colors ${
+            <div
+              className={`group flex h-9 w-full items-center justify-between gap-1 rounded-xl border px-2 text-[12.5px] transition-colors ${
                 activeTab === 'muse'
                   ? 'border-[#d4d4d8] bg-white font-medium text-[#111827] shadow-2xs'
                   : 'border-[#eaecef] bg-white/70 text-[#27272a] hover:bg-white'
@@ -905,7 +945,11 @@ export const App: React.FC = () => {
                   : '点击进入 Muse 总管对话'
               }
             >
-              <span className="flex min-w-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => switchTab('muse')}
+                className="flex min-w-0 flex-1 items-center gap-2 text-left"
+              >
                 {museLive.avatarUrl || state.muse.avatarUrl ? (
                   <img
                     src={museLive.avatarUrl || state.muse.avatarUrl}
@@ -916,7 +960,17 @@ export const App: React.FC = () => {
                   <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#52525b]" />
                 )}
                 <span className="truncate">Muse 总管</span>
-              </span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void window.fmc.openPopoutWindow({ kind: 'muse', title: 'Muse 总管 — MuseDeck' })
+                }
+                className="rounded p-1 text-[#a1a1aa] opacity-0 transition-opacity hover:bg-[#f0f0f2] hover:text-[#111827] group-hover:opacity-100"
+                title="独立窗口打开 Muse 总管"
+              >
+                <ExternalLink className="h-3 w-3" />
+              </button>
               <span
                 className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                   museLive.isBusy
@@ -926,281 +980,222 @@ export const App: React.FC = () => {
                       : 'bg-[#a1a1aa]'
                 }`}
               />
-            </button>
+            </div>
           )}
         </div>
 
-        {/* Scrollable Middle: 项目 (with per-CLI child rows) + 最近 */}
-        <div className="flex-1 overflow-y-auto px-2.5 pb-3">
-          {/* 项目 Section */}
-          <div className="mt-2">
-            <div className="mb-1 flex items-center justify-between px-2">
-              <span className="text-[12px] font-medium text-[#8a8f98]">项目</span>
-              <div className="flex items-center gap-0.5">
-                <button
-                  onClick={() => void openScanSessionsModal(undefined)}
-                  className="rounded-md p-1 text-[#71717a] transition-colors hover:bg-[#ececef] hover:text-[#111827]"
-                  title="全局扫描本地 CLI 历史对话并按项目自动归类导入"
+        {/* Scrollable Middle: Unified 3 Sections — 项目群 / 部门群 / 私聊 */}
+        <div className="flex-1 overflow-y-auto px-2.5 pb-3 space-y-4">
+          {(() => {
+            const allGroups = state.orgGroups || [];
+            const allOrgMembers = state.orgMembers || [];
+            const orgMessages = state.orgMessages || [];
+            const matchesQuery = (g: OrgChatGroup) =>
+              !q ||
+              g.name.toLowerCase().includes(q) ||
+              (g.description || '').toLowerCase().includes(q) ||
+              (g.lastMessagePreview || '').toLowerCase().includes(q);
+
+            // 1. Project Groups (公司大群 proj-default pinned first!)
+            const projectGroups = allGroups
+              .filter((g) => g.kind === 'project' && matchesQuery(g))
+              .sort((a, b) => {
+                if (a.projectId === 'proj-default') return -1;
+                if (b.projectId === 'proj-default') return 1;
+                return (b.lastMessageAt || '').localeCompare(a.lastMessageAt || '');
+              });
+
+            // 2. Department Groups
+            const departmentGroups = allGroups
+              .filter((g) => g.kind === 'department' && matchesQuery(g))
+              .sort((a, b) => (b.lastMessageAt || '').localeCompare(a.lastMessageAt || ''));
+
+            // 3. Direct Messages (ONLY shown if user actually sent/has messages, or currently selected)
+            const dmGroups = allGroups
+              .filter((g) => {
+                if (g.kind !== 'member_dm') return false;
+                if (!matchesQuery(g)) return false;
+                const hasMsgs = orgMessages.some((m) => m.groupId === g.id);
+                return hasMsgs || (activeTab === 'group' && activeOrgGroupId === g.id);
+              })
+              .sort((a, b) => (b.lastMessageAt || '').localeCompare(a.lastMessageAt || ''));
+
+            const renderGroupRow = (grp: OrgChatGroup) => {
+              const isSel = activeTab === 'group' && activeOrgGroupId === grp.id;
+              const isHq = grp.projectId === 'proj-default';
+              const gMembers = grp.memberIds
+                .map((id) => allOrgMembers.find((m) => m.id === id))
+                .filter((x): x is OrgMember => Boolean(x));
+              const cliMembers = gMembers.filter((m) => m.kind === 'cli');
+              const busyCount = cliMembers.filter((m) => m.status === 'busy').length;
+              const linkedProject = grp.projectId
+                ? state.projects.find((p) => p.id === grp.projectId)
+                : undefined;
+
+              return (
+                <div
+                  key={grp.id}
+                  onContextMenu={(e) => {
+                    if (!linkedProject) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setProjectMenu({
+                      projectId: linkedProject.id,
+                      x: Math.min(e.clientX, window.innerWidth - 210),
+                      y: Math.min(e.clientY, window.innerHeight - 190)
+                    });
+                  }}
+                  className={`group/item relative flex w-full items-center gap-2 rounded-xl px-2 py-1.5 transition-colors ${
+                    isSel
+                      ? 'bg-[#ececef] font-medium text-[#111827]'
+                      : 'text-[#3f3f46] hover:bg-[#f0f0f2] hover:text-[#111827]'
+                  }`}
                 >
-                  <History className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  onClick={() => setShowNewProj(true)}
-                  className="rounded-md p-1 text-[#71717a] transition-colors hover:bg-[#ececef] hover:text-[#111827]"
-                  title="新建项目组"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              {state.projects.map((proj) => {
-                const isCollapsed = Boolean(collapsedProjects[proj.id]);
-                const projMsgs = state.messages.filter((m) => m.projectId === proj.id);
-
-                // Collect CLIs for this project: per-project allowedClis (if configured) OR globally enabled CLIs + any CLI with history
-                const cliIdSet = new Set<string>();
-                const hasCustomClis = Array.isArray(proj.allowedClis) && proj.allowedClis.length > 0;
-                if (hasCustomClis) {
-                  proj.allowedClis!.forEach((id) => cliIdSet.add(id));
-                } else {
-                  enabledClis.forEach((c) => cliIdSet.add(c.id));
-                }
-                projMsgs.forEach((m) => {
-                  if (m.agentId) cliIdSet.add(m.agentId);
-                });
-                if (cliIdSet.size === 0 && clis.length > 0) {
-                  cliIdSet.add(clis[0].id);
-                }
-
-                const cliRows = Array.from(cliIdSet)
-                  .map((cliId) => {
-                    const cliDef = clis.find((c) => c.id === cliId);
-                    const cliName = cliDef?.name || cliId;
-                    const msgs = projMsgs.filter((m) => m.agentId === cliId);
-                    const lastDirective = [...msgs].reverse().find((m) => m.role === 'directive');
-                    const lastMsg = msgs[msgs.length - 1];
-                    const isRunning = msgs.some((m) => m.status === 'running');
-                    const label = lastDirective
-                      ? cleanThreadTitle(lastDirective.content, `${cliName} 对话`)
-                      : `${cliName}`;
-                    return {
-                      cliId,
-                      cliName,
-                      label,
-                      hasHistory: msgs.length > 0,
-                      isRunning,
-                      lastAt: lastMsg?.createdAt || ''
-                    };
-                  })
-                  .filter(
-                    (row) =>
-                      !q ||
-                      proj.name.toLowerCase().includes(q) ||
-                      row.label.toLowerCase().includes(q) ||
-                      row.cliName.toLowerCase().includes(q)
-                  );
-
-                if (q && cliRows.length === 0 && !proj.name.toLowerCase().includes(q)) {
-                  return null;
-                }
-
-                return (
-                  <div key={proj.id}>
-                    {/* Folder Header Row (Right-click for rename / description / directory / delete) */}
-                    <button
-                      onClick={() => toggleProjectCollapse(proj.id)}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setProjectMenu({
-                          projectId: proj.id,
-                          x: Math.min(e.clientX, window.innerWidth - 210),
-                          y: Math.min(e.clientY, window.innerHeight - 180)
-                        });
-                      }}
-                      className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-[13px] font-medium text-[#3f3f46] transition-colors hover:bg-[#f0f0f2] hover:text-[#111827]"
-                      title={`${proj.name}${proj.description ? `\n简介：${proj.description}` : ''}${proj.repoPath ? `\n目录：${proj.repoPath}` : ''}\n（右键管理项目）`}
-                    >
-                      <Folder className="h-4 w-4 shrink-0 text-[#71717a]" />
-                      <span className="min-w-0 flex-1 truncate">{proj.name}</span>
-                      {Array.isArray(proj.allowedClis) && proj.allowedClis.length > 0 && (
-                        <span
-                          className="shrink-0 rounded bg-[#f4f4f5] px-1.5 py-0.2 text-[10px] font-medium text-[#71717a]"
-                          title={`该项目限定使用 ${proj.allowedClis.length} 个 CLI`}
-                        >
-                          {proj.allowedClis.length} CLI
-                        </span>
-                      )}
-                      {proj.createdBy === 'muse' && (
-                        <span className="shrink-0 rounded bg-[#ececef] px-1 py-0.2 text-[10px] font-medium text-[#52525b]">
-                          Muse
-                        </span>
-                      )}
-                    </button>
-
-                    {/* Per-CLI Independent Conversation Rows (multiple tasks/sessions tucked inside each CLI) */}
-                    {!isCollapsed && (
-                      <div className="mt-0.5 space-y-0.5 pl-4">
-                        {cliRows.map((row) => {
-                          const nodeKey = `${proj.id}::${row.cliId}`;
-                          const cliSessions = (state.sessions || [])
-                            .filter((s) => s.projectId === proj.id && s.cliId === row.cliId)
-                            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-                          const isNodeExpanded = Boolean(expandedCliNodes[nodeKey]);
-                          const isSelected =
-                            activeTab === 'workspace' &&
-                            activeProjectId === proj.id &&
-                            activeCliId === row.cliId;
-                          return (
-                            <div key={`${proj.id}-${row.cliId}`}>
-                              <div
-                                className={`flex h-8 w-full items-center gap-1 rounded-xl px-2 text-left text-[13px] transition-colors ${
-                                  isSelected && !activeSessionId
-                                    ? 'bg-[#ececef] font-medium text-[#111827]'
-                                    : 'text-[#3f3f46] hover:bg-[#f0f0f2] hover:text-[#111827]'
-                                }`}
-                              >
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setActiveSessionId('');
-                                    openCliThread(proj.id, row.cliId);
-                                  }}
-                                  className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-                                  title={`${proj.name} / ${row.cliName}`}
-                                >
-                                  <CliBrandIcon
-                                    cliId={row.cliId}
-                                    avatarUrl={clis.find((c) => c.id === row.cliId)?.config.avatarUrl}
-                                    className="h-4 w-4 shrink-0"
-                                  />
-                                  <span
-                                    className={`min-w-0 flex-1 truncate ${
-                                      row.hasHistory ? '' : 'text-[#71717a]'
-                                    }`}
-                                  >
-                                    {row.label}
-                                  </span>
-                                </button>
-                                {row.isRunning && (
-                                  <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-amber-500" />
-                                )}
-                                {cliSessions.length > 0 && (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setExpandedCliNodes((prev) => ({
-                                        ...prev,
-                                        [nodeKey]: !prev[nodeKey]
-                                      }));
-                                    }}
-                                    className="inline-flex shrink-0 items-center gap-0.5 rounded-md px-1 py-0.5 text-[10px] font-medium text-[#71717a] transition-colors hover:bg-[#e4e4e7] hover:text-[#111827]"
-                                    title={isNodeExpanded ? '收起该 CLI 下的子任务/会话' : `展开收纳的 ${cliSessions.length + 1} 组任务会话`}
-                                  >
-                                    <span>{cliSessions.length + 1}</span>
-                                    <ChevronDown
-                                      className={`h-3 w-3 transition-transform ${
-                                        isNodeExpanded ? 'rotate-180' : ''
-                                      }`}
-                                    />
-                                  </button>
-                                )}
-                              </div>
-
-                              {/* Collapsible nested sub-sessions tucked neatly inside this CLI */}
-                              {cliSessions.length > 0 && isNodeExpanded && (
-                                <div className="mt-0.5 ml-3.5 space-y-0.5 border-l border-[#e4e4e7] pl-2">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      setActiveSessionId('');
-                                      openCliThread(proj.id, row.cliId);
-                                    }}
-                                    className={`flex h-7 w-full items-center gap-1.5 rounded-lg px-2 text-left text-[11.5px] transition-colors ${
-                                      isSelected && !activeSessionId
-                                        ? 'bg-[#ececef] font-medium text-[#111827]'
-                                        : 'text-[#52525b] hover:bg-[#f0f0f2] hover:text-[#111827]'
-                                    }`}
-                                  >
-                                    <span className="truncate">默认主会话</span>
-                                  </button>
-                                  {cliSessions.map((sess) => {
-                                    const sessSelected = isSelected && activeSessionId === sess.id;
-                                    return (
-                                      <button
-                                        key={sess.id}
-                                        type="button"
-                                        onClick={() => {
-                                          setActiveSessionId(sess.id);
-                                          openCliThread(proj.id, row.cliId);
-                                        }}
-                                        className={`flex h-7 w-full items-center justify-between gap-1.5 rounded-lg px-2 text-left text-[11.5px] transition-colors ${
-                                          sessSelected
-                                            ? 'bg-[#ececef] font-medium text-[#111827]'
-                                            : 'text-[#52525b] hover:bg-[#f0f0f2] hover:text-[#111827]'
-                                        }`}
-                                        title={sess.title}
-                                      >
-                                        <span className="min-w-0 flex-1 truncate">{sess.title}</span>
-                                        {sess.source === 'imported' && (
-                                          <span className="shrink-0 rounded bg-[#f4f4f5] px-1 text-[9.5px] text-[#71717a]">
-                                            历史
-                                          </span>
-                                        )}
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveOrgGroupId(grp.id);
+                      switchTab('group');
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                    title={`${grp.name}${grp.description ? `\n${grp.description}` : ''}${
+                      linkedProject ? '\n（右键可管理项目目录/CLI/导入会话）' : ''
+                    }`}
+                  >
+                    {grp.kind === 'member_dm' ? (
+                      <OrgMemberAvatar
+                        member={cliMembers[0]}
+                        muse={state.muse}
+                        clis={clis}
+                        size="xs"
+                      />
+                    ) : (
+                      <OrgGroupMosaicAvatar members={gMembers} muse={state.muse} clis={clis} size="sm" />
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="truncate text-[12.5px]">{grp.name}</span>
+                        {busyCount > 0 ? (
+                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-red-50 px-1.5 py-0.2 text-[9.5px] font-semibold text-red-600">
+                            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-red-500" />
+                            {busyCount}忙
+                          </span>
+                        ) : grp.status === 'pending_confirm' ? (
+                          <span className="shrink-0 rounded bg-amber-100 px-1 text-[9.5px] font-medium text-amber-800">
+                            待确认
+                          </span>
+                        ) : isHq ? (
+                          <span className="shrink-0 rounded bg-[#18181b] px-1.5 py-0.2 text-[9.5px] font-semibold text-white">
+                            公司大群
+                          </span>
+                        ) : grp.kind === 'department' ? (
+                          <span className="shrink-0 rounded bg-indigo-50 px-1 text-[9.5px] font-medium text-indigo-700">
+                            {cliMembers.length}人
+                          </span>
+                        ) : null}
                       </div>
+                      <div className="truncate text-[10.5px] text-[#8a8f98]">
+                        {grp.lastMessagePreview || `${cliMembers.length} 位 CLI 成员`}
+                      </div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openGroupPopoutWindow(grp);
+                    }}
+                    className="shrink-0 rounded-md p-1 text-[#8a8f98] opacity-0 transition-opacity hover:bg-[#e4e4e7] hover:text-[#111827] group-hover/item:opacity-100"
+                    title="在独立窗口中打开（可多群并排查看联动）"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              );
+            };
+
+            return (
+              <>
+                {/* Section 1: 项目群 (Default Console = 公司大群 + Project Groups) */}
+                <div className="mt-2">
+                  <div className="mb-1 flex items-center justify-between px-2">
+                    <span className="text-[12px] font-medium text-[#8a8f98]">项目群</span>
+                    <div className="flex items-center gap-0.5">
+                      <button
+                        onClick={() => void openScanSessionsModal(undefined)}
+                        className="rounded-md p-1 text-[#71717a] transition-colors hover:bg-[#ececef] hover:text-[#111827]"
+                        title="扫描导入本地 CLI 历史会话并归入项目群"
+                      >
+                        <History className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        onClick={() => setShowNewProj(true)}
+                        className="rounded-md p-1 text-[#71717a] transition-colors hover:bg-[#ececef] hover:text-[#111827]"
+                        title="新建项目群"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="space-y-0.5">{projectGroups.map(renderGroupRow)}</div>
+                </div>
+
+                {/* Section 2: 部门群 (Employee & Department Management + Quick DM) */}
+                <div>
+                  <div className="mb-1 flex items-center justify-between px-2">
+                    <span className="text-[12px] font-medium text-[#8a8f98]">部门群</span>
+                    <div className="flex items-center gap-0.5">
+                      <button
+                        onClick={() => setShowDepartmentModal(true)}
+                        className="rounded-md p-1 text-[#71717a] transition-colors hover:bg-[#ececef] hover:text-[#111827]"
+                        title="管理部门、员工与发起私聊"
+                      >
+                        <Building2 className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        onClick={() => setShowDepartmentModal(true)}
+                        className="rounded-md p-1 text-[#71717a] transition-colors hover:bg-[#ececef] hover:text-[#111827]"
+                        title="新建部门"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  {departmentGroups.length === 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowDepartmentModal(true)}
+                      className="flex w-full items-center gap-2 rounded-xl border border-dashed border-[#e4e4e7] px-2.5 py-2 text-left text-[11.5px] text-[#71717a] transition-colors hover:border-[#d4d4d8] hover:bg-white hover:text-[#111827]"
+                    >
+                      <Building2 className="h-3.5 w-3.5 shrink-0" />
+                      <span>创建部门（管理员工与私聊）</span>
+                    </button>
+                  ) : (
+                    <div className="space-y-0.5">{departmentGroups.map(renderGroupRow)}</div>
+                  )}
+                </div>
+
+                {/* Section 3: 私聊 (Only employees the user has directly messaged) */}
+                <div>
+                  <div className="mb-1 flex items-center justify-between px-2">
+                    <span className="text-[12px] font-medium text-[#8a8f98]">私聊</span>
+                    {dmGroups.length > 0 && (
+                      <span className="text-[10.5px] text-[#a1a1aa]">{dmGroups.length}</span>
                     )}
                   </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* 最近 Section (Exact Codex-host layout) */}
-          {recentThreads.length > 0 && (
-            <div className="mt-5">
-              <div className="mb-1 px-2 text-[12px] font-medium text-[#8a8f98]">最近</div>
-              <div className="space-y-0.5">
-                {recentThreads.map((item) => {
-                  const isSelected =
-                    activeTab === 'workspace' &&
-                    activeProjectId === item.projectId &&
-                    activeCliId === item.cliId;
-                  return (
-                    <button
-                      key={item.key}
-                      onClick={() => openCliThread(item.projectId, item.cliId)}
-                      className={`flex h-8 w-full items-center gap-2.5 rounded-xl px-2.5 text-left text-[13px] transition-colors ${
-                        isSelected
-                          ? 'bg-[#ececef] font-medium text-[#111827]'
-                          : 'text-[#3f3f46] hover:bg-[#f0f0f2] hover:text-[#111827]'
-                      }`}
-                    >
-                      <CliBrandIcon
-                        cliId={item.cliId}
-                        avatarUrl={clis.find((c) => c.id === item.cliId)?.config.avatarUrl}
-                        className="h-4 w-4 shrink-0"
-                      />
-                      <span className="min-w-0 flex-1 truncate">{item.title}</span>
-                      {item.running && (
-                        <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-amber-500" />
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+                  {dmGroups.length === 0 ? (
+                    <div className="rounded-xl px-2.5 py-1.5 text-[11px] leading-relaxed text-[#a1a1aa]">
+                      <MessageSquare className="mr-1 inline h-3 w-3" />
+                      在部门选择员工或成员小窗发消息后将显示于此
+                    </div>
+                  ) : (
+                    <div className="space-y-0.5">{dmGroups.map(renderGroupRow)}</div>
+                  )}
+                </div>
+              </>
+            );
+          })()}
         </div>
 
         {/* Bottom Utility Links & Status Footer */}
@@ -1232,11 +1227,11 @@ export const App: React.FC = () => {
           >
             <span className="flex items-center gap-2">
               <Radio className="h-3.5 w-3.5" />
-              <span>手机直连 & 桥接</span>
+              <span>手机直连 & 公网</span>
             </span>
             <span
               className={`h-1.5 w-1.5 rounded-full ${
-                feishuStatus.state === 'connected' || (state.mobile?.pairedDevices?.length || 0) > 0
+                tunnelStatus.state === 'running' || (state.mobile?.pairedDevices?.length || 0) > 0
                   ? 'bg-emerald-500'
                   : 'bg-[#d4d4d8]'
               }`}
@@ -1264,15 +1259,29 @@ export const App: React.FC = () => {
 
           <button
             onClick={() => void window.fmc.resetOnboarding()}
-            className="mt-1 flex h-8 w-full items-center justify-between rounded-lg border border-[#e4e4e7] bg-white px-2.5 text-[12px] font-medium text-[#3f3f46] shadow-2xs transition-colors hover:border-[#18181b] hover:bg-[#fafafa] hover:text-[#111827]"
-            title="重新打开初始设置引导（画像 / 隧道 / Muse / 手机直连或飞书）"
+            className={`mt-1 flex h-8 w-full items-center justify-between rounded-lg border px-2.5 text-[12px] font-semibold shadow-2xs transition-colors ${
+              state.onboardingCompleted
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
+                : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+            }`}
+            title="重新打开初始设置引导（画像 / 隧道 / Muse / 手机直连）"
           >
             <span className="flex items-center gap-2">
-              <RotateCcw className="h-3.5 w-3.5 text-[#52525b]" />
+              {state.onboardingCompleted ? (
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+              ) : (
+                <RotateCcw className="h-3.5 w-3.5 text-amber-600" />
+              )}
               <span>重新打开初始引导</span>
             </span>
-            <span className="rounded bg-[#f4f4f5] px-1.5 py-0.5 text-[10px] font-medium text-[#71717a]">
-              向导
+            <span
+              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                state.onboardingCompleted
+                  ? 'bg-emerald-200/80 text-emerald-900'
+                  : 'bg-amber-200/80 text-amber-900'
+              }`}
+            >
+              {state.onboardingCompleted ? '已完成' : '待完成'}
             </span>
           </button>
 
@@ -1307,7 +1316,6 @@ export const App: React.FC = () => {
           <MuseChatView
             state={state}
             clis={clis}
-            feishuStatus={feishuStatus}
             tunnelStatus={tunnelStatus}
             workflowStatus={workflowStatus}
             onChangePermission={async (level: PermissionLevel) => {
@@ -1318,39 +1326,27 @@ export const App: React.FC = () => {
             copiedBrief={copiedBrief}
             onNavigateBridge={() => switchTab('bridge')}
             onNavigateClis={() => switchTab('clis')}
+            onStateChange={(next) => setState(next)}
+            onOpenOrgGroup={(grp: OrgChatGroup) => {
+              setActiveOrgGroupId(grp.id);
+              switchTab('group');
+            }}
           />
         )}
 
-        {activeTab === 'workspace' && (
-          <WorkspaceView
-            projects={state.projects}
-            sessions={state.sessions || []}
-            messages={state.messages}
+        {activeTab === 'group' && (
+          <GroupChatView
+            groupId={activeOrgGroupId}
+            state={state}
             clis={clis}
-            activeProjectId={activeProjectId}
-            activeCliId={activeCliId}
-            activeSessionId={activeSessionId}
-            onSelectSession={(sid) => setActiveSessionId(sid)}
-            onCreateSession={async () => {
-              const res = await window.fmc.createSessionThread(activeProjectId, activeCliId);
-              setState(res.state);
-              setActiveSessionId(res.session.id);
+            onStateChange={(next) => setState(next)}
+            onSelectGroup={(grp) => {
+              setActiveOrgGroupId(grp.id);
+              switchTab('group');
             }}
-            museAvatarUrl={museLive.avatarUrl || state.muse.avatarUrl}
-            museAvatarKind={museLive.avatarKind || state.muse.avatarKind}
-            permissionLevel={state.permissionLevel || 'auto'}
-            onChangePermission={async (level: PermissionLevel) => {
-              const next = await window.fmc.setPermissionLevel(level);
-              setState(next);
-            }}
-            onOpenNewProject={() => setShowNewProj(true)}
-            onSaveCliConfig={handleSaveCliConfig}
-            onDispatch={async (req) => {
-              await window.fmc.dispatchTask({ ...req, source: 'user' });
-            }}
-            onCancelTask={async (taskId) => {
-              await window.fmc.cancelTask(taskId);
-            }}
+            onOpenMemberProcess={openMemberProcessWindow}
+            onPopoutGroup={openGroupPopoutWindow}
+            onOpenDepartments={() => setShowDepartmentModal(true)}
           />
         )}
 
@@ -1366,7 +1362,7 @@ export const App: React.FC = () => {
           />
         )}
 
-        {activeTab === 'bridge' && <BridgeView state={state} feishuStatus={feishuStatus} />}
+        {activeTab === 'bridge' && <BridgeView state={state} />}
 
         {activeTab === 'settings' && (
           <SettingsView
@@ -1931,7 +1927,7 @@ export const App: React.FC = () => {
             className="w-full max-w-md rounded-2xl border border-[#e4e4e7] bg-white p-5 shadow-popover"
           >
             <div className="mb-4 flex items-center justify-between">
-              <h3 className="text-[14px] font-semibold text-[#111827]">新建项目组</h3>
+              <h3 className="text-[14px] font-semibold text-[#111827]">新建项目群</h3>
               <button
                 type="button"
                 onClick={() => setShowNewProj(false)}
@@ -1995,12 +1991,24 @@ export const App: React.FC = () => {
                 type="submit"
                 className="rounded-xl bg-[#18181b] px-4 py-2 text-[12.5px] font-medium text-white transition-colors hover:bg-[#27272a]"
               >
-                创建项目组
+                创建项目群
               </button>
             </div>
           </form>
         </div>
       )}
+
+      <DepartmentModal
+        open={showDepartmentModal}
+        state={state}
+        clis={clis}
+        onClose={() => setShowDepartmentModal(false)}
+        onStateChange={(next) => setState(next)}
+        onOpenGroup={(grp) => {
+          setActiveOrgGroupId(grp.id);
+          switchTab('group');
+        }}
+      />
     </div>
   );
 };

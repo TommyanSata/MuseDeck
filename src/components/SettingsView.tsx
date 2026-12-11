@@ -137,7 +137,7 @@ const MONO_FONT_OPTIONS: Array<{ id: AppSettings['monoFont']; label: string }> =
 
 const CLOSE_OPTIONS: Array<{ id: CloseBehavior; label: string; desc: string }> = [
   { id: 'ask', label: '每次询问', desc: '点击关闭按钮时弹窗选择' },
-  { id: 'tray', label: '最小化到系统托盘', desc: '后台保持飞书与隧道在线' },
+  { id: 'tray', label: '最小化到系统托盘', desc: '后台保持手机直连与公网隧道在线' },
   { id: 'quit', label: '直接完全退出', desc: '关闭窗口时同时停止后台服务' }
 ];
 
@@ -161,7 +161,7 @@ const PLAN_APPROVAL_OPTIONS: Array<{ id: PlanApprovalMode; label: string; desc: 
   {
     id: 'always',
     label: '总是先报方案等批准',
-    desc: '硬门控：每次派单前必须先发分工与审阅方案到桌面端与飞书，经你批准后才开工'
+    desc: '硬门控：每次派单前必须先发分工与审阅方案到桌面端与手机 /m，经你批准后才开工'
   },
   {
     id: 'never',
@@ -874,7 +874,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div>
                   <div className="font-medium text-[#111827]">单次需求 Token 预算上限</div>
                   <div className="mt-0.5 text-[11.5px] text-[#71717a]">
-                    达 75% 提醒收尾，达 100% 自动熔断暂停并推送飞书询问是否追加预算
+                    达 75% 提醒收尾，达 100% 自动熔断暂停并提醒是否追加预算
                   </div>
                 </div>
                 <div className="flex items-center rounded-xl bg-[#f4f4f5] p-1">
@@ -955,10 +955,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div className="flex items-center justify-between gap-4">
                   <div>
                     <div className="font-medium text-[#111827]">
-                      捕捉 Muse 不定时「主动思考追问」并推送到飞书与桌面通知
+                      捕捉 Muse 不定时「主动思考追问」并推送桌面通知与手机 /m
                     </div>
                     <div className="mt-0.5 text-[11.5px] text-[#71717a]">
-                      当 Muse 针对未决议题在后台完成思考并主动向你发问时，即使软件缩在托盘也会实时推送桌面通知与手机飞书
+                      当 Muse 针对未决议题在后台完成思考并主动向你发问时，即使软件缩在托盘也会实时推送桌面通知与手机直连 /m
                     </div>
                   </div>
                   <button
@@ -992,7 +992,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         }
                         className="accent-[#18181b]"
                       />
-                      开启夜间免打扰（时段内仅留桌面灵感角标，静音不推手机飞书）
+                      开启夜间免打扰（时段内仅留桌面灵感角标，静音不弹窗打扰）
                     </label>
                     <div className="flex items-center gap-1.5 font-mono text-[11.5px] text-[#3f3f46]">
                       <input
@@ -1023,9 +1023,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div className="px-5 py-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <div className="font-medium text-[#111827]">每日自动拉取大模型权威评测榜单</div>
+                    <div className="font-medium text-[#111827]">每日自动让 Muse 自主检索大模型榜单</div>
                     <div className="mt-0.5 text-[11.5px] text-[#71717a]">
-                      每天后台抓取 LMArena、Artificial Analysis、SWE-bench 参考，辅助 Muse 推荐高性价比模型与递进升档
+                      每天由云端 Muse 自主全网搜索并挑选当下最具公信力的评测榜单（不限定固定网址），辅助推荐高性价比模型与递进升档
                     </div>
                   </div>
                   <div className="flex items-center gap-2.5">
@@ -1051,7 +1051,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       className="inline-flex items-center gap-1 rounded-xl border border-[#e4e4e7] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[#3f3f46] transition-colors hover:bg-[#f4f4f5] hover:text-[#111827] disabled:opacity-50"
                     >
                       <RefreshCw className={`h-3 w-3 ${refreshingBench ? 'animate-spin' : ''}`} />
-                      {refreshingBench ? '拉取中...' : '✨ Muse 云端刷新榜单'}
+                      {refreshingBench ? '委托 Muse 检索中...' : '✨ 让 Muse 自主检索最新榜单'}
                     </button>
                     <button
                       onClick={() =>
@@ -1081,13 +1081,35 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="font-medium text-[#111827]">
                       上次同步：{new Date(benchCache.updatedAt).toLocaleString('zh-CN')}
                     </div>
-                    <div className="mt-1 space-y-0.5">
+                    <div className="mt-1 space-y-1">
                       {benchCache.sources.map((s) => (
-                        <div key={s.id} className="truncate">
-                          · {s.name}：{s.ok ? s.highlights[0] || '已同步' : `暂不可达 (${s.error})`}
+                        <div key={s.id} className="flex items-baseline gap-1.5">
+                          <span className="min-w-0 flex-1 truncate">
+                            · <strong className="font-medium text-[#18181b]">{s.name}</strong>：
+                            {s.ok ? s.highlights[0] || '已同步' : `暂不可达 (${s.error})`}
+                          </span>
+                          {s.url && /^https?:\/\//i.test(s.url) && (
+                            <button
+                              type="button"
+                              onClick={() => void window.fmc.openExternal(s.url)}
+                              className="shrink-0 text-[10.5px] text-indigo-600 hover:underline"
+                            >
+                              来源
+                            </button>
+                          )}
                         </div>
                       ))}
                     </div>
+                    {benchCache.digest && (
+                      <details className="mt-2 border-t border-[#ececef] pt-1.5">
+                        <summary className="cursor-pointer text-[11px] font-medium text-[#71717a] hover:text-[#111827]">
+                          查看 Muse 综合评测摘要
+                        </summary>
+                        <div className="mt-1 whitespace-pre-wrap text-[11px] leading-relaxed text-[#3f3f46]">
+                          {benchCache.digest}
+                        </div>
+                      </details>
+                    )}
                   </div>
                 )}
               </div>
@@ -1105,7 +1127,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div className="px-5 py-4">
                 <div className="font-medium text-[#111827]">点击右上角关闭按钮（×）时</div>
                 <div className="mt-0.5 text-[11.5px] text-[#71717a]">
-                  可设为后台静默托盘运行，防止误关导致手机飞书无法远程调度
+                  可设为后台静默托盘运行，防止误关导致手机直连 (/m) 无法远程调度
                 </div>
                 <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                   {CLOSE_OPTIONS.map((opt) => {
@@ -1133,7 +1155,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 <div>
                   <div className="font-medium text-[#111827]">开机自动启动</div>
                   <div className="mt-0.5 text-[11.5px] text-[#71717a]">
-                    系统登录后自动启动 Feishu Muse Commander（默认关闭）
+                    系统登录后自动启动 MuseDeck（默认关闭）
                   </div>
                 </div>
                 <button

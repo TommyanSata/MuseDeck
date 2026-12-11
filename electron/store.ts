@@ -94,19 +94,7 @@ export interface CliUserConfig {
   extraArgs: string;
 }
 
-export interface FeishuConfig {
-  appId: string;
-  appSecret: string;
-  verified: boolean;
-  verifiedAppId?: string;
-  verifiedAt?: string;
-  lastChatId?: string;
-  lastSenderOpenId?: string;
-  lastPingMessage?: string;
-  allowOpenIds: string[];
-}
-
-export type MobileAccessMode = 'mobile_web' | 'feishu' | 'both';
+export type MobileAccessMode = 'mobile_web';
 
 export interface MobilePairedDevice {
   id: string;
@@ -209,6 +197,137 @@ export interface ProjectGroup {
   updatedAt: string;
 }
 
+export type OrgDecisionMode = 'smart' | 'habit' | 'custom';
+export type OrgMemberKind = 'user' | 'muse' | 'cli';
+export type OrgMemberStatus = 'idle' | 'busy' | 'error';
+
+export interface OrgMember {
+  id: string;
+  kind: OrgMemberKind;
+  nickname: string;
+  cliId?: string;
+  model?: string;
+  reasoningEffort?: ReasoningEffort;
+  persona: string;
+  avatarColor: string;
+  departmentId?: string;
+  isDepartmentLead?: boolean;
+  status: OrgMemberStatus;
+  currentTaskSummary?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type OrgDepartmentLeadMode = 'cli_lead' | 'muse_direct';
+
+export interface OrgDepartment {
+  id: string;
+  name: string;
+  description: string;
+  leadMode: OrgDepartmentLeadMode;
+  leadMemberId?: string;
+  groupId: string;
+  memberIds: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type OrgChatGroupKind = 'project' | 'department' | 'member_dm';
+
+export interface OrgChatGroup {
+  id: string;
+  kind: OrgChatGroupKind;
+  name: string;
+  description: string;
+  projectId?: string;
+  repoPath: string;
+  departmentId?: string;
+  memberIds: string[];
+  /** Members explicitly removed by user so auto-sync will not silently re-add them */
+  excludedMemberIds?: string[];
+  status: 'idle' | 'pending_confirm' | 'active';
+  lastMessagePreview: string;
+  lastMessageAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OrgProposedMember {
+  tempId: string;
+  existingMemberId?: string;
+  nickname: string;
+  cliId: string;
+  model: string;
+  reasoningEffort: ReasoningEffort;
+  persona: string;
+  departmentId?: string;
+  isDepartmentLead?: boolean;
+  taskBrief: string;
+  reason: string;
+}
+
+export interface OrgRosterProposal {
+  proposalId: string;
+  taskTitle: string;
+  taskPrompt: string;
+  decisionMode: OrgDecisionMode;
+  groupAction: 'create_new' | 'use_existing';
+  targetGroupName: string;
+  targetGroupId?: string;
+  repoPath?: string;
+  members: OrgProposedMember[];
+  status: 'pending' | 'confirmed' | 'cancelled';
+  habitHint?: string;
+  createdAt: string;
+  confirmedAt?: string;
+}
+
+export interface OrgChatMessage {
+  id: string;
+  groupId: string;
+  senderId: string;
+  senderName: string;
+  senderKind: OrgMemberKind;
+  kind: 'chat' | 'dispatch' | 'ack' | 'report' | 'roster_proposal' | 'file_share' | 'system';
+  content: string;
+  replyToMessageId?: string;
+  replyToSenderName?: string;
+  replyToSnippet?: string;
+  mentions: Array<{ memberId: string; displayName: string }>;
+  rosterProposal?: OrgRosterProposal;
+  taskId?: string;
+  sharedFileIds?: string[];
+  createdAt: string;
+}
+
+export interface OrgSharedFile {
+  id: string;
+  groupId: string;
+  kind: 'space' | 'markdown' | 'handoff' | 'artifact' | 'other';
+  title: string;
+  summary?: string;
+  filePath: string;
+  relPath?: string;
+  spaceId?: string;
+  docId?: string;
+  sizeBytes: number;
+  sourceMemberId: string;
+  sourceMemberName: string;
+  createdAt: string;
+}
+
+export interface OrgHabitRecord {
+  id: string;
+  taskCategory: string;
+  preferredCliId: string;
+  preferredModel: string;
+  preferredNickname: string;
+  preferredEffort: ReasoningEffort;
+  departmentId?: string;
+  weight: number;
+  updatedAt: string;
+}
+
 export interface CliSessionThread {
   id: string;
   projectId: string;
@@ -224,7 +343,7 @@ export interface AggregatedMessage {
   id: string;
   projectId: string;
   sessionId?: string;
-  source: 'user' | 'muse' | 'feishu' | 'cli' | 'system';
+  source: 'user' | 'muse' | 'cli' | 'system';
   agentId?: string;
   model?: string;
   role: 'directive' | 'output' | 'error' | 'summary';
@@ -262,7 +381,6 @@ export interface FmcState {
   cliPresets?: CliPresetGroup[];
   settings: AppSettings;
   workflow: WorkflowConfig;
-  feishu: FeishuConfig;
   mobile: MobileConfig;
   muse: MuseConfig;
   controlApi: ControlApiConfig;
@@ -274,6 +392,14 @@ export interface FmcState {
   modelProfiles?: Record<string, ModelCapabilityProfile>;
   cliUpdatesCache?: Record<string, { latestVersion: string; checkedAt: string }>;
   messages: AggregatedMessage[];
+  orgDecisionMode?: OrgDecisionMode;
+  orgMembers?: OrgMember[];
+  orgDepartments?: OrgDepartment[];
+  orgGroups?: OrgChatGroup[];
+  orgMessages?: OrgChatMessage[];
+  orgSharedFiles?: OrgSharedFile[];
+  orgHabits?: OrgHabitRecord[];
+  pendingMuseProposal?: OrgRosterProposal | null;
 }
 
 function defaultState(): FmcState {
@@ -325,12 +451,6 @@ function defaultState(): FmcState {
       stallLimit: 2,
       autoWakeMuse: true
     },
-    feishu: {
-      appId: '',
-      appSecret: '',
-      verified: false,
-      allowOpenIds: []
-    },
     mobile: {
       preferredMode: 'mobile_web',
       enabled: true,
@@ -371,7 +491,7 @@ function defaultState(): FmcState {
         projectId: 'proj-default',
         source: 'system',
         role: 'summary',
-        title: '欢迎使用 Feishu Muse Commander (FMC)',
+        title: '欢迎使用 MuseDeck',
         content:
           '点击左上角 Muse 形象可直接唤出内嵌 Muse 网页对话；Muse 调用本地 Control API 派单时，会自动按项目分组并在此实时流式聚合各家 CLI 的执行记录与代码 Diff。',
         status: 'done',
@@ -448,11 +568,8 @@ export class FmcStore {
         })(),
         settings: { ...base.settings, ...(parsed.settings || {}) },
         workflow: { ...base.workflow, ...(parsed.workflow || {}) },
-        feishu: { ...base.feishu, ...(parsed.feishu || {}) },
         mobile: {
-          preferredMode:
-            parsed.mobile?.preferredMode ||
-            (parsed.feishu?.verified ? 'feishu' : 'mobile_web'),
+          preferredMode: 'mobile_web',
           enabled: parsed.mobile?.enabled !== false,
           customPasscode:
             typeof parsed.mobile?.customPasscode === 'string'

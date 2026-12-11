@@ -25,8 +25,7 @@ import { BenchmarkManager, buildMuseBenchmarkFetchPrompt } from './benchmarkMana
 import {
   detectMuseChromeExtension,
   launchMuseExtensionHost,
-  LocalBrowserController,
-  runFeishuLocalAutoPilot
+  LocalBrowserController
 } from './browserAutoPilot';
 import { CliRunner, DispatchRequest, RunningTaskInfo } from './cliRunner';
 import {
@@ -38,8 +37,7 @@ import {
   testCliEndpoint
 } from './cliScanner';
 import { buildMuseBrief, ControlServer, isWithinQuietHours } from './controlServer';
-import { FeishuBridge, FeishuIncomingContext } from './feishuBridge';
-import { FeishuSpotlightController } from './feishuSpotlightGuide';
+import { GroupOrgManager } from './groupOrgManager';
 import { QuotaManager } from './quotaManager';
 import {
   buildMuseRoleRecommendationPrompt,
@@ -48,7 +46,7 @@ import {
   computeSmartRoleRecommendations
 } from './roleRecommender';
 import { readLocalCliSessionMessages, scanLocalCliSessions } from './sessionScanner';
-import { MdDocManager, PublishedMdDoc, PublishedSpace, SpaceManager } from './spaceManager';
+import { MdDocManager, PodcastManager, PublishedMdDoc, PublishedPodcast, PublishedSpace, SpaceManager } from './spaceManager';
 import {
   AppSettings,
   CliId,
@@ -69,11 +67,11 @@ app.commandLine.appendSwitch('disable-renderer-backgrounding');
 app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
 
 let mainWindow: BrowserWindow | null = null;
+const popoutWindows = new Map<string, BrowserWindow>();
 let tray: Tray | null = null;
 let isQuitting = false;
 let store: FmcStore;
 let runner: CliRunner;
-let feishu: FeishuBridge;
 let controlServer: ControlServer;
 let tunnel: TunnelManager;
 let workflow: WorkflowManager;
@@ -81,13 +79,12 @@ let benchmarks: BenchmarkManager;
 let quotas: QuotaManager;
 let spaces: SpaceManager;
 let mdDocs: MdDocManager;
+let podcasts: PodcastManager;
+let groupOrg: GroupOrgManager;
 let localBrowser: LocalBrowserController;
-let feishuSpotlight: FeishuSpotlightController | null = null;
-let feishuPopupWin: BrowserWindow | null = null;
 let cachedClis: DetectedCli[] | null = null;
 
-const embeddedViews: Record<'feishu' | 'muse', WebContentsView | null> = {
-  feishu: null,
+const embeddedViews: Record<'muse', WebContentsView | null> = {
   muse: null
 };
 interface MuseRichAction {
@@ -95,6 +92,16 @@ interface MuseRichAction {
   label: string;
   thumb?: string;
   kind: 'option' | 'approve' | 'danger' | 'action';
+}
+
+interface MuseRichPodcastCard {
+  id: string;
+  title: string;
+  subtitle?: string;
+  durationText?: string;
+  coverUrl?: string;
+  audioUrl?: string;
+  podcastId?: string;
 }
 
 interface MuseRichMessage {
@@ -109,9 +116,10 @@ interface MuseRichMessage {
   hasInteractiveCard?: boolean;
   spaceCard?: { id: string; title: string };
   mdCard?: { id: string; title: string };
+  podcastCard?: MuseRichPodcastCard;
 }
 
-let activeEmbedded: 'feishu' | 'muse' | null = null;
+let activeEmbedded: 'muse' | null = null;
 let museHistoryCache: MuseRichMessage[] = [];
 const localMirroredMessages: Array<MuseRichMessage & { _at?: number }> = [];
 let museInitialHydrated = false;
@@ -130,7 +138,17 @@ function sanitizeMessagesForDisk(list: MuseRichMessage[]): MuseRichMessage[] {
     images: m.images?.filter((im) => im.src && (!im.src.startsWith('data:') || im.src.length < 220_000)),
     links: m.links,
     hasInteractiveCard: m.hasInteractiveCard,
-    spaceCard: m.spaceCard
+    spaceCard: m.spaceCard,
+    mdCard: m.mdCard,
+    podcastCard: m.podcastCard
+      ? {
+          ...m.podcastCard,
+          coverUrl:
+            m.podcastCard.coverUrl && (!m.podcastCard.coverUrl.startsWith('data:') || m.podcastCard.coverUrl.length < 180_000)
+              ? m.podcastCard.coverUrl
+              : undefined
+        }
+      : undefined
   }));
 }
 
@@ -141,11 +159,16 @@ function loadPersistedMuseHistory(): void {
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (Array.isArray(parsed)) {
       museHistoryCache = parsed
-        .filter((m) => m && (m.role === 'user' || m.role === 'muse') && (typeof m.text === 'string' || m.images?.length))
+        .filter(
+          (m) =>
+            m &&
+            (m.role === 'user' || m.role === 'muse') &&
+            (typeof m.text === 'string' || m.images?.length || m.podcastCard || m.spaceCard || m.mdCard)
+        )
         .slice(-120);
       lastSavedMuseHistorySig = JSON.stringify(museHistoryCache);
       // Restore proactive baseline from the last persisted Muse message so autonomous thoughts
-      // generated while MuseDeck was closed/asleep are IMMEDIATELY detected and pushed to Feishu!
+      // generated while MuseDeck was closed/asleep are IMMEDIATELY detected and surfaced!
       const lastPersistedMuse = [...museHistoryCache]
         .reverse()
         .find((m) => m.role === 'muse' && (m.text || '').trim().length > 4)?.text;
@@ -215,15 +238,6 @@ function recordMirroredNativeMessage(role: 'user' | 'muse', rawText: string): vo
     });
   }
 }
-let pendingMuseActions: MuseRichAction[] = [];
-let lastPushedActionsSig = '';
-let pendingFeishuTurn: {
-  startedAt: number;
-  sawBusy: boolean;
-  baselineMuseText: string;
-} | null = null;
-let lastDirectFeishuPushAt = 0;
-
 function syncUserApprovalFromChatOrButton(rawText: string): void {
   const t = (rawText || '').trim();
   if (!t || !workflow) return;
@@ -417,7 +431,18 @@ let readMuseMessagesBridge:
   | null = null;
 let sendMuseChatBridge: ((text: string) => Promise<{ ok: boolean; message: string }>) | null = null;
 let captureMuseSpaceBridge:
-  | ((sendToFeishu: boolean) => Promise<{ ok: boolean; space?: unknown; publicUrl?: string; message: string }>)
+  | (() => Promise<{ ok: boolean; space?: unknown; publicUrl?: string; message: string }>)
+  | null = null;
+let captureMusePodcastBridge:
+  | ((opts?: {
+      domId?: string;
+      title?: string;
+      coverUrl?: string;
+      durationText?: string;
+    }) => Promise<{ ok: boolean; podcast?: unknown; message: string }>)
+  | null = null;
+let clickMuseActionBridge:
+  | ((actionId: string) => Promise<{ ok: boolean; message: string }>)
   | null = null;
 let mutateOpenQuestionBridge:
   | ((payload: Record<string, unknown>) => Promise<import('./store').FmcState>)
@@ -426,6 +451,8 @@ let mutateOpenQuestionBridge:
 function sanitizeMediaUrlForMobile(rawUrl: string): string {
   const s = (rawUrl || '').trim();
   if (!s) return s;
+  const podMatch = s.match(/^https?:\/\/(?:127\.0\.0\.1|localhost):\d+(\/p\/.+)$/i);
+  if (podMatch) return podMatch[1];
   const m = s.match(/^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\/api\/v1\/muse-media\?(.*)$/i);
   if (!m) return s;
   try {
@@ -441,9 +468,10 @@ function dedupeChatMessages(list: MuseRichMessage[]): MuseRichMessage[] {
   const out: MuseRichMessage[] = [];
   const seen = new Set<string>();
   for (const m of list) {
-    const key = `${m.role}::${(m.text || '').replace(/\s+/g, '').slice(0, 64)}`;
-    if (key.length > 6 && seen.has(key)) continue;
-    if (key.length > 6) seen.add(key);
+    const mediaTag = m.podcastCard?.title || m.spaceCard?.title || m.mdCard?.title || '';
+    const key = `${m.role}::${(m.text || '').replace(/\s+/g, '').slice(0, 64)}::${mediaTag}`;
+    if (key.length > 8 && seen.has(key)) continue;
+    if (key.length > 8) seen.add(key);
     out.push(m);
   }
   return out;
@@ -458,7 +486,14 @@ function sanitizeMessagesForMobile(messages: MuseRichMessage[]): MuseRichMessage
       src: sanitizeMediaUrlForMobile(v.src),
       poster: v.poster ? sanitizeMediaUrlForMobile(v.poster) : undefined
     })),
-    audios: msg.audios?.map((a) => ({ ...a, src: sanitizeMediaUrlForMobile(a.src) }))
+    audios: msg.audios?.map((a) => ({ ...a, src: sanitizeMediaUrlForMobile(a.src) })),
+    podcastCard: msg.podcastCard
+      ? {
+          ...msg.podcastCard,
+          coverUrl: msg.podcastCard.coverUrl ? sanitizeMediaUrlForMobile(msg.podcastCard.coverUrl) : undefined,
+          audioUrl: msg.podcastCard.audioUrl ? sanitizeMediaUrlForMobile(msg.podcastCard.audioUrl) : undefined
+        }
+      : undefined
   }));
 }
 
@@ -483,8 +518,7 @@ function pushSanitizedMobileStateSoon(): void {
         repoPath: p.repoPath,
         updatedAt: p.updatedAt
       })),
-      recentCliMessages,
-      feishuConnected: feishu?.getStatus().state === 'connected'
+      recentCliMessages
     });
   }, 350);
 }
@@ -492,6 +526,13 @@ function pushSanitizedMobileStateSoon(): void {
 function broadcast(channel: string, payload: unknown): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send(channel, payload);
+  }
+  if (channel !== 'window:closeRequested') {
+    for (const win of popoutWindows.values()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send(channel, payload);
+      }
+    }
   }
   const hub = controlServer?.mobileHub;
   if (!hub || hub.getOnlineClientCount() === 0) return;
@@ -528,6 +569,26 @@ function broadcast(channel: string, payload: unknown): void {
     hub.pushEvent('spaces', list);
   } else if (channel === 'mddocs:updated') {
     hub.pushEvent('mddocs', payload);
+  } else if (channel === 'podcasts:updated') {
+    const list = podcasts
+      ? podcasts.listPodcasts().map((pod) => ({
+          id: pod.id,
+          key: pod.key,
+          title: pod.title,
+          subtitle: pod.subtitle || '播客',
+          summary: pod.summary || '',
+          durationText: pod.durationText || '',
+          durationSec: pod.durationSec,
+          mimeType: pod.mimeType,
+          projectId: pod.projectId || '',
+          createdAt: pod.createdAt,
+          relativeUrl: `/p/${encodeURIComponent(pod.id)}?k=${encodeURIComponent(pod.key)}`,
+          coverUrl: pod.coverPath
+            ? `/p/${encodeURIComponent(pod.id)}/cover?k=${encodeURIComponent(pod.key)}`
+            : ''
+        }))
+      : [];
+    hub.pushEvent('podcasts', list);
   } else if (channel === 'muse:proactiveThought') {
     hub.pushEvent('proactive', payload);
   } else if (channel === 'muse:activity') {
@@ -557,7 +618,104 @@ function attachOffscreenMuse(view: WebContentsView): void {
 }
 
 let museDownloadHooked = false;
-let autoSendNextDownloadedSpace = false;
+const sniffedMuseAudios: Array<{ url: string; contentType: string; contentLength: number; seenAt: number }> = [];
+const archivingPodcastUrls = new Set<string>();
+
+function recordSniffedMuseAudio(url: string, contentType: string, contentLength: number): void {
+  const clean = (url || '').trim();
+  if (!clean) return;
+  const idx = sniffedMuseAudios.findIndex((x) => x.url === clean);
+  const entry = { url: clean, contentType, contentLength, seenAt: Date.now() };
+  if (idx >= 0) sniffedMuseAudios.splice(idx, 1);
+  sniffedMuseAudios.unshift(entry);
+  if (sniffedMuseAudios.length > 24) sniffedMuseAudios.length = 24;
+}
+
+function enrichPodcastItem(pod: PublishedPodcast) {
+  const st = store.getState();
+  const port = st.controlApi.port || 18787;
+  const tunnelUrl = tunnel?.getStatus().url || st.controlApi.tunnelUrl || '';
+  return {
+    ...pod,
+    localUrl: podcasts.buildLocalUrl(pod, port),
+    publicUrl: podcasts.buildPublicUrl(pod, tunnelUrl),
+    coverUrl: podcasts.buildCoverLocalUrl(pod, port)
+  };
+}
+
+function enrichPodcastsList() {
+  if (!podcasts) return [];
+  return podcasts.listPodcasts().map((pod) => enrichPodcastItem(pod));
+}
+
+async function fetchCoverBufferBestEffort(rawCoverUrl?: string): Promise<{ buf?: Buffer; ct?: string }> {
+  const u = (rawCoverUrl || '').trim();
+  if (!u) return {};
+  try {
+    if (u.startsWith('data:image/')) {
+      const m = u.match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i);
+      if (m) return { buf: Buffer.from(m[2], 'base64'), ct: m[1] };
+      return {};
+    }
+    let fetchTarget = u;
+    const proxied = u.match(/^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\/api\/v1\/muse-media\?(.*)$/i);
+    if (proxied) {
+      const sp = new URLSearchParams(proxied[1]);
+      fetchTarget = sp.get('url') || '';
+    }
+    if (!/^https?:\/\//i.test(fetchTarget)) return {};
+    const ses = session.fromPartition('persist:fmc-muse');
+    const resp = await ses.fetch(fetchTarget);
+    if (!resp.ok) return {};
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (buf.byteLength < 100 || buf.byteLength > 5 * 1024 * 1024) return {};
+    return { buf, ct: resp.headers.get('content-type') || 'image/png' };
+  } catch {
+    return {};
+  }
+}
+
+async function archiveMusePodcastFromUrl(params: {
+  audioUrl: string;
+  title?: string;
+  subtitle?: string;
+  durationText?: string;
+  coverUrl?: string;
+  mimeType?: string;
+}): Promise<PublishedPodcast | null> {
+  if (!podcasts) return null;
+  const rawUrl = (params.audioUrl || '').trim();
+  if (!/^https?:\/\//i.test(rawUrl)) return null;
+  const existing = podcasts.findBySourceUrl(rawUrl);
+  if (existing) return existing;
+  if (archivingPodcastUrls.has(rawUrl)) return null;
+  archivingPodcastUrls.add(rawUrl);
+  try {
+    const ses = session.fromPartition('persist:fmc-muse');
+    const resp = await ses.fetch(rawUrl);
+    if (!resp.ok) return null;
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (buf.byteLength < 4096) return null;
+    const cover = await fetchCoverBufferBestEffort(params.coverUrl);
+    const pod = podcasts.publishFromBuffer({
+      title: params.title || 'Muse 音频播客',
+      subtitle: params.subtitle || '播客',
+      durationText: params.durationText,
+      buffer: buf,
+      mimeType: params.mimeType || resp.headers.get('content-type') || undefined,
+      coverBuffer: cover.buf,
+      coverMimeType: cover.ct,
+      sourceUrl: rawUrl,
+      source: 'muse_capture'
+    });
+    broadcast('podcasts:updated', enrichPodcastsList());
+    return pod;
+  } catch {
+    return null;
+  } finally {
+    archivingPodcastUrls.delete(rawUrl);
+  }
+}
 
 function enrichSpaceItem(sp: PublishedSpace) {
   const st = store.getState();
@@ -578,95 +736,51 @@ function enrichSpacesList() {
   return spaces.listSpaces().map((sp) => enrichSpaceItem(sp));
 }
 
-async function deliverSpaceToFeishu(
-  sp: PublishedSpace,
-  mode: 'link' | 'pdf'
-): Promise<{ ok: boolean; message: string }> {
-  const chatId = store.getState().feishu.lastChatId || '';
-  if (!chatId || feishu?.getStatus().state !== 'connected') {
-    return { ok: false, message: '飞书尚未连接或未验收对话，请先在「飞书 & Muse 桥接」完成连接' };
-  }
-  const item = enrichSpaceItem(sp);
-  if (mode === 'pdf') {
-    const pdfPath = await spaces.exportPdf(sp.id);
-    if (!pdfPath || !fs.existsSync(pdfPath)) {
-      return { ok: false, message: 'PDF 渲染导出失败，请重试' };
-    }
-    await feishu.sendText(
-      chatId,
-      `📄 【Muse 空间离线存档 · 静态 PDF】《${sp.title}》\n（说明：PDF 适合离线阅读、打印与点击 DOI 链接；如需操作原网页中的切换/筛选互动按钮，请点在线交互链接）`
-    );
-    const sent = await feishu.sendFile(chatId, pdfPath);
-    if (sent) {
-      lastDirectFeishuPushAt = Date.now();
-      return { ok: true, message: '已将静态 PDF 存档推送到飞书' };
-    }
-    return { ok: false, message: '飞书文件发送失败，请检查机器人文件上传权限' };
-  }
-
-  if (!item.publicUrl) {
-    return { ok: false, message: '当前未开启公网隧道，无法生成手机在线交互链接（可先开启 Tailscale/自建公网，或改发静态 PDF）' };
-  }
-  const lines = [
-    `✨ 【Muse 交互空间】《${sp.title}》`,
-    sp.summary || '',
-    `\n🌐 手机点开直接交互浏览（完整保留切换 / 筛选 / 按钮功能）：\n${item.publicUrl}`,
-    '（保持电脑 MuseDeck 在线即可随时打开互动）'
-  ].filter(Boolean);
-  const ok = await feishu.sendText(chatId, lines.join('\n'));
-  if (sp.previewPngPath && fs.existsSync(sp.previewPngPath)) {
-    await feishu.sendImage(chatId, sp.previewPngPath);
-  }
-  if (ok) {
-    lastDirectFeishuPushAt = Date.now();
-    return { ok: true, message: '已将在线交互链接与预览图推送到飞书！' };
-  }
-  return { ok: false, message: '飞书消息推送失败' };
-}
-
-async function deliverMdDocToFeishu(
-  doc: PublishedMdDoc,
-  mode: 'file' | 'text' = 'file'
-): Promise<{ ok: boolean; message: string }> {
-  const chatId = store.getState().feishu.lastChatId || '';
-  if (!chatId || feishu?.getStatus().state !== 'connected') {
-    return { ok: false, message: '飞书尚未连接或未验收对话，请先在「飞书 & Muse 桥接」完成连接' };
-  }
-  if (mode === 'text') {
-    const read = mdDocs?.readDocContent(doc.id);
-    const bodyText = (read?.content || doc.excerpt || '').slice(0, 2800);
-    const ok = await feishu.sendText(chatId, `📝 【Markdown 文档】《${doc.title}》\n\n${bodyText}`);
-    if (ok) {
-      lastDirectFeishuPushAt = Date.now();
-      return { ok: true, message: '已将文档正文摘要推送到飞书' };
-    }
-    return { ok: false, message: '飞书消息推送失败' };
-  }
-  await feishu.sendText(
-    chatId,
-    `📝 【Markdown 文档】《${doc.title}》\n${doc.summary || doc.excerpt}\n（完整 .md 文件见下方附件）`
-  );
-  const sent = fs.existsSync(doc.mdPath) ? await feishu.sendFile(chatId, doc.mdPath) : false;
-  if (sent) {
-    lastDirectFeishuPushAt = Date.now();
-    return { ok: true, message: '已将 .md 原文件推送到飞书！' };
-  }
-  return { ok: false, message: '飞书文件发送失败，请检查机器人文件上传权限' };
-}
-
-function ensureEmbeddedView(target: 'feishu' | 'muse', initialUrl?: string): WebContentsView {
+function ensureEmbeddedView(target: 'muse', initialUrl?: string): WebContentsView {
   let view = embeddedViews[target];
   if (!view) {
-    const partition = target === 'muse' ? 'persist:fmc-muse' : 'persist:fmc-feishu';
-    const ses = session.fromPartition(partition);
+    const ses = session.fromPartition('persist:fmc-muse');
     if (target === 'muse' && !museDownloadHooked) {
       museDownloadHooked = true;
+      // Pure observer: sniff real audio CDN URLs played/fetched by Meta Muse (including JS `new Audio(...)` invisible to DOM)
+      ses.webRequest.onResponseStarted((details) => {
+        try {
+          const url = details.url || '';
+          if (
+            !/^https?:\/\//i.test(url) ||
+            url.startsWith('http://127.0.0.1:') ||
+            url.startsWith('http://localhost:') ||
+            details.statusCode >= 400
+          ) {
+            return;
+          }
+          const headers = details.responseHeaders || {};
+          let ct = '';
+          let cl = 0;
+          for (const [k, vals] of Object.entries(headers)) {
+            const lk = k.toLowerCase();
+            if (lk === 'content-type' && vals && vals[0]) ct = String(vals[0]).toLowerCase();
+            if (lk === 'content-length' && vals && vals[0]) cl = Number.parseInt(String(vals[0]), 10) || 0;
+          }
+          const isAudioCt = ct.startsWith('audio/') || ct.includes('application/ogg');
+          const isAudioUrl =
+            /\.(?:mp3|m4a|wav|ogg|aac|opus)(?:[?#]|$)/i.test(url) ||
+            /(?:podcast|audio_overview|tts_audio|speech_audio)/i.test(url);
+          if ((isAudioCt || isAudioUrl) && (cl === 0 || cl >= 12000)) {
+            recordSniffedMuseAudio(url, ct || 'audio/mpeg', cl);
+          }
+        } catch {
+          // observer only, never throw
+        }
+      });
+
       ses.on('will-download', (_ev, item) => {
         const fname = item.getFilename() || '';
         const isHtml = /\.html?$/i.test(fname);
         const isMd = /\.(?:md|markdown)$/i.test(fname);
-        if (!isHtml && !isMd) return;
-        const subFolder = isHtml ? 'spaces' : 'md-docs';
+        const isAudio = /\.(?:mp3|m4a|wav|ogg|oga|aac|opus|webm)$/i.test(fname);
+        if (!isHtml && !isMd && !isAudio) return;
+        const subFolder = isHtml ? 'spaces' : isMd ? 'md-docs' : 'podcasts';
         const dlDir = path.join(app.getPath('userData'), subFolder, '_downloads');
         fs.mkdirSync(dlDir, { recursive: true });
         const savePath = path.join(dlDir, `${Date.now()}-${fname.replace(/[\\/:*?"<>|]+/g, '_')}`);
@@ -674,15 +788,10 @@ function ensureEmbeddedView(target: 'feishu' | 'muse', initialUrl?: string): Web
         item.once('done', (_e, state) => {
           if (state !== 'completed' || !fs.existsSync(savePath)) return;
           if (isHtml && spaces) {
-            const shouldPushFeishu = autoSendNextDownloadedSpace;
-            autoSendNextDownloadedSpace = false;
             void (async () => {
               try {
-                const published = await spaces.publishFromFile(savePath);
+                await spaces.publishFromFile(savePath);
                 broadcast('spaces:updated', enrichSpacesList());
-                if (shouldPushFeishu) {
-                  await deliverSpaceToFeishu(published, 'link');
-                }
               } catch {
                 // ignore
               }
@@ -691,6 +800,13 @@ function ensureEmbeddedView(target: 'feishu' | 'muse', initialUrl?: string): Web
             try {
               mdDocs.publishFromFile(savePath, { source: 'muse_download' });
               broadcast('mddocs:updated', mdDocs.listDocs());
+            } catch {
+              // ignore
+            }
+          } else if (isAudio && podcasts) {
+            try {
+              podcasts.publishFromFile(savePath, { source: 'muse_download' });
+              broadcast('podcasts:updated', enrichPodcastsList());
             } catch {
               // ignore
             }
@@ -709,56 +825,40 @@ function ensureEmbeddedView(target: 'feishu' | 'muse', initialUrl?: string): Web
     });
     view.webContents.setBackgroundThrottling(false);
     // Grant microphone/media permissions for Meta Muse native voice input!
-    if (target === 'muse') {
-      const museSes = view.webContents.session;
-      museSes.setPermissionRequestHandler((_wc, permission, callback) => {
-        const p = String(permission);
-        if (
-          p === 'media' ||
-          p === 'audioCapture' ||
-          p === 'clipboard-read' ||
-          p === 'clipboard-sanitized-write'
-        ) {
-          callback(true);
-          return;
-        }
-        callback(false);
-      });
-      museSes.setPermissionCheckHandler((_wc, permission) => {
-        const p = String(permission);
-        if (p === 'media' || p === 'audioCapture') return true;
-        return false;
-      });
-    }
-    // Use standard Chrome User-Agent so Feishu & Meta Muse web portals work smoothly
+    const museSes = view.webContents.session;
+    museSes.setPermissionRequestHandler((_wc, permission, callback) => {
+      const p = String(permission);
+      if (
+        p === 'media' ||
+        p === 'audioCapture' ||
+        p === 'clipboard-read' ||
+        p === 'clipboard-sanitized-write'
+      ) {
+        callback(true);
+        return;
+      }
+      callback(false);
+    });
+    museSes.setPermissionCheckHandler((_wc, permission) => {
+      const p = String(permission);
+      if (p === 'media' || p === 'audioCapture') return true;
+      return false;
+    });
+    // Use standard Chrome User-Agent so Meta Muse web portal works smoothly
     const chromeUa = view.webContents.getUserAgent().replace(/Electron\/[\d.]+ /, '');
     view.webContents.setUserAgent(chromeUa);
 
-    // Keep app console routes inside the same view; block doc/external popups from hijacking or spawning windows
     view.webContents.setWindowOpenHandler(({ url }) => {
-      if (target === 'feishu') {
-        if (
-          /^https:\/\/open\.feishu\.cn\/app(\/|$|\?)/i.test(url) ||
-          /^https:\/\/(accounts|passport)\.feishu\.cn\//i.test(url)
-        ) {
-          void view?.webContents.loadURL(url);
-        }
-        return { action: 'deny' };
-      }
       void view?.webContents.loadURL(url);
       return { action: 'deny' };
     });
 
-    const defaultUrl =
-      initialUrl ||
-      (target === 'muse'
-        ? store.getState().muse.webUrl || 'https://muse.ai'
-        : 'https://open.feishu.cn/app');
+    const defaultUrl = initialUrl || store.getState().muse.webUrl || 'https://muse.ai';
     void view.webContents.loadURL(defaultUrl);
     embeddedViews[target] = view;
 
     // Attach Muse off-screen immediately so Chromium hydrates its React DOM without needing Web View first
-    if (target === 'muse' && activeEmbedded !== 'muse') {
+    if (activeEmbedded !== 'muse') {
       attachOffscreenMuse(view);
     }
   } else if (initialUrl && view.webContents.getURL() !== initialUrl) {
@@ -767,34 +867,8 @@ function ensureEmbeddedView(target: 'feishu' | 'muse', initialUrl?: string): Web
   return view;
 }
 
-function syncDetectedFeishuAppId(detectedAppId: string): void {
-  const prev = store.getState().feishu;
-  if (prev.appId === detectedAppId) return;
-  feishu.disconnect();
-  const next = store.update((s) => {
-    s.feishu.appId = detectedAppId;
-    s.feishu.appSecret = '';
-    s.feishu.verified = false;
-    s.feishu.verifiedAppId = undefined;
-    s.feishu.verifiedAt = undefined;
-    s.feishu.lastChatId = undefined;
-    s.feishu.lastSenderOpenId = undefined;
-    s.feishu.lastPingMessage = undefined;
-  });
-  broadcast('state:changed', next);
-}
-
 function hideAllEmbeddedViews(): void {
   if (!mainWindow || mainWindow.isDestroyed()) return;
-  feishuSpotlight?.detach();
-  const feishuView = embeddedViews.feishu;
-  if (feishuView) {
-    try {
-      mainWindow.contentView.removeChildView(feishuView);
-    } catch {
-      // not attached
-    }
-  }
   // Keep Muse attached off-screen (non-throttled) so sync/send/live-status work immediately without opening Web View
   const museView = embeddedViews.muse;
   if (museView) {
@@ -1047,6 +1121,120 @@ function createMainWindow(): void {
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
+}
+
+function openPopoutWindow(req: {
+  kind: 'group' | 'member' | 'muse';
+  groupId?: string;
+  memberId?: string;
+  projectId?: string;
+  title?: string;
+}): { ok: boolean; windowKey: string } {
+  const key =
+    req.kind === 'group'
+      ? `group:${req.groupId || ''}`
+      : req.kind === 'member'
+        ? `member:${req.memberId || ''}:${req.projectId || ''}`
+        : 'muse';
+
+  const existing = popoutWindows.get(key);
+  if (existing && !existing.isDestroyed()) {
+    if (existing.isMinimized()) existing.restore();
+    existing.show();
+    existing.focus();
+    return { ok: true, windowKey: key };
+  }
+
+  const iconPath = resolveAppIconPath();
+  const dims =
+    req.kind === 'member'
+      ? { width: 760, height: 780, minWidth: 520, minHeight: 500 }
+      : req.kind === 'muse'
+        ? { width: 960, height: 740, minWidth: 600, minHeight: 500 }
+        : { width: 1020, height: 740, minWidth: 660, minHeight: 520 };
+
+  let x: number | undefined;
+  let y: number | undefined;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    const b = mainWindow.getBounds();
+    const step = (popoutWindows.size % 6) * 32;
+    x = b.x + 48 + step;
+    y = b.y + 40 + step;
+  }
+
+  let winTitle = (req.title || '').trim();
+  if (!winTitle && store) {
+    const st = store.getState();
+    if (req.kind === 'group') {
+      const grp = (st.orgGroups || []).find((g) => g.id === req.groupId);
+      const kindLabel =
+        grp?.kind === 'department' ? '部门群' : grp?.kind === 'member_dm' ? '私聊' : '项目群';
+      winTitle = grp ? `${grp.name} · ${kindLabel} — MuseDeck` : '群聊窗口 — MuseDeck';
+    } else if (req.kind === 'member') {
+      const mem = (st.orgMembers || []).find((m) => m.id === req.memberId);
+      const proj = (st.projects || []).find((p) => p.id === req.projectId);
+      winTitle = mem
+        ? `${mem.nickname}${proj ? ` · ${proj.name}` : ''} — 分析过程`
+        : '成员分析过程 — MuseDeck';
+    } else {
+      winTitle = 'Muse 总管 — MuseDeck';
+    }
+  }
+
+  const win = new BrowserWindow({
+    width: dims.width,
+    height: dims.height,
+    minWidth: dims.minWidth,
+    minHeight: dims.minHeight,
+    x,
+    y,
+    show: true,
+    title: winTitle || 'MuseDeck',
+    icon: iconPath || undefined,
+    backgroundColor: '#ffffff',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  });
+
+  win.setMenuBarVisibility(false);
+  popoutWindows.set(key, win);
+
+  const query: Record<string, string> = { popout: req.kind };
+  if (req.groupId) query.groupId = req.groupId;
+  if (req.memberId) query.memberId = req.memberId;
+  if (req.projectId) query.projectId = req.projectId;
+
+  const devUrl = process.env.FMC_DEV_URL;
+  if (devUrl) {
+    try {
+      const urlObj = new URL(devUrl);
+      for (const [k, v] of Object.entries(query)) {
+        urlObj.searchParams.set(k, v);
+      }
+      void win.loadURL(urlObj.toString());
+    } catch {
+      const qs = new URLSearchParams(query).toString();
+      void win.loadURL(`${devUrl}${devUrl.includes('?') ? '&' : '?'}${qs}`);
+    }
+  } else {
+    void win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'), { query });
+  }
+
+  win.once('ready-to-show', () => {
+    if (!win.isDestroyed()) {
+      win.show();
+      win.focus();
+    }
+  });
+
+  win.on('closed', () => {
+    popoutWindows.delete(key);
+  });
+
+  return { ok: true, windowKey: key };
 }
 
 async function sendTextToMuseChat(
@@ -1324,46 +1512,6 @@ function deliverProactiveMuseThought(
   } catch {
     // ignore notification errors
   }
-
-  // 2. Push to Feishu so user can reply to Muse's proactive question right from their phone!
-  const chatId = nextState.feishu.lastChatId || '';
-  if (chatId && feishu?.getStatus().state === 'connected') {
-    lastDirectFeishuPushAt = Date.now();
-    const sendProactiveImages = async () => {
-      if (!images || images.length === 0) return;
-      for (const img of images.slice(0, 4)) {
-        await feishu.sendImage(chatId, img);
-      }
-    };
-    if (actions && actions.length >= 1) {
-      pendingMuseActions = actions.slice(0, 8).map((a) => ({
-        id: a.id,
-        label: a.label,
-        kind: 'option'
-      }));
-      const opts = pendingMuseActions
-        .map((a, i) => `${String.fromCharCode(65 + i)}. ${a.label}`)
-        .join('\n');
-      const letterHint = pendingMuseActions
-        .map((_, i) => String.fromCharCode(65 + i))
-        .join(' / ');
-      void (async () => {
-        await feishu.sendText(
-          chatId,
-          `💡 【Muse 主动思考追问】\n${cleaned.slice(0, 1300)}\n\n${opts}\n👉 请直接回复字母 ${letterHint} 选择（也可直接回复补充说明）！`
-        );
-        await sendProactiveImages();
-      })();
-    } else {
-      void (async () => {
-        await feishu.sendText(
-          chatId,
-          `💡 【Muse 主动思考追问】\n${cleaned.slice(0, 1400)}\n\n👉 直接在此回复文字或图片即可回传给电脑端 Muse 继续探讨！`
-        );
-        await sendProactiveImages();
-      })();
-    }
-  }
 }
 
 async function getFastClis(st: ReturnType<FmcStore['getState']>): Promise<DetectedCli[]> {
@@ -1427,6 +1575,41 @@ function scheduleBriefAutoSync(delayMs = 2500): void {
     briefSyncTimer = null;
     void syncLatestBriefToMuse(false);
   }, delayMs);
+}
+
+async function triggerMuseBenchmarkRefresh(
+  force = false
+): Promise<{ ok: boolean; message: string }> {
+  const st = store?.getState();
+  if (!st) return { ok: false, message: '系统尚未初始化' };
+  if (!force && (!st.onboardingCompleted || st.workflow?.autoFetchBenchmarks === false)) {
+    return { ok: false, message: '未开启每日自动拉取' };
+  }
+  if (!force && !benchmarks?.needsCloudRefresh()) {
+    return { ok: true, message: '当前榜单缓存仍在有效期内' };
+  }
+  const baseUrl = (tunnel?.getStatus().url || st.controlApi.tunnelUrl || '')
+    .trim()
+    .replace(/\/+$/, '');
+  if (!baseUrl) {
+    return {
+      ok: false,
+      message: '公网地址尚未就绪，暂无法委托云端 Muse 回调写回榜单缓存（请先在「手机直连 & 公网」启动 Tailscale 443）'
+    };
+  }
+  const prompt = buildMuseBenchmarkFetchPrompt(baseUrl, st.controlApi.token);
+  const sent = await sendTextToMuseChat(prompt);
+  if (sent.ok) {
+    return {
+      ok: true,
+      message:
+        '✨ 已委托云端 Muse 自主全网检索当下最具公信力的大模型评测榜单（不限定固定网址），约 5~20 秒后此处将自动刷新！'
+    };
+  }
+  return {
+    ok: false,
+    message: sent.message || '未能发送给云端 Muse，请先确认 Muse 网页视图已登录'
+  };
 }
 
 let lastLiveAvatarRaw = '';
@@ -1751,101 +1934,25 @@ async function pollMuseLiveState(): Promise<void> {
         : u
     );
 
-    // Background Feishu auto-forward fallback:
-    // If a Feishu message was sent to Muse, and Muse finished replying in chat WITHOUT calling Feishu API
-    // (or popped up site-permission / config-choice buttons), push it to Feishu automatically!
-    if (res?.hasPendingPermission) {
-      const permSig = '__site_perm__';
-      if (lastPushedActionsSig !== permSig) {
-        lastPushedActionsSig = permSig;
-        const chatId = store.getState().feishu.lastChatId || '';
-        if (chatId && feishu?.getStatus().state === 'connected') {
-          void feishu.sendText(
-            chatId,
-            '🔐 【Muse 站点访问权限确认】\nMuse 正在请求访问你的本地穿透接口：\nA. 总是允许此站点（推荐）\n👉 请直接回复字母 A 或「总是允许」，电脑端将自动为你点击确认！'
-          );
-        }
-      }
-    }
-
-    if (pendingFeishuTurn) {
-      if (res?.isBusy) {
-        pendingFeishuTurn.sawBusy = true;
-      }
-      const elapsed = Date.now() - pendingFeishuTurn.startedAt;
-      const latestText = (res?.latestMuseReply || '').trim();
-      const hasNewReply = Boolean(latestText && latestText !== pendingFeishuTurn.baselineMuseText);
-      const apiAlreadyPushed =
-        Math.max(controlServer?.lastFeishuPushAt || 0, lastDirectFeishuPushAt) >=
-        pendingFeishuTurn.startedAt;
-
-      if (apiAlreadyPushed || elapsed > 240000) {
-        pendingFeishuTurn = null;
-      } else if (!res?.isBusy && hasNewReply && (pendingFeishuTurn.sawBusy || elapsed > 6500)) {
-        const turnCopy = pendingFeishuTurn;
-        pendingFeishuTurn = null;
-        if (turnCopy) {
-          const chatId = store.getState().feishu.lastChatId || '';
-          if (chatId && feishu?.getStatus().state === 'connected') {
-            if (res?.bgActions && res.bgActions.length >= 2) {
-              pendingMuseActions = res.bgActions.slice(0, 8).map((a) => ({
-                id: a.id,
-                label: a.label,
-                kind: 'option'
-              }));
-              const opts = pendingMuseActions
-                .map((a, i) => `${String.fromCharCode(65 + i)}. ${a.label}`)
-                .join('\n');
-              const letterHint = pendingMuseActions
-                .map((_, i) => String.fromCharCode(65 + i))
-                .join(' / ');
-              lastDirectFeishuPushAt = Date.now();
-              void (async () => {
-                await feishu.sendText(
-                  chatId,
-                  `💬 【Muse 回复 · 请选择】\n${latestText.slice(0, 1200)}\n\n${opts}\n👉 请直接回复字母 ${letterHint} 选择！`
-                );
-                for (const im of proxiedBgImages) {
-                  await feishu.sendImage(chatId, im);
-                }
-              })();
-            } else {
-              lastDirectFeishuPushAt = Date.now();
-              void (async () => {
-                await feishu.sendText(chatId, `💬 【Muse 回复】\n${latestText.slice(0, 1500)}`);
-                for (const im of proxiedBgImages) {
-                  await feishu.sendImage(chatId, im);
-                }
-              })();
-            }
-          }
-        }
-      }
-    } else {
-      // Passive Proactive Muse Thought Detector:
-      // Baseline is pre-hydrated from disk history (muse-chat-history.json), so autonomous thoughts
-      // sent by Muse overnight / while minimized / after restart are immediately captured & pushed!
-      const latestText = (res?.latestMuseReply || '').trim();
-      if (!res?.isBusy && latestText) {
-        const normCompare = (s: string) => s.replace(/\s+/g, '').slice(-120);
-        if (!proactiveBaselineReady) {
-          lastObservedMuseReply = latestText;
-          proactiveBaselineReady = true;
-        } else if (normCompare(latestText) !== normCompare(lastObservedMuseReply)) {
-          // Also check it's not merely a shorter subset of what we already pushed
-          const alreadyKnown =
-            lastObservedMuseReply.includes(latestText) ||
-            museHistoryCache.some((m) => m.role === 'muse' && m.text.includes(latestText.slice(0, 60)));
-          lastObservedMuseReply = latestText;
-          const idleMs = Date.now() - lastMuseInteractionAt;
-          const apiRecentlyPushed =
-            Math.max(controlServer?.lastFeishuPushAt || 0, lastDirectFeishuPushAt) >
-            Date.now() - 15000;
-          if (!alreadyKnown && idleMs > 30_000 && !apiRecentlyPushed) {
-            deliverProactiveMuseThought(latestText, res?.bgActions, proxiedBgImages);
-          } else if (!alreadyKnown) {
-            recordMirroredNativeMessage('muse', latestText);
-          }
+    // Passive Proactive Muse Thought Detector:
+    // Baseline is pre-hydrated from disk history (muse-chat-history.json), so autonomous thoughts
+    // sent by Muse overnight / while minimized / after restart are immediately captured & surfaced!
+    const latestText = (res?.latestMuseReply || '').trim();
+    if (!res?.isBusy && latestText) {
+      const normCompare = (s: string) => s.replace(/\s+/g, '').slice(-120);
+      if (!proactiveBaselineReady) {
+        lastObservedMuseReply = latestText;
+        proactiveBaselineReady = true;
+      } else if (normCompare(latestText) !== normCompare(lastObservedMuseReply)) {
+        const alreadyKnown =
+          lastObservedMuseReply.includes(latestText) ||
+          museHistoryCache.some((m) => m.role === 'muse' && m.text.includes(latestText.slice(0, 60)));
+        lastObservedMuseReply = latestText;
+        const idleMs = Date.now() - lastMuseInteractionAt;
+        if (!alreadyKnown && idleMs > 30_000) {
+          deliverProactiveMuseThought(latestText, res?.bgActions, proxiedBgImages);
+        } else if (!alreadyKnown) {
+          recordMirroredNativeMessage('muse', latestText);
         }
       }
     }
@@ -1954,16 +2061,6 @@ async function sendMuseChatInternal(text: string): Promise<{ ok: boolean; messag
   syncUserApprovalFromChatOrButton(text);
   recordMirroredNativeMessage('user', text);
   startMuseActivityRun(text);
-  // Also arm background Feishu sync when Feishu is connected so desktop/mobile-initiated research/replies sync to Feishu too
-  const chatId = store.getState().feishu.lastChatId || '';
-  if (chatId && feishu?.getStatus().state === 'connected') {
-    const lastMuseMsg = [...museHistoryCache].reverse().find((m) => m.role === 'muse')?.text || '';
-    pendingFeishuTurn = {
-      startedAt: Date.now(),
-      sawBusy: false,
-      baselineMuseText: lastMuseMsg
-    };
-  }
   return sendTextToMuseChat(text);
 }
 
@@ -2153,7 +2250,8 @@ async function readMuseMessagesInternal(): Promise<{
             const audios = [];
             const seenAud = new Set();
             for (const a of Array.from(el.querySelectorAll('audio'))) {
-              const src = a.currentSrc || a.src || '';
+              const sourceEl = a.querySelector('source');
+              const src = a.currentSrc || a.src || (sourceEl && sourceEl.src) || '';
               if (!src || seenAud.has(src)) continue;
               seenAud.add(src);
               audios.push({ src });
@@ -2176,7 +2274,7 @@ async function readMuseMessagesInternal(): Promise<{
             const actions = [];
             const seenActionLabels = new Set();
             const BTN_IGNORE =
-              /^(复制|复制回复|复制代码|已复制|点赞|点踩|好回复|差回复|回复|更多|分享|重新生成|重新回答|停止|停止生成|朗读|播放|收起|展开|编辑|删除|重试|重新发送|Copy(\\s+response|\\s+code)?|Copied|Like|Dislike|Good\\s+response|Bad\\s+response|Reply|More|Share|Regenerate|Stop|Read\\s+aloud|Edit|Retry|Resend)$/i;
+              /^(复制|复制回复|复制代码|已复制|点赞|点踩|好回复|差回复|回复|更多|分享|重新生成|重新回答|停止|停止生成|朗读|播放|暂停|静音|取消静音|快进|快退|倍速|收起|展开|编辑|删除|重试|重新发送|Copy(\\s+response|\\s+code)?|Copied|Like|Dislike|Good\\s+response|Bad\\s+response|Reply|More|Share|Regenerate|Stop|Read\\s+aloud|Play|Pause|Mute|Unmute|Forward|Rewind|Edit|Retry|Resend|[+-]?(?:10|15|30)|(?:0\\.5|0\\.75|1|1\\.25|1\\.5|1\\.75|2)(?:\\.0)?x)$/i;
             window.__fmcActCounter = window.__fmcActCounter || 1;
             for (const btn of Array.from(el.querySelectorAll('button, [role="button"]'))) {
               if (btn.closest('header, nav, aside, form')) continue;
@@ -2299,8 +2397,115 @@ async function readMuseMessagesInternal(): Promise<{
               if (nearest) msgTime = nearest;
             }
 
+            const hasPodcastLabel = /(?:^|\\n)\\s*(?:播客|Podcast|Audio\\s*Overview|音频简报)\\s*(?:\\n|$)/i.test(cleanText);
+            const timeMatches = cleanText.match(/\\b\\d{1,2}:\\d{2}\\b/g) || [];
+            const hasPodcastControls =
+              Boolean(el.querySelector('audio, input[type="range"], [role="slider"]')) ||
+              /(?:^|\\n)\\s*(?:0\\.5|0\\.75|1|1\\.25|1\\.5|1\\.75|2)(?:\\.0)?x\\s*(?:\\n|$)/i.test(cleanText) ||
+              timeMatches.length >= 2;
+            const isPodcastCard =
+              !isUser &&
+              cleanText.length <= 600 &&
+              ((hasPodcastLabel && (hasPodcastControls || timeMatches.length >= 1 || el.querySelectorAll('button, [role="button"]').length >= 2)) ||
+                (audios.length > 0 && cleanText.length <= 260));
+
+            let podcastCard = undefined;
+            if (isPodcastCard) {
+              window.__fmcPodcastCounter = window.__fmcPodcastCounter || 1;
+              let pid = el.getAttribute('data-fmc-podcast-id');
+              if (!pid) {
+                pid = 'fmc-pod-' + (window.__fmcPodcastCounter++);
+                el.setAttribute('data-fmc-podcast-id', pid);
+              }
+
+              const podLines = cleanText
+                .split('\\n')
+                .map((l) => l.trim())
+                .filter(
+                  (l) =>
+                    Boolean(l) &&
+                    !/^(?:播客|Podcast|Audio\\s*Overview)$/i.test(l) &&
+                    !/^\\d{1,2}:\\d{2}(?:\\s*\\/\\s*\\d{1,2}:\\d{2})?$/.test(l) &&
+                    !/^(?:0\\.5|0\\.75|1|1\\.25|1\\.5|1\\.75|2)(?:\\.0)?x$/i.test(l) &&
+                    !/^[+-]?(?:10|15|30)$/.test(l)
+                );
+              const podTitle = (podLines[0] || 'Muse 音频播客').slice(0, 100);
+              const nonZeroTimes = timeMatches.filter((t) => !/^0+:00$/.test(t));
+              const durationText =
+                nonZeroTimes.length > 0
+                  ? nonZeroTimes[nonZeroTimes.length - 1]
+                  : timeMatches.length > 0
+                    ? timeMatches[timeMatches.length - 1]
+                    : undefined;
+
+              let coverUrl = '';
+              for (const imEl of Array.from(el.querySelectorAll('img'))) {
+                const ir = imEl.getBoundingClientRect();
+                if (Math.max(ir.width, imEl.naturalWidth || 0) >= 24 && Math.max(ir.height, imEl.naturalHeight || 0) >= 24) {
+                  let cs = imEl.currentSrc || imEl.src || '';
+                  if (cs.startsWith('blob:')) cs = await blobToDataUrl(cs);
+                  if (cs) {
+                    coverUrl = cs;
+                    break;
+                  }
+                }
+              }
+
+              let podAudioUrl = audios.length > 0 ? audios[0].src : '';
+              if (!podAudioUrl) {
+                const audioLink = links.find((lk) => /\\.(?:mp3|m4a|wav|ogg|aac|opus)(?:[?#]|$)/i.test(lk.href));
+                if (audioLink) podAudioUrl = audioLink.href;
+              }
+              if (!podAudioUrl) {
+                // Inspect React Fiber props on card & nearby ancestors for audioUrl / mediaUrl / src
+                const findAudioInObj = (obj, depth) => {
+                  if (!obj || typeof obj !== 'object' || depth > 4) return '';
+                  for (const k of Object.keys(obj)) {
+                    const v = obj[k];
+                    if (typeof v === 'string') {
+                      if (
+                        /^https?:\\/\\//i.test(v) &&
+                        (/audio|podcast|speech|tts|voice/i.test(k) ||
+                          /\\.(?:mp3|m4a|wav|ogg|aac|opus)(?:[?#]|$)/i.test(v) ||
+                          /(?:podcast|audio_overview|tts|speech)/i.test(v))
+                      ) {
+                        return v;
+                      }
+                    } else if (v && typeof v === 'object' && !Array.isArray(v) && depth < 3) {
+                      if (k === 'children' || k === 'ref' || k === '_owner' || k === 'stateNode') continue;
+                      const nested = findAudioInObj(v, depth + 1);
+                      if (nested) return nested;
+                    }
+                  }
+                  return '';
+                };
+                try {
+                  const fk = Object.keys(el).find(
+                    (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactProps$')
+                  );
+                  let cur = fk ? el[fk] : null;
+                  for (let step = 0; cur && step < 12 && !podAudioUrl; step++) {
+                    podAudioUrl =
+                      findAudioInObj(cur.memoizedProps || cur, 0) ||
+                      findAudioInObj(cur.pendingProps, 0);
+                    cur = cur.return || null;
+                  }
+                } catch {}
+              }
+
+              podcastCard = {
+                id: pid,
+                title: podTitle,
+                subtitle: /Podcast/i.test(cleanText) && !cleanText.includes('播客') ? 'Podcast' : '播客',
+                durationText,
+                coverUrl: coverUrl || undefined,
+                audioUrl: podAudioUrl || undefined
+              };
+            }
+
             const isSpaceCard =
               !isUser &&
+              !podcastCard &&
               cleanText.length >= 4 &&
               cleanText.length <= 220 &&
               /(?:^|\\n)(?:空间|Space)\\s*$/i.test(cleanText);
@@ -2318,6 +2523,7 @@ async function readMuseMessagesInternal(): Promise<{
 
             const isMdCard =
               !isUser &&
+              !podcastCard &&
               !spaceCard &&
               cleanText.length >= 4 &&
               cleanText.length <= 1600 &&
@@ -2341,18 +2547,19 @@ async function readMuseMessagesInternal(): Promise<{
 
             extracted.push({
               role: isUser ? 'user' : 'muse',
-              text: normalizedText,
+              text: podcastCard ? '' : normalizedText,
               time: msgTime || undefined,
               _top: Math.round(rect.top),
               _el: el,
-              images: imgs.length > 0 ? imgs : undefined,
+              images: !podcastCard && imgs.length > 0 ? imgs : undefined,
               videos: videos.length > 0 ? videos : undefined,
-              audios: audios.length > 0 ? audios : undefined,
+              audios: !podcastCard && audios.length > 0 ? audios : undefined,
               links: links.length > 0 ? links.slice(0, 6) : undefined,
-              actions: !isUser && actions.length > 0 ? actions.slice(0, 8) : undefined,
+              actions: !isUser && !podcastCard && actions.length > 0 ? actions.slice(0, 8) : undefined,
               hasInteractiveCard: hasInteractiveCard || Boolean(spaceCard) || Boolean(mdCard) || undefined,
               spaceCard,
-              mdCard
+              mdCard,
+              podcastCard
             });
           }
 
@@ -2366,21 +2573,32 @@ async function readMuseMessagesInternal(): Promise<{
               if (!isDomAncestor && !isSameSpotSameRole) return false;
               const otherTextLen = other.text.length;
               const itemTextLen = item.text.length;
-              const otherMediaCount = (other.images?.length || 0) + (other.videos?.length || 0) + (other.audios?.length || 0);
-              const itemMediaCount = (item.images?.length || 0) + (item.videos?.length || 0) + (item.audios?.length || 0);
+              const otherMediaCount =
+                (other.images?.length || 0) +
+                (other.videos?.length || 0) +
+                (other.audios?.length || 0) +
+                (other.podcastCard ? 3 : 0);
+              const itemMediaCount =
+                (item.images?.length || 0) +
+                (item.videos?.length || 0) +
+                (item.audios?.length || 0) +
+                (item.podcastCard ? 3 : 0);
               const strictlyRicher =
                 otherTextLen > itemTextLen ||
                 (otherTextLen === itemTextLen && otherMediaCount > itemMediaCount) ||
                 (isDomAncestor && otherTextLen === itemTextLen && otherMediaCount === itemMediaCount);
               if (!strictlyRicher) return false;
               const textCovered = !item.text || other.text.includes(item.text);
+              const podcastCovered = !item.podcastCard || Boolean(other.podcastCard);
+              const spaceCovered = !item.spaceCard || Boolean(other.spaceCard);
+              const mdCovered = !item.mdCard || Boolean(other.mdCard);
               const imgsCovered =
                 !item.images ||
                 item.images.every((im) => other.images?.some((om) => om.src === im.src));
               const vidsCovered =
                 !item.videos ||
                 item.videos.every((vi) => other.videos?.some((ov) => ov.src === vi.src));
-              return textCovered && imgsCovered && vidsCovered;
+              return textCovered && podcastCovered && spaceCovered && mdCovered && imgsCovered && vidsCovered;
             });
           });
           // Sort strictly top-to-bottom by visual Y coordinate so chronological order is always preserved
@@ -2405,53 +2623,69 @@ async function readMuseMessagesInternal(): Promise<{
         return `http://127.0.0.1:${port}/api/v1/muse-media?token=${token}&url=${encodeURIComponent(u)}`;
       };
 
-      const proxiedMessages: MuseRichMessage[] = (res.messages || []).map((m) => ({
-        ...m,
-        images: m.images?.map((im) => ({ ...im, src: proxyMediaUrl(im.src) })),
-        videos: m.videos?.map((vi) => ({
-          src: proxyMediaUrl(vi.src),
-          poster: vi.poster ? proxyMediaUrl(vi.poster) : undefined
-        })),
-        audios: m.audios?.map((au) => ({ src: proxyMediaUrl(au.src) })),
-        actions: m.actions?.map((a) => ({
-          ...a,
-          thumb: a.thumb ? proxyMediaUrl(a.thumb) : undefined
-        }))
-      }));
+      const proxiedMessages: MuseRichMessage[] = (res.messages || []).map((m) => {
+        let nextPodcast = m.podcastCard ? { ...m.podcastCard } : undefined;
+        if (nextPodcast) {
+          const rawAud = (nextPodcast.audioUrl || '').trim();
+          const rawCov = (nextPodcast.coverUrl || '').trim();
+          const archived =
+            (rawAud && podcasts?.findBySourceUrl(rawAud)) ||
+            (nextPodcast.title ? podcasts?.findByTitle(nextPodcast.title) : undefined);
 
-      // Auto-detect latest Muse interactive choice/approval widget & forward to Feishu for remote clicking
-      const lastWithActions = [...proxiedMessages]
-        .reverse()
-        .find((m) => m.role === 'muse' && m.actions && m.actions.length >= 2);
-      if (lastWithActions?.actions && lastWithActions.actions.length >= 2) {
-        const sig = lastWithActions.actions.map((a) => a.label).join('|');
-        pendingMuseActions = lastWithActions.actions;
-        if (sig !== lastPushedActionsSig) {
-          lastPushedActionsSig = sig;
-          const chatId = store.getState().feishu.lastChatId || '';
-          if (chatId && feishu?.getStatus().state === 'connected') {
-            const capped = lastWithActions.actions.slice(0, 8);
-            pendingMuseActions = capped;
-            const lines = capped.map((a, idx) => `${String.fromCharCode(65 + idx)}. ${a.label}`);
-            const letterHint = capped.map((_, idx) => String.fromCharCode(65 + idx)).join(' / ');
-            const promptText = `🤔 【Muse 等待你做出选择】\n${lastWithActions.text ? `${lastWithActions.text.slice(0, 260)}\n\n` : ''}${lines.join('\n')}\n\n👉 请直接回复字母 ${letterHint}（或按钮名称），电脑端会自动为你确认对应选项。`;
-            void (async () => {
-              await feishu.sendText(chatId, promptText);
-              const thumbs = lastWithActions.actions!
-                .map((a) => a.thumb)
-                .filter((t): t is string => Boolean(t))
-                .slice(0, 4);
-              for (const t of thumbs) {
-                await feishu.sendImage(chatId, t);
+          if (archived && podcasts) {
+            nextPodcast.podcastId = archived.id;
+            nextPodcast.audioUrl = podcasts.buildLocalUrl(archived, port);
+            nextPodcast.coverUrl =
+              podcasts.buildCoverLocalUrl(archived, port) || (rawCov ? proxyMediaUrl(rawCov) : undefined);
+            if (!nextPodcast.durationText && archived.durationText) {
+              nextPodcast.durationText = archived.durationText;
+            }
+          } else {
+            if (rawAud && /^https?:\/\//i.test(rawAud)) {
+              void archiveMusePodcastFromUrl({
+                audioUrl: rawAud,
+                title: nextPodcast.title,
+                subtitle: nextPodcast.subtitle,
+                durationText: nextPodcast.durationText,
+                coverUrl: rawCov
+              });
+              nextPodcast.audioUrl = proxyMediaUrl(rawAud);
+            } else if (!rawAud && sniffedMuseAudios.length === 1) {
+              const onlySniff = sniffedMuseAudios[0];
+              if (onlySniff && Date.now() - onlySniff.seenAt < 30 * 60_000) {
+                void archiveMusePodcastFromUrl({
+                  audioUrl: onlySniff.url,
+                  title: nextPodcast.title,
+                  subtitle: nextPodcast.subtitle,
+                  durationText: nextPodcast.durationText,
+                  coverUrl: rawCov,
+                  mimeType: onlySniff.contentType
+                });
+                nextPodcast.audioUrl = proxyMediaUrl(onlySniff.url);
               }
-            })();
+            }
+            if (rawCov) nextPodcast.coverUrl = proxyMediaUrl(rawCov);
           }
         }
-      }
+        return {
+          ...m,
+          images: m.images?.map((im) => ({ ...im, src: proxyMediaUrl(im.src) })),
+          videos: m.videos?.map((vi) => ({
+            src: proxyMediaUrl(vi.src),
+            poster: vi.poster ? proxyMediaUrl(vi.poster) : undefined
+          })),
+          audios: m.audios?.map((au) => ({ src: proxyMediaUrl(au.src) })),
+          actions: m.actions?.map((a) => ({
+            ...a,
+            thumb: a.thumb ? proxyMediaUrl(a.thumb) : undefined
+          })),
+          podcastCard: nextPodcast
+        };
+      });
 
       if (proxiedMessages.length > 0) {
         const sigOf = (m: MuseRichMessage) =>
-          `${m.role}::${(m.text || '').trim().slice(0, 120)}::${(m.images || []).length}::${(m.videos || []).length}`;
+          `${m.role}::${(m.text || '').trim().slice(0, 120)}::${(m.images || []).length}::${(m.videos || []).length}::${m.podcastCard?.title || ''}`;
         const nowTimeLabel = new Date().toLocaleTimeString('zh-CN', {
           hour: '2-digit',
           minute: '2-digit'
@@ -2777,7 +3011,7 @@ async function readMuseMessagesInternal(): Promise<{
     }
   });
 
-  const captureMuseSpaceInternal = async (sendToFeishu = true) => {
+  const captureMuseSpaceInternal = async () => {
     const view = ensureEmbeddedView('muse');
     if (!view || view.webContents.isDestroyed()) {
       return { ok: false, message: 'Muse 网页视图未就绪' };
@@ -2909,17 +3143,6 @@ async function readMuseMessagesInternal(): Promise<{
         });
         const enriched = enrichSpaceItem(sp);
         broadcast('spaces:updated', enrichSpacesList());
-        if (sendToFeishu) {
-          const sent = await deliverSpaceToFeishu(sp, 'link');
-          return {
-            ok: true,
-            space: enriched,
-            publicUrl: enriched.publicUrl,
-            message: sent.ok
-              ? `已捕获《${sp.title}》并发送手机交互链接到飞书！`
-              : `已捕获《${sp.title}》（${sent.message}）`
-          };
-        }
         return {
           ok: true,
           space: enriched,
@@ -2950,10 +3173,9 @@ async function readMuseMessagesInternal(): Promise<{
       )) as boolean;
 
       if (clickedSafeDl) {
-        autoSendNextDownloadedSpace = Boolean(sendToFeishu);
         return {
           ok: true,
-          message: '已触发空间 HTML 下载，下载完成后将自动入库并推送手机交互链接到飞书！'
+          message: '已触发空间 HTML 下载，下载完成后将自动收录到右侧交互空间！'
         };
       }
 
@@ -2967,11 +3189,9 @@ async function readMuseMessagesInternal(): Promise<{
     }
   };
   captureMuseSpaceBridge = captureMuseSpaceInternal;
-  ipcMain.handle('spaces:captureFromMuse', (_ev, sendToFeishu = true) =>
-    captureMuseSpaceInternal(sendToFeishu)
-  );
+  ipcMain.handle('spaces:captureFromMuse', () => captureMuseSpaceInternal());
 
-  ipcMain.handle('spaces:importHtml', async (_ev, sendToFeishu = false) => {
+  ipcMain.handle('spaces:importHtml', async () => {
     if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, message: '窗口未就绪' };
     const picked = await dialog.showOpenDialog(mainWindow, {
       title: '选择 Muse 空间 HTML 文件导入',
@@ -2984,22 +3204,7 @@ async function readMuseMessagesInternal(): Promise<{
     const sp = await spaces.publishFromFile(picked.filePaths[0]);
     const enriched = enrichSpaceItem(sp);
     broadcast('spaces:updated', enrichSpacesList());
-    if (sendToFeishu) {
-      const sent = await deliverSpaceToFeishu(sp, 'link');
-      return {
-        ok: true,
-        space: enriched,
-        publicUrl: enriched.publicUrl,
-        message: sent.ok ? `已导入《${sp.title}》并推送交互链接到飞书` : `已导入《${sp.title}》（${sent.message}）`
-      };
-    }
     return { ok: true, space: enriched, publicUrl: enriched.publicUrl, message: `已导入交互空间《${sp.title}》` };
-  });
-
-  ipcMain.handle('spaces:sendToFeishu', async (_ev, spaceId: string, mode: 'link' | 'pdf') => {
-    const sp = spaces?.getSpace(spaceId);
-    if (!sp) return { ok: false, message: '未找到该交互空间' };
-    return deliverSpaceToFeishu(sp, mode);
   });
 
   ipcMain.handle('spaces:delete', (_ev, spaceId: string) => {
@@ -3041,7 +3246,7 @@ async function readMuseMessagesInternal(): Promise<{
     }
   });
 
-  ipcMain.handle('mddocs:import', async (_ev, sendToFeishu = false) => {
+  ipcMain.handle('mddocs:import', async () => {
     if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, message: '窗口未就绪' };
     const picked = await dialog.showOpenDialog(mainWindow, {
       title: '选择 Markdown (.md) 文档导入',
@@ -3053,21 +3258,7 @@ async function readMuseMessagesInternal(): Promise<{
     }
     const doc = mdDocs.publishFromFile(picked.filePaths[0], { source: 'import' });
     broadcast('mddocs:updated', mdDocs.listDocs());
-    if (sendToFeishu) {
-      const sent = await deliverMdDocToFeishu(doc, 'file');
-      return {
-        ok: true,
-        doc,
-        message: sent.ok ? `已导入《${doc.title}》并发送至飞书` : `已导入《${doc.title}》（${sent.message}）`
-      };
-    }
     return { ok: true, doc, message: `已收录 Markdown 文档《${doc.title}》` };
-  });
-
-  ipcMain.handle('mddocs:sendToFeishu', async (_ev, docId: string, mode: 'file' | 'text' = 'file') => {
-    const doc = mdDocs?.getDoc(docId);
-    if (!doc) return { ok: false, message: '未找到该 Markdown 文档' };
-    return deliverMdDocToFeishu(doc, mode);
   });
 
   ipcMain.handle('mddocs:delete', (_ev, docId: string) => {
@@ -3077,7 +3268,335 @@ async function readMuseMessagesInternal(): Promise<{
     return list;
   });
 
-  ipcMain.handle('muse:clickAction', async (_ev, actionId: string) => {
+  // ==================== PODCASTS / AUDIO BRIEFINGS ====================
+  ipcMain.handle('podcasts:list', () => enrichPodcastsList());
+
+  const captureMusePodcastInternal = async (opts?: {
+    domId?: string;
+    title?: string;
+    coverUrl?: string;
+    durationText?: string;
+  }) => {
+    if (!podcasts) return { ok: false, message: '播客管理器未就绪' };
+    if (opts?.title) {
+      const existing = podcasts.findByTitle(opts.title);
+      if (existing) {
+        return {
+          ok: true,
+          podcast: enrichPodcastItem(existing),
+          message: `已从本地缓存加载《${existing.title}》`
+        };
+      }
+    }
+
+    const view = ensureEmbeddedView('muse');
+    if (!view || view.webContents.isDestroyed()) {
+      return { ok: false, message: 'Muse 视图未就绪' };
+    }
+
+    const domId = (opts?.domId || '').trim();
+    const readDirectAudioFromDom = async () =>
+      (await view.webContents.executeJavaScript(
+        `(async () => {
+          const domId = ${JSON.stringify(domId)};
+          let card = domId ? document.querySelector('[data-fmc-podcast-id=' + JSON.stringify(domId) + ']') : null;
+          if (!card) {
+            const all = Array.from(document.querySelectorAll('[data-fmc-podcast-id]'));
+            card = all[all.length - 1] || null;
+          }
+          const root = card || document;
+          const aud = root.querySelector('audio') || document.querySelector('audio');
+          const src = aud ? (aud.currentSrc || aud.src || (aud.querySelector('source') && aud.querySelector('source').src) || '') : '';
+          let title = '';
+          let durationText = '';
+          let coverUrl = '';
+          if (card instanceof HTMLElement) {
+            const raw = (card.innerText || '').trim();
+            const times = raw.match(/\\b\\d{1,2}:\\d{2}\\b/g) || [];
+            const nonZero = times.filter((t) => !/^0+:00$/.test(t));
+            durationText = nonZero[nonZero.length - 1] || times[times.length - 1] || '';
+            const lines = raw
+              .split('\\n')
+              .map((l) => l.trim())
+              .filter((l) => l && !/^(?:播客|Podcast|Audio\\s*Overview)$/i.test(l) && !/^\\d{1,2}:\\d{2}/.test(l) && !/^(?:0\\.5|0\\.75|1|1\\.25|1\\.5|1\\.75|2)(?:\\.0)?x$/i.test(l) && !/^[+-]?(?:10|15|30)$/.test(l));
+            title = (lines[0] || '').slice(0, 100);
+            const img = card.querySelector('img');
+            if (img) coverUrl = img.currentSrc || img.src || '';
+          }
+          if (src && src.startsWith('blob:')) {
+            try {
+              const resp = await fetch(src);
+              const ab = await resp.arrayBuffer();
+              const bytes = new Uint8Array(ab);
+              let bin = '';
+              const chunk = 0x8000;
+              for (let i = 0; i < bytes.length; i += chunk) {
+                bin += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + chunk)));
+              }
+              return { src, blobBase64: btoa(bin), mimeType: resp.headers.get('content-type') || 'audio/mpeg', title, durationText, coverUrl };
+            } catch {}
+          }
+          return { src, title, durationText, coverUrl };
+        })()`,
+        true
+      )) as {
+        src?: string;
+        blobBase64?: string;
+        mimeType?: string;
+        title?: string;
+        durationText?: string;
+        coverUrl?: string;
+      };
+
+    try {
+      let info = await readDirectAudioFromDom();
+      const effectiveTitle = (opts?.title || info?.title || 'Muse 音频播客').trim();
+      const effectiveDuration = (opts?.durationText || info?.durationText || '').trim() || undefined;
+      const effectiveCover = (opts?.coverUrl || info?.coverUrl || '').trim() || undefined;
+
+      // Case 1: Blob audio already in DOM
+      if (info?.blobBase64) {
+        const buf = Buffer.from(info.blobBase64, 'base64');
+        const cover = await fetchCoverBufferBestEffort(effectiveCover);
+        const pod = podcasts.publishFromBuffer({
+          title: effectiveTitle,
+          durationText: effectiveDuration,
+          buffer: buf,
+          mimeType: info.mimeType || 'audio/mpeg',
+          coverBuffer: cover.buf,
+          coverMimeType: cover.ct,
+          source: 'muse_capture'
+        });
+        broadcast('podcasts:updated', enrichPodcastsList());
+        return { ok: true, podcast: enrichPodcastItem(pod), message: `已捕获播客《${pod.title}》` };
+      }
+
+      // Case 2: Direct HTTPS audio URL already in DOM
+      if (info?.src && /^https?:\/\//i.test(info.src)) {
+        const pod = await archiveMusePodcastFromUrl({
+          audioUrl: info.src,
+          title: effectiveTitle,
+          durationText: effectiveDuration,
+          coverUrl: effectiveCover
+        });
+        if (pod) {
+          return { ok: true, podcast: enrichPodcastItem(pod), message: `已捕获播客《${pod.title}》` };
+        }
+      }
+
+      // Case 3: Lazy-loaded audio -> silently mute hidden Muse view, click card's center Play button to trigger fetch, sniff URL, then pause & unmute!
+      const beforeAt = Date.now();
+      const prevMuted = view.webContents.isAudioMuted();
+      view.webContents.setAudioMuted(true);
+      let clickedPlay = false;
+      try {
+        clickedPlay = (await view.webContents.executeJavaScript(
+          `(() => {
+            const domId = ${JSON.stringify(domId)};
+            let card = domId ? document.querySelector('[data-fmc-podcast-id=' + JSON.stringify(domId) + ']') : null;
+            if (!card) {
+              const all = Array.from(document.querySelectorAll('[data-fmc-podcast-id]'));
+              card = all[all.length - 1] || null;
+            }
+            if (!card || !(card instanceof HTMLElement)) return false;
+            const btns = Array.from(card.querySelectorAll('button, [role="button"]')).filter((b) => {
+              const r = b.getBoundingClientRect();
+              return r.width >= 16 && r.height >= 16;
+            });
+            if (btns.length === 0) return false;
+            const byLabel = btns.find((b) =>
+              /^(?:播放|Play|暂停|Pause)$/i.test((b.getAttribute('aria-label') || b.getAttribute('title') || b.innerText || '').trim())
+            );
+            const target = byLabel || btns[Math.floor(btns.length / 2)];
+            if (target instanceof HTMLElement) {
+              target.scrollIntoView({ block: 'center' });
+              target.click();
+              return true;
+            }
+            return false;
+          })()`,
+          true
+        )) as boolean;
+
+        if (clickedPlay) {
+          let capturedSniff: { url: string; contentType: string } | null = null;
+          for (let attempt = 0; attempt < 14; attempt++) {
+            await new Promise((r) => setTimeout(r, 350));
+            const fresh = sniffedMuseAudios.find((x) => x.seenAt >= beforeAt - 1200);
+            if (fresh) {
+              capturedSniff = fresh;
+              break;
+            }
+            info = await readDirectAudioFromDom();
+            if (info?.blobBase64 || (info?.src && /^https?:\/\//i.test(info.src))) {
+              break;
+            }
+          }
+
+          // Pause Muse playback immediately so hidden view never overlaps our native player
+          await view.webContents
+            .executeJavaScript(
+              `(() => {
+                for (const a of Array.from(document.querySelectorAll('audio'))) {
+                  try { a.pause(); } catch {}
+                }
+                const domId = ${JSON.stringify(domId)};
+                let card = domId ? document.querySelector('[data-fmc-podcast-id=' + JSON.stringify(domId) + ']') : null;
+                if (!card) {
+                  const all = Array.from(document.querySelectorAll('[data-fmc-podcast-id]'));
+                  card = all[all.length - 1] || null;
+                }
+                if (card instanceof HTMLElement) {
+                  const btns = Array.from(card.querySelectorAll('button, [role="button"]'));
+                  const pauseBtn =
+                    btns.find((b) => /暂停|Pause/i.test((b.getAttribute('aria-label') || b.getAttribute('title') || b.innerText || '').trim())) ||
+                    btns[Math.floor(btns.length / 2)];
+                  if (pauseBtn instanceof HTMLElement) pauseBtn.click();
+                }
+              })()`,
+              true
+            )
+            .catch(() => {});
+
+          if (capturedSniff) {
+            const pod = await archiveMusePodcastFromUrl({
+              audioUrl: capturedSniff.url,
+              title: effectiveTitle,
+              durationText: effectiveDuration,
+              coverUrl: effectiveCover,
+              mimeType: capturedSniff.contentType
+            });
+            if (pod) {
+              return { ok: true, podcast: enrichPodcastItem(pod), message: `已捕获播客《${pod.title}》` };
+            }
+          }
+          if (info?.blobBase64) {
+            const buf = Buffer.from(info.blobBase64, 'base64');
+            const cover = await fetchCoverBufferBestEffort(effectiveCover);
+            const pod = podcasts.publishFromBuffer({
+              title: effectiveTitle,
+              durationText: effectiveDuration,
+              buffer: buf,
+              mimeType: info.mimeType || 'audio/mpeg',
+              coverBuffer: cover.buf,
+              coverMimeType: cover.ct,
+              source: 'muse_capture'
+            });
+            broadcast('podcasts:updated', enrichPodcastsList());
+            return { ok: true, podcast: enrichPodcastItem(pod), message: `已捕获播客《${pod.title}》` };
+          }
+          if (info?.src && /^https?:\/\//i.test(info.src)) {
+            const pod = await archiveMusePodcastFromUrl({
+              audioUrl: info.src,
+              title: effectiveTitle,
+              durationText: effectiveDuration,
+              coverUrl: effectiveCover
+            });
+            if (pod) {
+              return { ok: true, podcast: enrichPodcastItem(pod), message: `已捕获播客《${pod.title}》` };
+            }
+          }
+        }
+      } finally {
+        view.webContents.setAudioMuted(prevMuted);
+      }
+
+      // Final fallback: latest sniffed audio if available
+      if (sniffedMuseAudios.length > 0) {
+        const latest = sniffedMuseAudios[0];
+        const pod = await archiveMusePodcastFromUrl({
+          audioUrl: latest.url,
+          title: effectiveTitle,
+          durationText: effectiveDuration,
+          coverUrl: effectiveCover,
+          mimeType: latest.contentType
+        });
+        if (pod) {
+          return { ok: true, podcast: enrichPodcastItem(pod), message: `已捕获播客《${pod.title}》` };
+        }
+      }
+
+      return {
+        ok: false,
+        message: '暂未捕获到播客音频流，请先切至「网页视图」点击一下播客播放键，MuseDeck 将自动接管收录！'
+      };
+    } catch (err) {
+      return { ok: false, message: `播客捕获失败：${err instanceof Error ? err.message : String(err)}` };
+    }
+  };
+  captureMusePodcastBridge = captureMusePodcastInternal;
+
+  ipcMain.handle(
+    'podcasts:captureFromMuse',
+    (_ev, opts?: { domId?: string; title?: string; coverUrl?: string; durationText?: string }) =>
+      captureMusePodcastInternal(opts)
+  );
+
+  ipcMain.handle('podcasts:importAudio', async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, message: '窗口未就绪' };
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: '选择音频 / 播客文件导入',
+      properties: ['openFile'],
+      filters: [{ name: '音频播客文件', extensions: ['mp3', 'm4a', 'wav', 'ogg', 'aac', 'opus', 'webm'] }]
+    });
+    if (picked.canceled || !picked.filePaths[0]) {
+      return { ok: false, message: '已取消选择' };
+    }
+    const pod = podcasts.publishFromFile(picked.filePaths[0], { source: 'import' });
+    const enriched = enrichPodcastItem(pod);
+    broadcast('podcasts:updated', enrichPodcastsList());
+    return { ok: true, podcast: enriched, message: `已收录音频播客《${pod.title}》` };
+  });
+
+  ipcMain.handle('podcasts:delete', (_ev, podcastId: string) => {
+    podcasts?.deletePodcast(podcastId);
+    const list = enrichPodcastsList();
+    broadcast('podcasts:updated', list);
+    return list;
+  });
+
+  ipcMain.handle('podcasts:openCardInMuse', async (_ev, domId: string) => {
+    const view = ensureEmbeddedView('muse');
+    if (!view || view.webContents.isDestroyed()) {
+      return { ok: false, message: 'Muse 视图未就绪' };
+    }
+    try {
+      const ok = (await view.webContents.executeJavaScript(
+        `(() => {
+          const el = document.querySelector('[data-fmc-podcast-id=${JSON.stringify(domId)}]');
+          if (!el || !(el instanceof HTMLElement)) return false;
+          el.scrollIntoView({ behavior: 'auto', block: 'center' });
+          return true;
+        })()`,
+        true
+      )) as boolean;
+      return ok ? { ok: true, message: '已定位到播客卡片' } : { ok: false, message: '已切换至网页视图' };
+    } catch {
+      return { ok: false, message: '已切换至网页视图' };
+    }
+  });
+
+  ipcMain.handle('podcasts:saveToDisk', async (_ev, podcastId: string) => {
+    const pod = podcasts?.getPodcast(podcastId);
+    if (!pod || !fs.existsSync(pod.audioPath)) {
+      return { ok: false, message: '未找到该播客音频文件' };
+    }
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return { ok: false, message: '窗口未就绪' };
+    }
+    const ext = path.extname(pod.audioPath) || '.mp3';
+    const safeName = `${pod.title.replace(/[\\/:*?"<>|]+/g, '_').slice(0, 60)}${ext}`;
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: '另存播客音频文件',
+      defaultPath: path.join(app.getPath('downloads'), safeName),
+      filters: [{ name: '音频文件', extensions: [ext.replace(/^\./, '')] }]
+    });
+    if (res.canceled || !res.filePath) return { ok: false, message: '已取消保存' };
+    fs.copyFileSync(pod.audioPath, res.filePath);
+    return { ok: true, path: res.filePath, message: '播客音频已保存' };
+  });
+
+  const clickMuseActionInternal = async (actionId: string) => {
     const view = ensureEmbeddedView('muse');
     if (!view || view.webContents.isDestroyed()) {
       return { ok: false, message: 'Muse 视图未就绪' };
@@ -3097,7 +3616,6 @@ async function readMuseMessagesInternal(): Promise<{
       if (res?.ok) {
         markMuseInteraction();
         syncUserApprovalFromChatOrButton(res.label);
-        pendingMuseActions = [];
       }
       return res?.ok
         ? { ok: true, message: `已触发「${res.label || '对应选项'}」` }
@@ -3108,7 +3626,11 @@ async function readMuseMessagesInternal(): Promise<{
         message: `点击失败：${err instanceof Error ? err.message : String(err)}`
       };
     }
-  });
+  };
+  clickMuseActionBridge = clickMuseActionInternal;
+  ipcMain.handle('muse:clickAction', async (_ev, actionId: string) =>
+    clickMuseActionInternal(actionId)
+  );
 
   ipcMain.handle(
     'muse:saveMediaFile',
@@ -3424,7 +3946,7 @@ async function readMuseMessagesInternal(): Promise<{
   });
 
   ipcMain.handle('cli:saveConfig', (_ev, cliId: string, cfg: CliUserConfig) => {
-    const st = store.update((s) => {
+    store.update((s) => {
       s.cliConfigs[cliId] = cfg;
       const activeId = s.activePresetId || 'preset-smart-default';
       const targetPreset = (s.cliPresets || []).find((p) => p.id === activeId);
@@ -3442,9 +3964,11 @@ async function readMuseMessagesInternal(): Promise<{
         targetPreset.updatedAt = new Date().toISOString();
       }
     });
-    broadcast('state:changed', st);
+    groupOrg?.syncProjectsAndMembers(true);
+    const syncedSt = store.getState();
+    broadcast('state:changed', syncedSt);
     scheduleBriefAutoSync(2500);
-    return st;
+    return syncedSt;
   });
 
   ipcMain.handle(
@@ -3539,6 +4063,7 @@ async function readMuseMessagesInternal(): Promise<{
         repoPath: input.repoPath,
         createdBy: input.createdBy || 'user'
       });
+      groupOrg?.syncProjectsAndMembers(true);
       broadcast('state:changed', store.getState());
       return proj;
     }
@@ -3552,6 +4077,7 @@ async function readMuseMessagesInternal(): Promise<{
       patch: { name?: string; description?: string; repoPath?: string; allowedClis?: string[] | null }
     ) => {
       store.updateProject(id, patch);
+      groupOrg?.syncProjectsAndMembers(true);
       const st = store.getState();
       broadcast('state:changed', st);
       return st;
@@ -3560,6 +4086,7 @@ async function readMuseMessagesInternal(): Promise<{
 
   ipcMain.handle('project:delete', (_ev, id: string) => {
     store.deleteProject(id);
+    groupOrg?.syncProjectsAndMembers(true);
     const st = store.getState();
     broadcast('state:changed', st);
     return st;
@@ -3648,6 +4175,7 @@ async function readMuseMessagesInternal(): Promise<{
         }
         importedCount += 1;
       }
+      groupOrg?.syncProjectsAndMembers(true);
       const st = store.getState();
       broadcast('state:changed', st);
       return { state: st, importedCount };
@@ -3675,25 +4203,12 @@ async function readMuseMessagesInternal(): Promise<{
 
   ipcMain.handle('benchmarks:get', () => benchmarks.getCache());
   ipcMain.handle('benchmarks:refresh', async () => {
-    const st = store.getState();
-    const baseUrl = (tunnel?.getStatus().url || st.controlApi.tunnelUrl || '')
-      .trim()
-      .replace(/\/+$/, '');
-    if (baseUrl) {
-      const prompt = buildMuseBenchmarkFetchPrompt(baseUrl, st.controlApi.token);
-      const sent = await sendTextToMuseChat(prompt);
-      if (sent.ok) {
-        return {
-          ...benchmarks.getCache(),
-          cloudSyncRequested: true,
-          cloudMessage:
-            '✨ 已委托海外云端 Muse 联网抓取最新 LMArena / Artificial Analysis / SWE-bench 榜单，约 5~15 秒后此处将自动刷新！'
-        };
-      }
-    }
-    const data = await benchmarks.refresh(true);
-    scheduleBriefAutoSync(1800);
-    return data;
+    const res = await triggerMuseBenchmarkRefresh(true);
+    return {
+      ...benchmarks.getCache(),
+      cloudSyncRequested: res.ok,
+      cloudMessage: res.message
+    };
   });
 
   ipcMain.handle('shell:openPath', async (_ev, targetPath: string) => {
@@ -3720,7 +4235,9 @@ async function readMuseMessagesInternal(): Promise<{
   });
 
   ipcMain.handle('task:dispatch', async (_ev, req: DispatchRequest) => {
-    return runner.dispatch(req);
+    const res = await runner.dispatch(req);
+    groupOrg?.syncProjectsAndMembers();
+    return res;
   });
 
   ipcMain.handle('task:cancel', (_ev, taskId: string) => {
@@ -3730,110 +4247,6 @@ async function readMuseMessagesInternal(): Promise<{
   ipcMain.handle('muse:getBrief', async () => {
     const clis = await scanLocalClis(store.getState());
     return buildMuseBrief(store.getState(), clis, benchmarks?.getCache().digest);
-  });
-
-  ipcMain.handle('feishu:status', () => feishu.getStatus());
-
-  ipcMain.handle('feishu:checkSetup', async (_ev, rawAppId?: string, rawAppSecret?: string) => {
-    const st = store.getState();
-    const appId = (rawAppId ?? st.feishu.appId ?? '').trim();
-    const appSecret = (rawAppSecret ?? st.feishu.appSecret ?? '').trim();
-    const wsStatus = feishu.getStatus();
-    const isSameConnectedApp = Boolean(
-      appId && appId === st.feishu.appId && (!wsStatus.connectedAppId || wsStatus.connectedAppId === appId)
-    );
-    const wsConnected = isSameConnectedApp && wsStatus.state === 'connected';
-    const messageVerified = Boolean(
-      isSameConnectedApp && st.feishu.verified && st.feishu.verifiedAppId === appId
-    );
-
-    if (!appId || !appSecret) {
-      return {
-        hasCredentials: false,
-        credentialsValid: false,
-        botEnabled: false,
-        wsConnected,
-        messageVerified
-      };
-    }
-
-    try {
-      const tokenResp = await fetch(
-        'https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal',
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ app_id: appId, app_secret: appSecret }),
-          signal: AbortSignal.timeout(7000)
-        }
-      );
-      const tokenJson = (await tokenResp.json()) as {
-        code?: number;
-        msg?: string;
-        tenant_access_token?: string;
-      };
-      if (tokenJson.code !== 0 || !tokenJson.tenant_access_token) {
-        return {
-          hasCredentials: true,
-          credentialsValid: false,
-          botEnabled: false,
-          wsConnected,
-          messageVerified,
-          error: tokenJson.msg || `凭证校验失败 (code=${tokenJson.code})`
-        };
-      }
-
-      // Probe Bot Info API to verify "机器人" capability is added and app is published
-      let botEnabled = false;
-      let botName: string | undefined;
-      try {
-        const botResp = await fetch('https://open.feishu.cn/open-apis/bot/v3/info', {
-          headers: { Authorization: `Bearer ${tokenJson.tenant_access_token}` },
-          signal: AbortSignal.timeout(7000)
-        });
-        const botJson = (await botResp.json()) as {
-          code?: number;
-          bot?: { app_name?: string; open_id?: string };
-        };
-        if (botJson.code === 0 && botJson.bot?.open_id) {
-          botEnabled = true;
-          botName = botJson.bot.app_name;
-        }
-      } catch {
-        // bot info probe optional
-      }
-
-      return {
-        hasCredentials: true,
-        credentialsValid: true,
-        botEnabled,
-        botName,
-        wsConnected,
-        messageVerified
-      };
-    } catch (err) {
-      return {
-        hasCredentials: true,
-        credentialsValid: false,
-        botEnabled: false,
-        wsConnected,
-        messageVerified,
-        error: err instanceof Error ? err.message : String(err)
-      };
-    }
-  });
-
-  ipcMain.handle('feishu:connect', async (_ev, appId: string, appSecret: string) => {
-    return feishu.connect(appId, appSecret);
-  });
-
-  ipcMain.handle('feishu:disconnect', () => {
-    feishu.disconnect();
-    return feishu.getStatus();
-  });
-
-  ipcMain.handle('feishu:resetVerification', () => {
-    return feishu.resetVerification();
   });
 
   ipcMain.handle('muse:clearProactiveUnread', () => {
@@ -4142,177 +4555,6 @@ async function readMuseMessagesInternal(): Promise<{
     }
   );
 
-  const ensureFeishuConsoleWc = async (): Promise<Electron.WebContents> => {
-    if (
-      activeEmbedded === 'feishu' &&
-      embeddedViews.feishu &&
-      !embeddedViews.feishu.webContents.isDestroyed()
-    ) {
-      return embeddedViews.feishu.webContents;
-    }
-    if (!feishuPopupWin || feishuPopupWin.isDestroyed()) {
-      const feishuSes = session.fromPartition('persist:fmc-feishu');
-      feishuPopupWin = new BrowserWindow({
-        width: 1080,
-        height: 760,
-        title: 'MuseDeck · 飞书开放平台受控窗口（本地隐私脱敏护盾已开启 · 密钥零外泄）',
-        autoHideMenuBar: true,
-        webPreferences: {
-          session: feishuSes,
-          contextIsolation: true,
-          nodeIntegration: false,
-          sandbox: true
-        }
-      });
-      const chromeUa = feishuPopupWin.webContents.getUserAgent().replace(/Electron\/[\d.]+ /, '');
-      feishuPopupWin.webContents.setUserAgent(chromeUa);
-      feishuPopupWin.webContents.setWindowOpenHandler(({ url }) => {
-        if (
-          /^https:\/\/open\.feishu\.cn\/app(\/|$|\?)/i.test(url) ||
-          /^https:\/\/(accounts|passport)\.feishu\.cn\//i.test(url)
-        ) {
-          void feishuPopupWin?.webContents.loadURL(url);
-        }
-        return { action: 'deny' };
-      });
-      feishuPopupWin.on('closed', () => {
-        feishuSpotlight?.detach();
-        feishuPopupWin = null;
-      });
-      await feishuPopupWin.loadURL('https://open.feishu.cn/app');
-    } else {
-      feishuPopupWin.show();
-      feishuPopupWin.focus();
-    }
-    return feishuPopupWin.webContents;
-  };
-
-  ipcMain.handle(
-    'autopilot:feishu',
-    async (
-      _ev,
-      params?: { botName?: string; botDesc?: string; existingAppId?: string }
-    ) => {
-      const targetWc = await ensureFeishuConsoleWc();
-      const urlAppId = targetWc.getURL().match(/\/app\/(cli_[a-zA-Z0-9]+)/)?.[1] || '';
-      if (urlAppId !== store.getState().feishu.appId) {
-        syncDetectedFeishuAppId(urlAppId);
-      }
-      return runFeishuLocalAutoPilot({
-        wc: targetWc,
-        botName: params?.botName,
-        botDesc: params?.botDesc,
-        existingAppId: urlAppId || undefined,
-        onProgress: (msg) => {
-          broadcast('autopilot:feishuProgress', { message: msg });
-        },
-        onCredentialsReady: async (extractedAppId, extractedSecret) => {
-          const status = await feishu.connect(extractedAppId, extractedSecret);
-          return status.state === 'connected';
-        }
-      });
-    }
-  );
-
-  ipcMain.handle(
-    'autopilot:museFeishu',
-    async (_ev, params?: { botName?: string; botDesc?: string }) => {
-      const st = store.getState();
-      const baseUrl = (tunnel?.getStatus().url || st.controlApi.tunnelUrl || '')
-        .trim()
-        .replace(/\/+$/, '');
-      if (!baseUrl) {
-        return {
-          ok: false,
-          needTunnel: true,
-          message: '请先开启公网 443 隧道（Tailscale / Serveo）并完成 Muse 站点授权，随后即可让 Muse 智能接管配置！'
-        };
-      }
-
-      const targetWc = await ensureFeishuConsoleWc();
-      if (!targetWc.getURL().includes('open.feishu.cn')) {
-        await targetWc.loadURL('https://open.feishu.cn/app');
-        await new Promise((r) => setTimeout(r, 1500));
-      }
-
-      const loginState = (await targetWc
-        .executeJavaScript(
-          `(() => {
-            const href = location.href;
-            const txt = document.body?.innerText || '';
-            const onPassport = href.includes('accounts.feishu.cn') || href.includes('passport.feishu.cn');
-            const loggedIn = !onPassport && (txt.includes('企业自建应用') || txt.includes('凭证与基础信息') || txt.includes('添加应用能力') || /\\/app\\/cli_[a-zA-Z0-9]+/.test(href));
-            return { loggedIn };
-          })()`,
-          true
-        )
-        .catch(() => ({ loggedIn: false }))) as { loggedIn: boolean };
-
-      if (!loginState.loggedIn) {
-        return {
-          ok: false,
-          needLogin: true,
-          message:
-            '已在窗口中打开飞书开放平台，请先用手机飞书扫码登录（确认右上角企业与手机一致），进入后台后再点一次「🤖 让 Muse 智能接管配置」！'
-        };
-      }
-
-      // Immediately clear old bot credentials & disconnect old WS if creating a new app or viewing a different app!
-      const urlAppId = targetWc.getURL().match(/\/app\/(cli_[a-zA-Z0-9]+)/)?.[1] || '';
-      if (urlAppId !== store.getState().feishu.appId) {
-        syncDetectedFeishuAppId(urlAppId);
-      }
-
-      localBrowser.bindFeishuWebContents(
-        targetWc,
-        async (extractedAppId, extractedSecret) => {
-          const status = await feishu.connect(extractedAppId, extractedSecret);
-          return status.state === 'connected';
-        },
-        (msg) => {
-          broadcast('autopilot:feishuProgress', { message: msg });
-        },
-        (newAppId) => {
-          syncDetectedFeishuAppId(newAppId);
-        }
-      );
-
-      await syncLatestBriefToMuse(false);
-      const botName = (params?.botName || 'MuseDeck').trim() || 'MuseDeck';
-      const botDesc = (params?.botDesc || 'MuseDeck 本地多智能体调度助手').trim();
-
-      const coPilotPrompt = `【飞书后台可视化导航代配任务（本地隐私护盾已开启）】
-用户已在 MuseDeck 本地受控飞书窗口（target: "feishu"）完成扫码登录。请你通过本地接口完成飞书机器人后台的配置并校验每一步返回的快照。
-🔒 隐私安全说明：所有应用密钥与敏感字段已由 MuseDeck 本地隐私护盾脱敏为 [REDACTED]，且本地长连接绑定由内核自己在后台完成，**你全程不需要、也严禁读取任何密钥、密码或敏感凭证**！
-
-请携带 \`Authorization: Bearer ${st.controlApi.token}\` 优先按顺序调用以下组合动作（每一步都会返回脱敏后的实时页面 \`snapshot\`；若某一步因企业特殊弹窗返回 \`ok: false\`，你再对照 \`snapshot.elements\` 调用 \`POST ${baseUrl}/api/v1/browser/act\` 点击/填写对应按钮处理即可）：
-1. \`POST ${baseUrl}/api/v1/browser/feishu-assist\` Body \`{"op": "create_or_enter_app", "botName": ${JSON.stringify(botName)}, "botDesc": ${JSON.stringify(botDesc)}}\` —— 自动创建或进入自建应用后台；
-2. \`POST ${baseUrl}/api/v1/browser/feishu-assist\` Body \`{"op": "add_bot_capability"}\` —— 为该应用开启「机器人」能力；
-3. \`POST ${baseUrl}/api/v1/browser/feishu-assist\` Body \`{"op": "fill_permission_json"}\` —— 自动批量写入并提交开通 7 项消息与表情权限；
-4. \`POST ${baseUrl}/api/v1/browser/feishu-assist\` Body \`{"op": "sync_local_bridge"}\` —— 触发 MuseDeck 本机内核自己在后台绑定凭证并建立飞书长连接（不向你返回任何密钥）；
-5. \`POST ${baseUrl}/api/v1/browser/feishu-assist\` Body \`{"op": "configure_events"}\` —— 开启「使用长连接接收事件」并订阅 \`im.message.receive_v1\`；
-6. \`POST ${baseUrl}/api/v1/browser/feishu-assist\` Body \`{"op": "prepare_version"}\` —— 进入版本页填好 \`1.0.0\` 草稿，完成后简短通知用户在飞书窗口点击「保存 → 申请线上发布」即可！`;
-
-      broadcast('autopilot:feishuProgress', {
-        message: '🤖 已将飞书界面导航任务交由 Muse 智能接管（本地隐私脱敏护盾已开启，Muse 零接触密钥）...'
-      });
-      const sent = await sendTextToMuseChat(coPilotPrompt);
-      return sent.ok
-        ? {
-            ok: true,
-            message:
-              '🤖 Muse 已开始智能接管飞书后台配置！你可直接观察飞书窗口中的实时绿框操作（所有密钥均由本机底层自动脱敏托管，Muse 零接触任何隐私凭证）。'
-          }
-        : sent;
-    }
-  );
-
-  ipcMain.handle('feishu:sendTest', async (_ev, text: string) => {
-    const chatId = store.getState().feishu.lastChatId || '';
-    if (!chatId) return false;
-    return feishu.sendText(chatId, text);
-  });
-
   // Built-in Embedded Tailscale, Serveo 443, Cloudflare & Custom VPS SSH Reverse Tunnel controls
   ipcMain.handle('tunnel:status', () => tunnel.getStatus());
   ipcMain.handle('tunnel:startTailscale', async () => tunnel.startTailscale());
@@ -4338,7 +4580,7 @@ async function readMuseMessagesInternal(): Promise<{
     'browser:show',
     (
       _ev,
-      target: 'feishu' | 'muse',
+      target: 'muse',
       bounds: { x: number; y: number; width: number; height: number },
       url?: string
     ) => {
@@ -4357,9 +4599,6 @@ async function readMuseMessagesInternal(): Promise<{
         width: Math.max(100, Math.round(bounds.width)),
         height: Math.max(100, Math.round(bounds.height))
       });
-      if (target === 'feishu') {
-        feishuSpotlight?.attach(view.webContents);
-      }
       return true;
     }
   );
@@ -4369,7 +4608,7 @@ async function readMuseMessagesInternal(): Promise<{
     return true;
   });
 
-  ipcMain.handle('browser:navigate', (_ev, target: 'feishu' | 'muse', url: string) => {
+  ipcMain.handle('browser:navigate', (_ev, target: 'muse', url: string) => {
     const v = embeddedViews[target];
     if (v && url.trim()) {
       const normalized = /^https?:\/\//i.test(url.trim()) ? url.trim() : `https://${url.trim()}`;
@@ -4379,12 +4618,12 @@ async function readMuseMessagesInternal(): Promise<{
     return false;
   });
 
-  ipcMain.handle('browser:reload', (_ev, target: 'feishu' | 'muse') => {
+  ipcMain.handle('browser:reload', (_ev, target: 'muse') => {
     embeddedViews[target]?.webContents.reload();
     return true;
   });
 
-  ipcMain.handle('browser:goBack', (_ev, target: 'feishu' | 'muse') => {
+  ipcMain.handle('browser:goBack', (_ev, target: 'muse') => {
     const v = embeddedViews[target];
     if (v && v.webContents.navigationHistory.canGoBack()) {
       v.webContents.navigationHistory.goBack();
@@ -4788,56 +5027,6 @@ async function readMuseMessagesInternal(): Promise<{
     }
   );
 
-  ipcMain.handle('feishuGuide:setSpotlight', (_ev, enabled: boolean) => {
-    feishuSpotlight?.setSpotlightEnabled(Boolean(enabled));
-    return true;
-  });
-
-  ipcMain.handle(
-    'feishuGuide:syncUserControl',
-    (_ev, payload: { activeStep?: number | null; disabledSteps?: number[] }) => {
-      feishuSpotlight?.setUserControl(payload || {});
-      return true;
-    }
-  );
-
-  ipcMain.handle('feishuGuide:jumpStep', async (_ev, step: number, appIdHint?: string) => {
-    if (!feishuSpotlight) return { ok: false, message: '引导助手未就绪' };
-    if (activeEmbedded === 'feishu' && embeddedViews.feishu) {
-      feishuSpotlight.attach(embeddedViews.feishu.webContents);
-    } else {
-      const wc = await ensureFeishuConsoleWc();
-      feishuSpotlight.attach(wc);
-    }
-    return feishuSpotlight.jumpToStep(step, appIdHint);
-  });
-
-  ipcMain.handle(
-    'feishuGuide:quickFill',
-    async (
-      _ev,
-      kind: 'app_info' | 'permission_json' | 'version_draft',
-      params?: { botName?: string; botDesc?: string }
-    ) => {
-      if (!feishuSpotlight) return { ok: false, message: '引导助手未就绪' };
-      if (activeEmbedded === 'feishu' && embeddedViews.feishu) {
-        feishuSpotlight.attach(embeddedViews.feishu.webContents);
-      }
-      return feishuSpotlight.quickFill(kind, params);
-    }
-  );
-
-  ipcMain.handle('feishuGuide:readClipboard', () => {
-    const raw = clipboard.readText().trim();
-    if (/^cli_[a-zA-Z0-9]+$/.test(raw)) {
-      return { raw, appId: raw };
-    }
-    if (/^[A-Za-z0-9_-]{20,56}$/.test(raw) && !raw.startsWith('cli_')) {
-      return { raw, appSecret: raw };
-    }
-    return { raw };
-  });
-
   ipcMain.handle('settings:update', (_ev, patch: Partial<AppSettings>) => {
     const st = store.update((s) => {
       s.settings = {
@@ -4885,6 +5074,12 @@ async function readMuseMessagesInternal(): Promise<{
     const st = store.update((s) => {
       s.workflow = { ...s.workflow, ...patch };
     });
+    if (patch.autoFetchBenchmarks !== undefined && benchmarks) {
+      benchmarks.startDailyScheduler(
+        st.workflow.autoFetchBenchmarks !== false,
+        async () => (await triggerMuseBenchmarkRefresh(false)).ok
+      );
+    }
     broadcast('state:changed', st);
     broadcast('workflow:status', workflow.getStatus());
     scheduleBriefAutoSync(2500);
@@ -4930,6 +5125,89 @@ async function readMuseMessagesInternal(): Promise<{
   ipcMain.handle('workflow:retryQuota', () => workflow.retryQuotaNow());
   ipcMain.handle('workflow:feedback', (_ev, text: string) => workflow.sendUserFeedback(text));
   ipcMain.handle('workflow:reset', () => workflow.reset());
+
+  // ---- Project Group Chat & Department Organization IPCs ----
+  ipcMain.handle('org:proposeTeam', async (_ev, params: Parameters<GroupOrgManager['proposeTeam']>[0]) => {
+    const res = await groupOrg.proposeTeam(params);
+    return { ...res, state: store.getState() };
+  });
+  ipcMain.handle('org:confirmRoster', async (_ev, input: Parameters<GroupOrgManager['confirmRoster']>[0]) => {
+    const res = await groupOrg.confirmRoster(input);
+    return { ...res, state: store.getState() };
+  });
+  ipcMain.handle('org:cancelPendingProposal', () => {
+    groupOrg.cancelPendingMuseProposal();
+    return store.getState();
+  });
+  ipcMain.handle('org:sendGroupMessage', async (_ev, params: Parameters<GroupOrgManager['sendGroupMessage']>[0]) => {
+    const res = await groupOrg.sendGroupMessage(params);
+    return { ...res, state: store.getState() };
+  });
+  ipcMain.handle('org:createProjectGroup', (_ev, input: Parameters<GroupOrgManager['createProjectGroup']>[0]) => {
+    const group = groupOrg.createProjectGroup(input);
+    return { group, state: store.getState() };
+  });
+  ipcMain.handle('org:deleteGroup', (_ev, groupId: string) => {
+    groupOrg.deleteGroup(groupId);
+    return store.getState();
+  });
+  ipcMain.handle('org:createDepartment', (_ev, input: Parameters<GroupOrgManager['createDepartment']>[0]) => {
+    const res = groupOrg.createDepartment(input);
+    return { ...res, state: store.getState() };
+  });
+  ipcMain.handle('org:deleteDepartment', (_ev, deptId: string) => {
+    groupOrg.deleteDepartment(deptId);
+    return store.getState();
+  });
+  ipcMain.handle('org:updateMember', (_ev, memberId: string, patch: Parameters<GroupOrgManager['updateMember']>[1]) => {
+    const member = groupOrg.updateMember(memberId, patch);
+    return { member, state: store.getState() };
+  });
+  ipcMain.handle(
+    'org:addMemberToGroup',
+    (_ev, groupId: string, params: Parameters<GroupOrgManager['addMemberToGroup']>[1]) => {
+      const res = groupOrg.addMemberToGroup(groupId, params);
+      return { ...res, state: store.getState() };
+    }
+  );
+  ipcMain.handle('org:removeMemberFromGroup', (_ev, groupId: string, memberId: string) => {
+    const group = groupOrg.removeMemberFromGroup(groupId, memberId);
+    return { group, state: store.getState() };
+  });
+  ipcMain.handle(
+    'org:sendMemberProcessMessage',
+    async (_ev, params: Parameters<GroupOrgManager['sendMemberProcessMessage']>[0]) => {
+      const res = await groupOrg.sendMemberProcessMessage(params);
+      return { ...res, state: store.getState() };
+    }
+  );
+  ipcMain.handle('org:openMemberDm', (_ev, memberId: string) => {
+    const group = groupOrg.openMemberDm(memberId);
+    return { group, state: store.getState() };
+  });
+  ipcMain.handle('org:setDecisionMode', (_ev, mode: 'smart' | 'habit' | 'custom') => {
+    groupOrg.setDecisionMode(mode);
+    return store.getState();
+  });
+  ipcMain.handle('org:shareFileToGroup', (_ev, params: Parameters<GroupOrgManager['shareFileToGroup']>[0]) => {
+    const file = groupOrg.shareFileToGroup(params);
+    return { file, state: store.getState() };
+  });
+  ipcMain.handle('org:readSharedFile', (_ev, fileId: string) => groupOrg.readSharedFile(fileId));
+  ipcMain.handle('org:getMemberTasks', (_ev, memberId: string) => groupOrg.getMemberTasks(memberId));
+  ipcMain.handle(
+    'window:openPopout',
+    (
+      _ev,
+      req: {
+        kind: 'group' | 'member' | 'muse';
+        groupId?: string;
+        memberId?: string;
+        projectId?: string;
+        title?: string;
+      }
+    ) => openPopoutWindow(req)
+  );
 }
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -4964,343 +5242,56 @@ app.whenReady().then(async () => {
       if (workflow) {
         workflow.onTaskFinished(doneTask);
       }
+      if (groupOrg) {
+        groupOrg.handleTaskFinished(doneTask);
+      }
     }
   });
-  feishu = new FeishuBridge(
-    store,
-    runner,
-    (status) => broadcast('feishu:status', status),
-    () => broadcast('state:changed', store.getState()),
-    async (ctx: FeishuIncomingContext) => {
-      const trimmed = ctx.text.trim();
-      const hasImages = Boolean(ctx.imagePaths && ctx.imagePaths.length > 0);
-      const letterMatch = !hasImages
-        ? trimmed.match(/^(?:选|选择|方案|选项|回复|点|点击)?\s*([A-Ha-h])(?:[。.！!、:：~～\s]*)?$/)
-        : null;
-      const pickedLetter = letterMatch ? letterMatch[1].toUpperCase() : '';
-
-      // Stage -1: Remote approve Muse site-access permission prompt directly from Feishu!
-      if (
-        !hasImages &&
-        (/^(总是允许此站点|总是允许|允许访问)$/i.test(trimmed) ||
-          (lastPushedActionsSig === '__site_perm__' && (pickedLetter === 'A' || trimmed === '1')))
-      ) {
-        const view = ensureEmbeddedView('muse');
-        const clickedPerm = await view.webContents
-          .executeJavaScript(
-            `(() => {
-              const btns = Array.from(document.querySelectorAll('button, [role="button"]'));
-              const target =
-                btns.find((b) => /总是允许此站点|Always allow/i.test((b.innerText || '').trim())) ||
-                btns.find((b) => /^允许$|^Allow$/i.test((b.innerText || '').trim()));
-              if (target && target instanceof HTMLElement) {
-                target.click();
-                return true;
-              }
-              return false;
-            })()`,
-            true
-          )
-          .catch(() => false);
-        if (clickedPerm) {
-          lastPushedActionsSig = '';
-          const chatId = store.getState().feishu.lastChatId;
-          if (chatId) {
-            void feishu.sendText(chatId, '✅ 已为你点击「总是允许此站点」，后续不会再重复弹窗！');
-          }
-          return { ok: true, message: '已远程批准站点访问权限' };
-        }
-      }
-
-      const wfStatus = workflow?.getStatus();
-      if (!hasImages && wfStatus?.phase === 'paused_quota' && /^(继续|重试|续跑|retry|continue)[！!。.\s]*$/i.test(trimmed)) {
-        await workflow.retryQuotaNow();
-        const chatId = store.getState().feishu.lastChatId;
-        if (chatId) {
-          lastDirectFeishuPushAt = Date.now();
-          void feishu.sendText(chatId, '⚡ 已立即触发续跑，正在检查原工作区并继续执行！');
-        }
-        return { ok: true, message: '已触发额度恢复立即续跑' };
-      }
-
-      // Stage 1: Project routing A/B choice from Feishu when awaiting project approval
-      if (!hasImages && wfStatus?.phase === 'awaiting_project_approval') {
-        if (
-          pickedLetter === 'A' ||
-          /^(1|批准|同意|通过|开始|可以|好的?|没问题|行|ok|okay|yes|go|lgtm|approve|确认)[！!。.~～\s]*$/i.test(trimmed)
-        ) {
-          pendingMuseActions = [];
-          const nextWf = await workflow.approveProject(
-            () => broadcast('state:changed', store.getState()),
-            false
-          );
-          const chatId = store.getState().feishu.lastChatId;
-          if (chatId) {
-            lastDirectFeishuPushAt = Date.now();
-            void feishu.sendText(
-              chatId,
-              `✅ 已选择【A】确认项目归属：《${nextWf.approvedProjectName || '默认总控台'}》，Muse 正在匹配你的自定义预设分组并生成 A/B/C 模型推荐方案...`
-            );
-          }
-          return { ok: true, message: '项目归属已批准 (A)' };
-        }
-        if (
-          pickedLetter === 'B' ||
-          /^(2|默认总控台|放入默认总控台|改放默认)[！!。.~～\s]*$/i.test(trimmed)
-        ) {
-          pendingMuseActions = [];
-          const nextWf = await workflow.approveProject(
-            () => broadcast('state:changed', store.getState()),
-            true
-          );
-          const chatId = store.getState().feishu.lastChatId;
-          if (chatId) {
-            lastDirectFeishuPushAt = Date.now();
-            void feishu.sendText(
-              chatId,
-              `✅ 已选择【B】改为放入《${nextWf.approvedProjectName || '默认总控台'}》，Muse 正在匹配你的自定义预设分组并生成 A/B/C 模型推荐方案...`
-            );
-          }
-          return { ok: true, message: '已改为放入默认总控台 (B)' };
-        }
-        await workflow.reviseProjectFeedback(trimmed);
-        return { ok: true, message: '已将项目归属修改意见发给 Muse 调整' };
-      }
-
-      // Stage 2: Three-way A/B/C model & preset selection when awaiting plan approval
-      if (!hasImages && wfStatus?.phase === 'awaiting_plan_approval') {
-        let chosenPlanOpt: 'A' | 'B' | 'C' | null = null;
-        if (
-          pickedLetter === 'A' ||
-          /^(1|批准|同意|通过|开始|开工|启动|可以|好的?|没问题|行|ok|okay|yes|go|lgtm|approve)[！!。.~～\s]*$/i.test(
-            trimmed
-          ) ||
-          /(muse\s*推荐|amuse\s*推荐|智能推荐|方案\s*a|选\s*a)/i.test(trimmed)
-        ) {
-          chosenPlanOpt = 'A';
-        } else if (
-          pickedLetter === 'B' ||
-          trimmed === '2' ||
-          /(预设推荐|用户预设推荐|自定义分组|匹配分组|方案\s*b|选\s*b)/i.test(trimmed)
-        ) {
-          chosenPlanOpt = 'B';
-        } else if (
-          pickedLetter === 'C' ||
-          trimmed === '3' ||
-          /(当前预设|用户当前预设|保持当前|默认预设|方案\s*c|选\s*c)/i.test(trimmed)
-        ) {
-          chosenPlanOpt = 'C';
-        }
-
-        if (chosenPlanOpt) {
-          pendingMuseActions = [];
-          const nextWf = await workflow.approvePlan(chosenPlanOpt, () =>
-            broadcast('state:changed', store.getState())
-          );
-          const planOpts = nextWf.pendingPlanOptions;
-          const choiceTitle =
-            chosenPlanOpt === 'A'
-              ? 'A · Muse 推荐'
-              : chosenPlanOpt === 'B'
-                ? `B · 用户预设推荐${planOpts?.matchedPresetName ? `《${planOpts.matchedPresetName}》` : ''}`
-                : `C · 用户当前预设${planOpts?.activePresetName ? `《${planOpts.activePresetName}》` : ''}`;
-          const chatId = store.getState().feishu.lastChatId;
-          if (chatId) {
-            lastDirectFeishuPushAt = Date.now();
-            void feishu.sendText(chatId, `✅ 已选择【${choiceTitle}】，Muse 正在按该配置派单开工！`);
-          }
-          return { ok: true, message: `执行方案已批准 (${choiceTitle})` };
-        }
-        await workflow.revisePlanFeedback(trimmed);
-        return { ok: true, message: '已将方案修改意见发给 Muse 调整' };
-      }
-
-      // Stage 3: Acceptance A/B choice when awaiting user verification
-      if (!hasImages && wfStatus?.phase === 'awaiting_user') {
-        if (
-          pickedLetter === 'A' ||
-          /^(1|满意|通过|可以|ok|没问题|结项|完成|好|好的)[！!。.~～\s]*$/i.test(trimmed)
-        ) {
-          pendingMuseActions = [];
-          workflow.approveByUser();
-          const chatId = store.getState().feishu.lastChatId;
-          if (chatId) {
-            lastDirectFeishuPushAt = Date.now();
-            void feishu.sendText(chatId, '✅ 已选择【A · 满意结项】，本次工作流已完成！有新需求随时发我。');
-          }
-          return { ok: true, message: '工作流已验收结项' };
-        }
-        if (
-          pickedLetter === 'B' ||
-          /^(2|继续修改|修改|重做|调整)[！!。.~～\s]*$/i.test(trimmed)
-        ) {
-          const chatId = store.getState().feishu.lastChatId;
-          if (chatId) {
-            lastDirectFeishuPushAt = Date.now();
-            void feishu.sendText(
-              chatId,
-              '✍️ 已收到【B · 继续修改】，请直接发送你的具体修改要求（支持发文字或报错截图），我会立即转交 Muse 返工！'
-            );
-          }
-          return { ok: true, message: '等待用户发送具体修改要求' };
-        }
-      }
-
-      if (wfStatus?.phase === 'awaiting_user' || wfStatus?.phase === 'paused_budget') {
-        if (hasImages) {
-          const imgNote = `\n【附带飞书验收反馈截图：${(ctx.imagePaths || []).join(' , ')}】`;
-          await workflow.sendUserFeedback(`${trimmed || '请看截图修复问题'}${imgNote}`);
-          return sendTextToMuseChat(
-            `【用户验收修改意见（含截图）】${trimmed || '请根据截图继续修改完善'}${imgNote}`,
-            ctx.imagePaths
-          );
-        }
-        await workflow.sendUserFeedback(trimmed);
-        return { ok: true, message: '已将修改意见发给 Muse 继续迭代' };
-      }
-
-      // Stage 0: ABCD / 1-N choice on pending Muse interactive options (API-pushed options or DOM buttons)
-      if (!hasImages && pendingMuseActions.length > 0) {
-        const numMatch = trimmed.match(/^(?:选|选择|点|点击|第)?\s*(\d+)\s*$/);
-        let matchedIdx = -1;
-        if (pickedLetter) {
-          const idx = pickedLetter.charCodeAt(0) - 65;
-          if (idx >= 0 && idx < pendingMuseActions.length) matchedIdx = idx;
-        } else if (numMatch) {
-          const idx = Number.parseInt(numMatch[1], 10) - 1;
-          if (idx >= 0 && idx < pendingMuseActions.length) matchedIdx = idx;
-        } else {
-          matchedIdx = pendingMuseActions.findIndex(
-            (a) => a.label.toLowerCase() === trimmed.toLowerCase()
-          );
-        }
-        if (matchedIdx >= 0) {
-          const matchedAction = pendingMuseActions[matchedIdx];
-          const optLetter = String.fromCharCode(65 + matchedIdx);
-          pendingMuseActions = [];
-          if (matchedAction.id.startsWith('fmc-act-')) {
-            const view = ensureEmbeddedView('muse');
-            const clicked = await view.webContents
-              .executeJavaScript(
-                `(() => {
-                  const el = document.querySelector('[data-fmc-action-id=${JSON.stringify(matchedAction.id)}]');
-                  if (!el || !(el instanceof HTMLElement)) return false;
-                  el.click();
-                  return true;
-                })()`,
-                true
-              )
-              .catch(() => false);
-            if (clicked) {
-              syncUserApprovalFromChatOrButton(matchedAction.label);
-              const chatId = store.getState().feishu.lastChatId;
-              if (chatId) {
-                void feishu.sendText(chatId, `✅ 已为你确认选项【${optLetter}. ${matchedAction.label}】！`);
-              }
-              return { ok: true, message: `已远程确认「${optLetter}. ${matchedAction.label}」` };
-            }
-          }
-          // API-pushed option (from /api/v1/feishu/send or /api/v1/proactive/push) or unmounted button: forward choice to Muse without starting a fake "A" goal!
-          const lastMuseMsg = [...museHistoryCache].reverse().find((m) => m.role === 'muse')?.text || '';
-          pendingFeishuTurn = {
-            startedAt: Date.now(),
-            sawBusy: false,
-            baselineMuseText: lastMuseMsg
-          };
-          const chatId = store.getState().feishu.lastChatId;
-          if (chatId) {
-            lastDirectFeishuPushAt = Date.now();
-            void feishu.sendText(chatId, `✅ 已选择【${optLetter}. ${matchedAction.label}】，已转交 Muse 继续处理！`);
-          }
-          return sendTextToMuseChat(
-            `【来自手机飞书的选项确认】我选择 ${optLetter}：${matchedAction.label}。请按此决定继续推进，若需进一步发飞书请保持「精炼文字 + 直观图片 + ABCD 选项」规范。`
-          );
-        }
-      }
-
-      // Guard: if user replied with a standalone letter A~F in response to inline ABCD text from Muse, forward as option reply WITHOUT overwriting workflow goal!
-      if (!hasImages && pickedLetter && /^[A-F]$/.test(pickedLetter)) {
-        const lastMuseMsg = [...museHistoryCache].reverse().find((m) => m.role === 'muse')?.text || '';
-        pendingFeishuTurn = {
-          startedAt: Date.now(),
-          sawBusy: false,
-          baselineMuseText: lastMuseMsg
-        };
-        return sendTextToMuseChat(
-          `【来自手机飞书的选项确认】我选择：${pickedLetter}（原回复：${trimmed}）。请结合你上一条发给飞书的 ABCD 选项继续执行；若进入执行方案确认请调 propose-plan（含 A/B/C 三选一），若直接回复飞书请调 POST /api/v1/feishu/send（精炼文字 + 图片 + ABCD 选项）。`
-        );
-      }
-
-      workflow?.startNewGoal(trimmed);
-      const lastMuseMsg = [...museHistoryCache].reverse().find((m) => m.role === 'muse')?.text || '';
-      pendingFeishuTurn = {
-        startedAt: Date.now(),
-        sawBusy: false,
-        baselineMuseText: lastMuseMsg
-      };
-      const threadTag = ctx.threadKey ? `（飞书话题串 #${ctx.threadKey.slice(-6)}）` : '';
-      const imgSuffix =
-        ctx.imagePaths && ctx.imagePaths.length > 0
-          ? `\n【附带飞书截图已同步粘贴并保存至本地：${ctx.imagePaths.join(' , ')} —— 你可直接查看图片，若需派发给本地 CLI 看图修 Bug，请将该本地图片路径写进 dispatch 的 prompt！】`
-          : '';
-      const prompt = `【来自手机飞书的消息】${threadTag}${trimmed}${imgSuffix}\n（飞书沟通规范：发往飞书请尽量用「精炼文字 + 直观图片 images」，凡需用户做选择必须整理为 A / B / C / D 选项问用户选哪个！若这是新开发任务，请先查 GET /api/v1/projects 与 GET /api/v1/clis?goal=任务摘要 按自定义分组名称匹配，依次调用 propose-project 和含 A.Muse推荐 / B.用户预设推荐 / C.用户当前预设 的 propose-plan；若是联网解答或日常探讨，处理后请调 POST /api/v1/feishu/send 回复飞书。）`;
-      recordMirroredNativeMessage('user', `【来自手机飞书的消息】${threadTag}${trimmed}`);
-      return sendTextToMuseChat(prompt, ctx.imagePaths);
-    }
-  );
   workflow = new WorkflowManager(
     store,
     (st) => broadcast('workflow:status', st),
     (msg) => sendTextToMuseChat(msg),
     async (msg) => {
       recordMirroredNativeMessage('muse', msg);
-      const chatId = store.getState().feishu.lastChatId || '';
-      if (!chatId) return false;
-      return feishu.sendText(chatId, msg);
+      try {
+        if (Notification.isSupported()) {
+          const notif = new Notification({
+            title: 'MuseDeck 工作流提醒',
+            body: msg.replace(/\s+/g, ' ').slice(0, 140)
+          });
+          notif.on('click', () => showMainWindow());
+          notif.show();
+        }
+      } catch {
+        // ignore notification errors
+      }
+      return true;
     }
   );
   benchmarks = new BenchmarkManager();
-  benchmarks.startDailyScheduler(store.getState().workflow?.autoFetchBenchmarks !== false);
+  benchmarks.startDailyScheduler(
+    store.getState().workflow?.autoFetchBenchmarks !== false,
+    async () => (await triggerMuseBenchmarkRefresh(false)).ok
+  );
   quotas = new QuotaManager(store);
   spaces = new SpaceManager();
   mdDocs = new MdDocManager();
-  workflow.attachQuotaServices(quotas, (req: DispatchRequest) => runner.dispatch(req));
-  localBrowser = new LocalBrowserController();
-  feishuSpotlight = new FeishuSpotlightController({
-    getBridgeContext: () => {
-      const fsCfg = store.getState().feishu;
-      const fsSt = feishu.getStatus();
-      const connected =
-        Boolean(fsCfg.appId && fsCfg.appSecret) &&
-        fsSt.state === 'connected' &&
-        (!fsSt.connectedAppId || fsSt.connectedAppId === fsCfg.appId);
-      return {
-        hasAppSecret: Boolean((fsCfg.appSecret || '').trim()),
-        feishuConnected: connected,
-        feishuVerified: Boolean(fsCfg.verified && fsCfg.verifiedAppId === fsCfg.appId)
-      };
-    },
-    onGuideState: (guideState) => {
-      broadcast('feishuGuide:state', guideState);
-    },
-    onCredentialCaptured: (cred) => {
-      if (cred.appId && cred.appId !== store.getState().feishu.appId) {
-        syncDetectedFeishuAppId(cred.appId);
-        broadcast('feishuGuide:credentialCaptured', { appId: cred.appId });
-      }
-      if (cred.appSecret && cred.appSecret !== store.getState().feishu.appSecret) {
-        const st = store.update((s) => {
-          s.feishu.appSecret = cred.appSecret!;
-        });
-        broadcast('state:changed', st);
-        broadcast('feishuGuide:credentialCaptured', { appSecret: cred.appSecret });
-      }
+  podcasts = new PodcastManager();
+  groupOrg = new GroupOrgManager({
+    store,
+    runner,
+    spaceManager: spaces,
+    mdDocManager: mdDocs,
+    onStateChanged: () => broadcast('state:changed', store.getState()),
+    onWakeMuse: async (text) => {
+      await sendTextToMuseChat(text);
     }
   });
+  workflow.attachQuotaServices(quotas, (req: DispatchRequest) => runner.dispatch(req));
+  localBrowser = new LocalBrowserController();
   controlServer = new ControlServer(
     store,
     runner,
-    feishu,
     workflow,
     benchmarks,
     quotas,
@@ -5313,13 +5304,6 @@ app.whenReady().then(async () => {
       deliverProactiveMuseThought(proactivePayload.text, syntheticActions, proactivePayload.images);
     },
     localBrowser,
-    (feishuOptions) => {
-      pendingMuseActions = feishuOptions.slice(0, 8).map((opt, idx) => ({
-        id: `api-opt-${idx + 1}`,
-        label: opt,
-        kind: 'option'
-      }));
-    },
     spaces,
     () => {
       broadcast('spaces:updated', enrichSpacesList());
@@ -5327,8 +5311,13 @@ app.whenReady().then(async () => {
     mdDocs,
     () => {
       broadcast('mddocs:updated', mdDocs.listDocs());
+    },
+    podcasts,
+    () => {
+      broadcast('podcasts:updated', enrichPodcastsList());
     }
   );
+  controlServer.setGroupOrg(groupOrg);
   controlServer.setMobileHooks({
     getChatMessages: async (forceRead) => {
       if (forceRead && readMuseMessagesBridge) {
@@ -5358,8 +5347,16 @@ app.whenReady().then(async () => {
     getMuseLiveState: () => ({ ...lastLiveMuseState }),
     getMuseActivity: () => currentMuseActivity,
     captureSpaceFromMuse: async () => {
-      if (captureMuseSpaceBridge) return captureMuseSpaceBridge(false);
+      if (captureMuseSpaceBridge) return captureMuseSpaceBridge();
       return { ok: false, message: '捕获服务尚未就绪' };
+    },
+    capturePodcastFromMuse: async (opts) => {
+      if (captureMusePodcastBridge) return captureMusePodcastBridge(opts);
+      return { ok: false, message: '播客捕获服务尚未就绪' };
+    },
+    clickMuseAction: async (actionId) => {
+      if (clickMuseActionBridge) return clickMuseActionBridge(actionId);
+      return { ok: false, message: '交互按钮服务尚未就绪' };
     },
     approveProject: (forceDefault) =>
       workflow.approveProject(() => broadcast('state:changed', store.getState()), Boolean(forceDefault)),
@@ -5425,11 +5422,7 @@ app.whenReady().then(async () => {
   registerIpcHandlers();
   createMainWindow();
 
-  // Auto-reconnect Feishu if credentials already saved
   const savedState = store.getState();
-  if (savedState.feishu.appId && savedState.feishu.appSecret) {
-    void feishu.connect(savedState.feishu.appId, savedState.feishu.appSecret);
-  }
 
   // Auto-start preferred tunnel on app launch if onboarding completed (never overwrite 'custom' own-server URLs!)
   if (savedState.onboardingCompleted && savedState.controlApi.autoStartTunnel !== false) {
@@ -5481,14 +5474,13 @@ app.on('before-quit', () => {
     tray.destroy();
     tray = null;
   }
-  if (feishuPopupWin && !feishuPopupWin.isDestroyed()) {
-    feishuPopupWin.destroy();
-    feishuPopupWin = null;
+  for (const win of popoutWindows.values()) {
+    if (!win.isDestroyed()) win.destroy();
   }
-  feishuSpotlight?.detach();
+  popoutWindows.clear();
+  benchmarks?.stop();
   localBrowser?.destroyAll();
   tunnel?.stop();
-  feishu?.disconnect();
   controlServer?.stop();
 });
 

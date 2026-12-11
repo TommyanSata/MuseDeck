@@ -1,7 +1,7 @@
 {
   "name": "fmc-feishu-muse-commander",
-  "version": "0.9.0",
-  "description": "MuseDeck - Multi-CLI AI Orchestration & Feishu/Muse Desktop Workbench",
+  "version": "1.0.0",
+  "description": "MuseDeck - Multi-CLI AI Orchestration & Muse Desktop Workbench",
   "author": "MuseDeck",
   "main": "dist-electron/main.js",
   "private": false,
@@ -69,7 +69,6 @@
     }
   },
   "dependencies": {
-    "@larksuiteoapi/node-sdk": "^1.50.0",
     "lucide-react": "^0.469.0",
     "qrcode": "^1.5.4",
     "react": "^18.3.1",

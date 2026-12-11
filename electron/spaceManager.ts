@@ -414,3 +414,240 @@ export class MdDocManager {
     return true;
   }
 }
+
+export interface PublishedPodcast {
+  id: string;
+  key: string;
+  title: string;
+  subtitle?: string;
+  summary?: string;
+  durationText?: string;
+  durationSec?: number;
+  mimeType: string;
+  audioPath: string;
+  coverPath?: string;
+  sourceUrl?: string;
+  projectId?: string;
+  source?: 'muse_capture' | 'muse_download' | 'muse_api' | 'import';
+  createdAt: string;
+}
+
+export function extFromAudioMime(mime?: string, fallbackUrl?: string): { ext: string; mimeType: string } {
+  const m = (mime || '').split(';')[0].trim().toLowerCase();
+  if (m === 'audio/mpeg' || m === 'audio/mp3') return { ext: '.mp3', mimeType: 'audio/mpeg' };
+  if (m === 'audio/mp4' || m === 'audio/x-m4a' || m === 'audio/m4a' || m === 'audio/aac') {
+    return { ext: '.m4a', mimeType: m === 'audio/aac' ? 'audio/aac' : 'audio/mp4' };
+  }
+  if (m === 'audio/wav' || m === 'audio/x-wav' || m === 'audio/wave') return { ext: '.wav', mimeType: 'audio/wav' };
+  if (m === 'audio/ogg' || m === 'application/ogg') return { ext: '.ogg', mimeType: 'audio/ogg' };
+  if (m === 'audio/opus') return { ext: '.opus', mimeType: 'audio/opus' };
+  if (m === 'audio/webm') return { ext: '.webm', mimeType: 'audio/webm' };
+
+  const cleanUrl = (fallbackUrl || '').split('?')[0].split('#')[0].toLowerCase();
+  if (cleanUrl.endsWith('.m4a') || cleanUrl.endsWith('.mp4')) return { ext: '.m4a', mimeType: 'audio/mp4' };
+  if (cleanUrl.endsWith('.wav')) return { ext: '.wav', mimeType: 'audio/wav' };
+  if (cleanUrl.endsWith('.ogg') || cleanUrl.endsWith('.oga')) return { ext: '.ogg', mimeType: 'audio/ogg' };
+  if (cleanUrl.endsWith('.aac')) return { ext: '.aac', mimeType: 'audio/aac' };
+  if (cleanUrl.endsWith('.opus')) return { ext: '.opus', mimeType: 'audio/opus' };
+  if (cleanUrl.endsWith('.webm')) return { ext: '.webm', mimeType: 'audio/webm' };
+  return { ext: '.mp3', mimeType: 'audio/mpeg' };
+}
+
+export class PodcastManager {
+  private readonly baseDir: string;
+  private readonly indexFile: string;
+  private podcasts: PublishedPodcast[] = [];
+
+  constructor() {
+    this.baseDir = path.join(app.getPath('userData'), 'podcasts');
+    this.indexFile = path.join(this.baseDir, 'index.json');
+    fs.mkdirSync(this.baseDir, { recursive: true });
+    this.loadIndex();
+  }
+
+  private loadIndex(): void {
+    try {
+      if (fs.existsSync(this.indexFile)) {
+        const parsed = JSON.parse(fs.readFileSync(this.indexFile, 'utf8'));
+        if (Array.isArray(parsed)) {
+          this.podcasts = parsed.filter(
+            (p) =>
+              p &&
+              typeof p.id === 'string' &&
+              typeof p.audioPath === 'string' &&
+              fs.existsSync(p.audioPath)
+          );
+        }
+      }
+    } catch {
+      this.podcasts = [];
+    }
+  }
+
+  private saveIndex(): void {
+    try {
+      fs.mkdirSync(this.baseDir, { recursive: true });
+      fs.writeFileSync(this.indexFile, JSON.stringify(this.podcasts.slice(0, 80), null, 2), 'utf8');
+    } catch {
+      // ignore
+    }
+  }
+
+  listPodcasts(): PublishedPodcast[] {
+    return [...this.podcasts];
+  }
+
+  getPodcast(id: string): PublishedPodcast | undefined {
+    return this.podcasts.find((p) => p.id === id);
+  }
+
+  findBySourceUrl(url: string): PublishedPodcast | undefined {
+    const clean = (url || '').trim();
+    if (!clean) return undefined;
+    return this.podcasts.find((p) => p.sourceUrl && p.sourceUrl === clean);
+  }
+
+  findByTitle(title: string): PublishedPodcast | undefined {
+    const norm = (title || '').replace(/\s+/g, '').toLowerCase();
+    if (norm.length < 3) return undefined;
+    return this.podcasts.find((p) => {
+      const pn = (p.title || '').replace(/\s+/g, '').toLowerCase();
+      return pn === norm || (norm.length >= 6 && (pn.includes(norm.slice(0, 12)) || norm.includes(pn.slice(0, 12))));
+    });
+  }
+
+  verifyKey(id: string, key?: string, bypassKey = false): PublishedPodcast | null {
+    const pod = this.getPodcast(id);
+    if (!pod || !fs.existsSync(pod.audioPath)) return null;
+    if (!bypassKey && pod.key && key !== pod.key) return null;
+    return pod;
+  }
+
+  buildLocalUrl(pod: PublishedPodcast, port: number): string {
+    return `http://127.0.0.1:${port}/p/${encodeURIComponent(pod.id)}?k=${encodeURIComponent(pod.key)}`;
+  }
+
+  buildPublicUrl(pod: PublishedPodcast, tunnelUrl?: string): string {
+    const base = (tunnelUrl || '').trim().replace(/\/+$/, '');
+    if (!base || !/^https?:\/\//i.test(base)) return '';
+    return `${base}/p/${encodeURIComponent(pod.id)}?k=${encodeURIComponent(pod.key)}`;
+  }
+
+  buildCoverLocalUrl(pod: PublishedPodcast, port: number): string {
+    if (!pod.coverPath || !fs.existsSync(pod.coverPath)) return '';
+    return `http://127.0.0.1:${port}/p/${encodeURIComponent(pod.id)}/cover?k=${encodeURIComponent(pod.key)}`;
+  }
+
+  publishFromBuffer(input: {
+    title?: string;
+    subtitle?: string;
+    summary?: string;
+    durationText?: string;
+    durationSec?: number;
+    buffer: Buffer;
+    mimeType?: string;
+    coverBuffer?: Buffer;
+    coverMimeType?: string;
+    sourceUrl?: string;
+    projectId?: string;
+    source?: PublishedPodcast['source'];
+  }): PublishedPodcast {
+    const cleanSourceUrl = (input.sourceUrl || '').trim() || undefined;
+    const cleanTitle = (input.title || '').trim().slice(0, 100) || 'Muse 音频播客';
+
+    // Reuse existing entry if exact same sourceUrl already archived
+    if (cleanSourceUrl) {
+      const existing = this.findBySourceUrl(cleanSourceUrl);
+      if (existing && fs.existsSync(existing.audioPath)) {
+        if (cleanTitle && cleanTitle !== 'Muse 音频播客' && existing.title === 'Muse 音频播客') {
+          existing.title = cleanTitle;
+          this.saveIndex();
+        }
+        return existing;
+      }
+    }
+
+    const id = `pod-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+    const key = crypto.randomBytes(6).toString('hex');
+    const dir = path.join(this.baseDir, id);
+    fs.mkdirSync(dir, { recursive: true });
+
+    const { ext, mimeType } = extFromAudioMime(input.mimeType, cleanSourceUrl);
+    const safeName = cleanTitle.replace(/[\\/:*?"<>|]+/g, '_').slice(0, 56) || id;
+    const audioPath = path.join(dir, `${safeName}${ext}`);
+    fs.writeFileSync(audioPath, input.buffer);
+
+    let coverPath: string | undefined;
+    if (input.coverBuffer && input.coverBuffer.byteLength > 100) {
+      const cMime = (input.coverMimeType || '').toLowerCase();
+      const cExt = cMime.includes('webp') ? '.webp' : cMime.includes('jpeg') || cMime.includes('jpg') ? '.jpg' : '.png';
+      coverPath = path.join(dir, `cover${cExt}`);
+      fs.writeFileSync(coverPath, input.coverBuffer);
+    }
+
+    const pod: PublishedPodcast = {
+      id,
+      key,
+      title: cleanTitle,
+      subtitle: (input.subtitle || '').trim() || '播客',
+      summary: (input.summary || '').trim() || undefined,
+      durationText: (input.durationText || '').trim() || undefined,
+      durationSec: typeof input.durationSec === 'number' && Number.isFinite(input.durationSec) ? input.durationSec : undefined,
+      mimeType,
+      audioPath,
+      coverPath,
+      sourceUrl: cleanSourceUrl,
+      projectId: input.projectId,
+      source: input.source || 'muse_capture',
+      createdAt: new Date().toISOString()
+    };
+
+    this.podcasts = [
+      pod,
+      ...this.podcasts.filter((p) => p.id !== pod.id && !(cleanSourceUrl && p.sourceUrl === cleanSourceUrl))
+    ].slice(0, 80);
+    this.saveIndex();
+    return pod;
+  }
+
+  publishFromFile(
+    filePath: string,
+    opts?: {
+      title?: string;
+      subtitle?: string;
+      summary?: string;
+      durationText?: string;
+      projectId?: string;
+      source?: PublishedPodcast['source'];
+    }
+  ): PublishedPodcast {
+    const buffer = fs.readFileSync(filePath);
+    const rawBase = path.basename(filePath, path.extname(filePath)).replace(/^\d{10,14}-/, '');
+    const { mimeType } = extFromAudioMime('', filePath);
+    return this.publishFromBuffer({
+      title: opts?.title || rawBase || 'Muse 音频播客',
+      subtitle: opts?.subtitle || '播客',
+      summary: opts?.summary,
+      durationText: opts?.durationText,
+      buffer,
+      mimeType,
+      projectId: opts?.projectId,
+      source: opts?.source || 'import'
+    });
+  }
+
+  deletePodcast(id: string): boolean {
+    const target = this.getPodcast(id);
+    if (!target) return false;
+    this.podcasts = this.podcasts.filter((p) => p.id !== id);
+    this.saveIndex();
+    try {
+      if (path.dirname(target.audioPath).startsWith(this.baseDir)) {
+        fs.rmSync(path.dirname(target.audioPath), { recursive: true, force: true });
+      }
+    } catch {
+      // ignore
+    }
+    return true;
+  }
+}

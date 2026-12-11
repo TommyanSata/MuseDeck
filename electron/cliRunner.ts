@@ -13,7 +13,7 @@ export interface DispatchRequest {
   sessionId?: string;
   agentId: string;
   prompt: string;
-  source: 'user' | 'muse' | 'feishu';
+  source: 'user' | 'muse';
   model?: string;
   reasoningEffort?: import('./store').ReasoningEffort;
   repoPath?: string;
@@ -417,7 +417,7 @@ export class CliRunner {
       agentId: req.agentId,
       model,
       role: 'directive',
-      title: `${req.source === 'muse' ? 'Muse 派单' : req.source === 'feishu' ? '飞书指令' : '本地下发'} → ${def?.name || req.agentId}`,
+      title: `${req.source === 'muse' ? 'Muse 派单' : '本地下发'} → ${def?.name || req.agentId}`,
       content: req.prompt,
       status: 'done',
       taskId

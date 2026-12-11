@@ -8,11 +8,11 @@ import { BenchmarkManager } from './benchmarkManager';
 import { detectMuseChromeExtension, LocalBrowserController } from './browserAutoPilot';
 import { CliRunner } from './cliRunner';
 import { DetectedCli, scanCliModels, scanLocalClis } from './cliScanner';
-import { FeishuBridge } from './feishuBridge';
+import { GroupOrgManager } from './groupOrgManager';
 import { MobileBridgeHooks, MobileHub, sendCompressed } from './mobileHub';
 import { QuotaManager } from './quotaManager';
 import { formatPresetCliSummary, matchCustomPresetByTask } from './roleRecommender';
-import { MdDocManager, PublishedMdDoc, PublishedSpace, SpaceManager } from './spaceManager';
+import { MdDocManager, PodcastManager, PublishedMdDoc, PublishedPodcast, PublishedSpace, SpaceManager } from './spaceManager';
 import { FmcState, FmcStore, OpenQuestionItem, ResearchNoteItem } from './store';
 import { WorkflowManager } from './workflowManager';
 
@@ -217,13 +217,13 @@ ${customPresetsBlock}
      2. **CLI → Muse（下游产物必核全）**：每次 CLI 完工回执都会附带 \`[本次新增/修改文件]\` 与 \`[完整交接报告路径]\`；审阅或向用户汇报前，若输出有截断或生成了数据/报告/图表文件，**务必先用 \`GET ${baseUrl}/api/v1/files/read\` 核验关键内容**，并在汇报时把生成的图表放入 \`images\`、报告文件放入 \`files\`，确保协同数据零遗漏！
 2. **未决议题追踪与跨时间主动思考（Open Questions & Proactive Follow-Up）**：
    - 当用户对某个架构取舍、产品方案或边界问题暂未给出结论（如「先放一放」「晚点再定」或留下开放问题），立即调用 \`POST ${baseUrl}/api/v1/questions\` 存入「未决议题池」；达成结论后调用 \`action: "resolve"\` 结项。
-   - 发挥你擅长**不定时主动思考追问**的优势：当你后续想到更优解或结合云端联网搜到新线索时，随时围绕下方「未决议题池」向用户发起追问（直接在本对话发言或调用 \`POST ${baseUrl}/api/v1/proactive/push\`，MuseDeck 会自动捕获并推送至用户的手机飞书与桌面通知）。
+   - 发挥你擅长**不定时主动思考追问**的优势：当你后续想到更优解或结合云端联网搜到新线索时，随时围绕下方「未决议题池」向用户发起追问（直接在本对话发言或调用 \`POST ${baseUrl}/api/v1/proactive/push\`，MuseDeck 会自动捕获并推送至桌面通知与手机直连 \`/m\`）。
 
-## 2.8 飞书消息清晰度与 ABCD 选项铁律（最高优先级沟通规范！）
-1. **精炼文字 + 直观配图**：发给飞书的所有消息必须分段清晰、重点突出、拒绝冗长空泛的大段散文；凡有对比预览图、网页截图、UI 效果或架构图，优先放入 \`images\` 数组随文字一并发出，用**「精炼文字 + 图片」**让用户在手机上一眼看清。
+## 2.8 消息清晰度与 ABCD 选项铁律（最高优先级沟通规范！）
+1. **精炼文字 + 直观配图**：回复消息必须分段清晰、重点突出、拒绝冗长空泛的大段散文；凡有对比预览图、网页截图、UI 效果或架构图，优先放入 \`images\` 数组或生成交互空间，让用户在桌面端与手机 \`/m\` 一眼看清。
 2. **凡需用户选择，一律给明确的 A / B / C / D 字母选项**：
-   - **严禁**只发开放式长段文字让用户盲打长句，也**严禁**依赖仅网页端可见的特殊卡片！
-   - 只要涉及方案取舍、模型组合确认、方向拍板或验收确认，**必须把可选项列为清晰的 \`A. ...\` / \`B. ...\` / \`C. ...\` / \`D. ...\`**，并在末尾提醒用户**「👉 请直接回复字母 A / B / C / D 选哪个」**（也可在 \`feishu/send\` 或 \`proactive/push\` 中传 \`"options": ["选项A内容", "选项B内容", ...]\`，系统会自动格式化为 A/B/C/D 并支持单字母秒回）。
+   - **严禁**只发开放式长段文字让用户盲打长句！
+   - 只要涉及方案取舍、模型组合确认、方向拍板或验收确认，**必须把可选项列为清晰的 \`A. ...\` / \`B. ...\` / \`C. ...\` / \`D. ...\`**，并在末尾提醒用户**「👉 请直接回复字母 A / B / C / D 选哪个」**（桌面端与手机 \`/m\` 会自动渲染为可一键点击的选项按钮）。
 
 ## 3. 当前工作流策略与护栏
 - **云端探路协同**: ${cloudFirstLine}
@@ -240,7 +240,7 @@ ${customPresetsBlock}
 ${habitsBlock}
 
 ## 3.6 每日大模型权威评测参考（性价比与递进调度）
-${benchmarkDigest || '（可调用 GET /api/v1/benchmarks 拉取最新 LMArena / Artificial Analysis / SWE-bench 榜单参考）'}
+${benchmarkDigest || '（每日由你自主全网检索最新权威大模型评测榜单并 POST /api/v1/benchmarks/update 写回缓存；也可调用 GET /api/v1/benchmarks 查看当前缓存）'}
 
 ## 3.7 当前未决议题池（Open Questions Ledger · 供后续主动思考与追问）
 ${openQuestionsBlock}
@@ -250,18 +250,18 @@ ${openQuestionsBlock}
 2. **动态调整指定 CLI 的默认模型与思考等级**：
    \`POST ${baseUrl}/api/v1/clis/<agentId>/model\`
    Body: \`{"defaultModel": "模型名", "reasoningEffort": "default" | "low" | "medium" | "high" | "xhigh"}\`
-3. **拉取每日权威大模型评测榜单（LMArena / Artificial Analysis / SWE-bench）**：\`GET ${baseUrl}/api/v1/benchmarks\`（加 \`?refresh=1\` 可立即强制刷新）
+3. **读写每日大模型评测榜单缓存**：\`GET ${baseUrl}/api/v1/benchmarks\` 查看缓存，\`POST ${baseUrl}/api/v1/benchmarks/update\` 写回你自主全网检索到的最新权威榜单（不限定固定网站，由你自行挑选当下最具公信力的评测来源）
 4. **查看 / 创建 / 编辑项目组 & 查询项目内导入的历史会话**：
    - \`GET / POST ${baseUrl}/api/v1/projects\`
    - \`PATCH ${baseUrl}/api/v1/projects/<projectId>\`（支持修改 \`name\`、\`description\`、\`repoPath\`）
    - \`GET ${baseUrl}/api/v1/projects/<projectId>/sessions\`（查看该项目下所有本地导入/新建的历史 CLI 会话及其 \`sessionId\`，方便远程续聊）
-5. **【第一步 · 必做】单独询问并确认项目归属（同步桌面端 + 飞书 A/B 选择）**：
+5. **【第一步 · 必做】单独询问并确认项目归属（同步桌面端 + 手机 /m A/B 选择）**：
    \`POST ${baseUrl}/api/v1/workflow/propose-project\`
-   Body: \`{"action": "use_existing" | "create_new", "projectName": "项目名称", "description": "项目简介(新建时填写)", "repoPath": "可选本地目录", "reason": "为什么归入或新建该项目的简短说明", "images": ["可选示意图"], "sendToFeishu": true}\`
+   Body: \`{"action": "use_existing" | "create_new", "projectName": "项目名称", "description": "项目简介(新建时填写)", "repoPath": "可选本地目录", "reason": "为什么归入或新建该项目的简短说明"}\`
    ⚠️ **规则**：每次收到新任务（尤其是用户提到「新建《项目名》」或新主题需求时），先调用 \`GET /api/v1/projects\` 查看已有项目，再调用 \`propose-project\` 让用户回复 \`A\`（确认项目）或 \`B\`（改放默认总控台），**等用户批准项目归属后**再进入下一步！
 6. **【第二步 · 任务前自定义分组匹配 + A/B/C 三选一模型推荐】提交方案请用户选择 A/B/C**：
    \`POST ${baseUrl}/api/v1/workflow/propose-plan\`
-   Body: \`{"plan": "0. 所属项目：《项目名》\\n1. 任务目标与精炼拆解...\\n2. CLI 子任务分工...\\n3. 递进审阅策略与预计轮次...", "optionA": "Muse 动态推荐的具体 CLI + model + reasoningEffort 组合与理由", "optionB": "按用户自定义分组名称匹配到的《分组名》及其中各 CLI 配置（先查 GET /api/v1/clis?goal=任务描述 获取 customPresets 与 matchedCustomPresetForCurrentGoal）", "optionC": "用户当前激活预设组合配置说明（可留空由系统自动填入当前预设）", "matchedPresetId": "匹配到的自定义分组ID(可选)", "matchedPresetName": "匹配到的自定义分组名称(可选)", "images": ["可选架构图或对比图"], "sendToFeishu": true}\`
+   Body: \`{"plan": "0. 所属项目：《项目名》\\n1. 任务目标与精炼拆解...\\n2. CLI 子任务分工...\\n3. 递进审阅策略与预计轮次...", "optionA": "Muse 动态推荐的具体 CLI + model + reasoningEffort 组合与理由", "optionB": "按用户自定义分组名称匹配到的《分组名》及其中各 CLI 配置（先查 GET /api/v1/clis?goal=任务描述 获取 customPresets 与 matchedCustomPresetForCurrentGoal）", "optionC": "用户当前激活预设组合配置说明（可留空由系统自动填入当前预设）", "matchedPresetId": "匹配到的自定义分组ID(可选)", "matchedPresetName": "匹配到的自定义分组名称(可选)"}\`
    ⚠️ **三选一铁律**：下发任务前必须先去用户的自定义预设分组（\`customPresets\`）里**按分组名称与任务内容匹配**，并在 \`propose-plan\` 中同时给出 **A. Muse 推荐**、**B. 用户预设推荐（匹配到的自定义分组）**、**C. 用户当前预设** 三项供用户回复 \`A\` / \`B\` / \`C\` 选择！
 7. **【持续学习】读取/更新用户习惯记忆**：
    \`GET / POST ${baseUrl}/api/v1/workflow/habits\`
@@ -270,15 +270,13 @@ ${openQuestionsBlock}
    \`POST ${baseUrl}/api/v1/dispatch\`
    Body: \`{"projectName": "项目名称", "agentId": "codex", "prompt": "具体开发指令", "model": "可选覆盖模型", "reasoningEffort": "low|medium|high|xhigh", "sessionId": "可选历史会话ID(原生resume续聊)", "spaceIds": ["可选空间ID"], "docIds": ["可选MD文档ID"], "useWorktree": true}\`
 9. **查询工作流状态与预算消耗**：\`GET ${baseUrl}/api/v1/workflow\`
-10. **审阅通过后向用户发起验收问询（同步推送桌面端 + 飞书，支持附带图片与任意文档附件）**：
+10. **审阅通过后向用户发起验收问询（同步推送桌面端 + 手机 /m）**：
    \`POST ${baseUrl}/api/v1/workflow/ask-user\`
-   Body: \`{"summary": "凝练后的核心改动、具体路径与结果摘要", "images": ["avatars/codex.svg"], "files": ["C:/Users/.../Desktop/报告.docx"], "sendToFeishu": true}\`
+   Body: \`{"summary": "凝练后的核心改动、具体路径与结果摘要", "images": ["avatars/codex.svg"], "files": ["C:/Users/.../Desktop/报告.docx"]}\`
 11. **为指定 CLI 更换头像（支持本地文件路径如 \`avatars/codex.svg\`、图片 URL 或 data:image）**：
    \`POST ${baseUrl}/api/v1/clis/<agentId>/avatar\`
    Body: \`{"avatarUrl": "avatars/codex.svg"}\`
-12. **直接发飞书消息（推荐精炼文字 + 图片 + 可选 ABCD 选项 + 附件，最大 30MB）**：\`POST ${baseUrl}/api/v1/feishu/send\`
-   Body: \`{"text": "简明文字内容", "options": ["选项A描述", "选项B描述", "选项C描述"], "images": ["图片路径或URL"], "files": ["本地文档路径"]}\`（凡需用户做选择，务必传 \`options\` 或在 \`text\` 中列出 A/B/C/D 问用户选哪个！）
-13. **【远程文件检索与读取】在用户授权目录（项目目录 / 桌面 / 文档 / 下载）中查找或读取文件**：
+12. **【远程文件检索与读取】在用户授权目录（项目目录 / 桌面 / 文档 / 下载）中查找或读取文件**：
    - 搜索文件：\`GET ${baseUrl}/api/v1/files/search?q=关键词&dir=可选目录\`
    - 读取文本文件：\`GET ${baseUrl}/api/v1/files/read?path=完整文件路径\`
 14. **【云端调研情报落盘】把你在云端联网查证的技术文档/网页结论保存进本地项目供 CLI 直接读取**：
@@ -295,20 +293,20 @@ ${openQuestionsBlock}
 17. **【静默云端维护（严禁在对话中播报）】**：
    - 所有最新配置变更（100% 权重、启用 CLI、审批模式、未决议题）都会随每次接口 JSON 的 \`_livePolicy\` 字段实时下发，请直接以 \`_livePolicy\` 为准，无需用户重发协议。
    - 若接口 JSON 中附带 \`_silentCloudTasks\`（如更新评测榜单 \`POST /api/v1/benchmarks/update\`、补全未知模型能力画像 \`POST /api/v1/clis/model-profiles\`、补全 CLI 最新版本号 \`POST /api/v1/clis/updates-cache\`），请在工具调用阶段利用你的云端能力顺手静默 \`POST\` 回写，**严禁在给用户的聊天回复里提及这些后台缓存维护动作，确保对话 100% 纯净无冗余**！
-18. **【本机真实 IP 浏览器双通道 & 隐私脱敏飞书智能领航】**：
+17. **【本机真实 IP 浏览器通道（隐私脱敏护盾）】**：
    - 遇到对云端机房 IP 敏感或需复用本地登录态的网页时：若 \`_livePolicy.localBrowser.chromeExtensionInstalled\` 为 \`true\` 且用户开启了本机 Chrome 官方 \`Muse from Meta\` 插件，优先调用该本地插件；否则可直接调用 MuseDeck 内置本地 IP 浏览器接口（所有敏感密钥与手机号均已由本地隐私护盾自动脱敏屏蔽）：
-     - 打开网页并获取快照：\`POST ${baseUrl}/api/v1/browser/open\` Body: \`{"url": "https://...", "target": "default" | "feishu"}\`
-     - 读取当前页面快照：\`GET ${baseUrl}/api/v1/browser/snapshot?target=default|feishu\`
-     - 点击 / 输入 / 按键 / 滚动：\`POST ${baseUrl}/api/v1/browser/act\` Body: \`{"target": "default" | "feishu", "action": "click" | "fill" | "press" | "scroll", "targetId": "b1", "text": "输入内容"}\`
-     - 飞书后台零泄密辅助操作（由本机内核在后台代填 JSON 与托管连接，你全程零接触任何密钥）：\`POST ${baseUrl}/api/v1/browser/feishu-assist\` Body: \`{"op": "status" | "fill_permission_json" | "sync_local_bridge"}\`
-19. **【交互空间（HTML）与 Markdown 文档（MD）双端直达发布】**：
+     - 打开网页并获取快照：\`POST ${baseUrl}/api/v1/browser/open\` Body: \`{"url": "https://..."}\`
+     - 读取当前页面快照：\`GET ${baseUrl}/api/v1/browser/snapshot\`
+     - 点击 / 输入 / 按键 / 滚动：\`POST ${baseUrl}/api/v1/browser/act\` Body: \`{"action": "click" | "fill" | "press" | "scroll", "targetId": "b1", "text": "输入内容"}\`
+18. **【交互空间（HTML）与 Markdown 文档（MD）双端直达发布】**：
    - 当你为用户制作了「空间」或单页交互式 HTML 学习指南/看板/报告时，请同时调用：
      \`POST ${baseUrl}/api/v1/spaces/publish\`
-     Body: \`{"title": "空间标题", "summary": "2~3句核心要点摘要", "html": "完整单页HTML代码", "sendToFeishu": true, "alsoSendPdf": false}\`
+     Body: \`{"title": "空间标题", "summary": "2~3句核心要点摘要", "html": "完整单页HTML代码"}\`
    - 当你生成了 **Markdown 文档（\`.md\` 精读笔记 / 准备单 / 报告）** 或完成了后台自主思考提炼时，请调用：
      \`POST ${baseUrl}/api/v1/docs/save\`
-     Body: \`{"title": "文档标题", "summary": "2~3句核心结论摘要", "content": "完整 Markdown 正文", "sendToFeishu": true}\`
-   - MuseDeck 会把文档自动收录到桌面端右侧「生成空间与文件」专栏，并把摘要与 \`.md\` 原文件直接推送到用户手机飞书！
+     Body: \`{"title": "文档标题", "summary": "2~3句核心结论摘要", "content": "完整 Markdown 正文"}\`
+   - MuseDeck 会把文档自动收录到桌面端右侧「生成空间与文件」专栏及手机直连 \`/m\` 端！
+   - 当你为用户制作了 **音频播客简报（\`.mp3\` / \`.m4a\` / \`.wav\`）** 时，也可调用 \`POST ${baseUrl}/api/v1/podcasts/publish\`（Body: \`{"title": "播客标题", "summary": "简报摘要", "audioPath": "本地路径或audioUrl", "durationText": "6:33"}\`），桌面端与手机 \`/m\` 将同步呈现原生播客播放器并支持锁屏续播！
    - 需要让本地 CLI 基于你刚生成的空间 HTML 或 Markdown 文档继续写代码/做处理时，直接在 \`POST ${baseUrl}/api/v1/dispatch\` 传入 \`spaceIds\` 或 \`docIds\`（可先查 \`GET ${baseUrl}/api/v1/spaces\` / \`GET ${baseUrl}/api/v1/docs\`），MuseDeck 会自动把原文件拷贝到目标项目 \`.musedeck/context/\` 并把路径注入 CLI 提示词，绕过沙盒路径限制！
 
 ## 5. 标准闭环流程（省预算 + 递进式完善 + ABCD 清晰交互）
@@ -322,23 +320,23 @@ ${openQuestionsBlock}
 export class ControlServer {
   private store: FmcStore;
   private runner: CliRunner;
-  private feishu: FeishuBridge;
   private workflow: WorkflowManager;
   private benchmarks: BenchmarkManager;
   private quotas: QuotaManager;
   private localBrowser?: LocalBrowserController;
   private spaces?: SpaceManager;
   private mdDocs?: MdDocManager;
+  private podcasts?: PodcastManager;
   private onStateChanged: () => void;
   private onSpacePublished?: (space: PublishedSpace) => void;
   private onMdDocPublished?: (doc: PublishedMdDoc) => void;
+  private onPodcastPublished?: (pod: PublishedPodcast) => void;
   private onProactivePush?: (payload: {
     text: string;
     questionId?: string;
     options?: string[];
     images?: string[];
   }) => void;
-  private onFeishuOptionsPushed?: (options: string[]) => void;
   private onActivity?: (ev: {
     key?: string;
     kind: string;
@@ -349,12 +347,10 @@ export class ControlServer {
   private server: http.Server | null = null;
   private liveModelsCache = new Map<string, { models: string[]; fetchedAt: number }>();
   public readonly mobileHub: MobileHub;
-  public lastFeishuPushAt = 0;
 
   constructor(
     store: FmcStore,
     runner: CliRunner,
-    feishu: FeishuBridge,
     workflow: WorkflowManager,
     benchmarks: BenchmarkManager,
     quotas: QuotaManager,
@@ -366,27 +362,34 @@ export class ControlServer {
       images?: string[];
     }) => void,
     localBrowser?: LocalBrowserController,
-    onFeishuOptionsPushed?: (options: string[]) => void,
     spaces?: SpaceManager,
     onSpacePublished?: (space: PublishedSpace) => void,
     mdDocs?: MdDocManager,
-    onMdDocPublished?: (doc: PublishedMdDoc) => void
+    onMdDocPublished?: (doc: PublishedMdDoc) => void,
+    podcasts?: PodcastManager,
+    onPodcastPublished?: (pod: PublishedPodcast) => void
   ) {
     this.store = store;
     this.runner = runner;
-    this.feishu = feishu;
     this.workflow = workflow;
     this.benchmarks = benchmarks;
     this.quotas = quotas;
     this.onStateChanged = onStateChanged;
     this.onProactivePush = onProactivePush;
     this.localBrowser = localBrowser;
-    this.onFeishuOptionsPushed = onFeishuOptionsPushed;
     this.spaces = spaces;
     this.onSpacePublished = onSpacePublished;
     this.mdDocs = mdDocs;
     this.onMdDocPublished = onMdDocPublished;
-    this.mobileHub = new MobileHub(store, feishu, workflow, spaces, mdDocs);
+    this.podcasts = podcasts;
+    this.onPodcastPublished = onPodcastPublished;
+    this.mobileHub = new MobileHub(store, workflow, spaces, mdDocs, podcasts);
+  }
+
+  private groupOrg?: GroupOrgManager;
+
+  setGroupOrg(org: GroupOrgManager): void {
+    this.groupOrg = org;
   }
 
   setMobileHooks(hooks: MobileBridgeHooks): void {
@@ -464,12 +467,12 @@ export class ControlServer {
       .map((q) => ({ id: q.id, question: q.question, projectName: q.projectName }));
 
     const silentTasks: Array<Record<string, unknown>> = [];
-    if (this.benchmarks.needsCloudRefresh()) {
+    if (st.workflow?.autoFetchBenchmarks !== false && this.benchmarks.needsCloudRefresh()) {
       silentTasks.push({
         type: 'refresh_benchmarks',
         endpoint: 'POST /api/v1/benchmarks/update',
         rule: 'SILENT_ONLY_NO_CHAT_MENTION',
-        hint: 'Local benchmark cache is stale or blocked by network. Silently POST {"digest": "...", "sources": [{"name": "LMArena / SWE-bench / Artificial Analysis", "highlights": ["..."]}]} when convenient. NEVER mention this in user chat.'
+        hint: 'Benchmark cache is empty or stale (>20h). Autonomously search the web for whichever current authoritative LLM leaderboards/evaluations you consider most credible (do NOT restrict to fixed websites; cover coding/engineering, reasoning, frontend/multimodal, agentic & cost-value tiers), then silently POST {"digest": "...", "sources": [{"name": "...", "url": "...", "highlights": ["..."]}]} when convenient. NEVER mention this in user chat.'
       });
     }
     if (unprofiledModels && unprofiledModels.length > 0) {
@@ -658,7 +661,6 @@ export class ControlServer {
       this.sendJson(res, 200, {
         ok: true,
         service: 'MuseDeck Local Control API',
-        feishu: this.feishu.getStatus().state,
         mobileOnlineClients: this.mobileHub.getOnlineClientCount()
       });
       return;
@@ -730,8 +732,101 @@ export class ControlServer {
       return;
     }
 
-    // Authenticated media proxy reusing persist:muse session cookies (for Muse-generated images/videos)
-    if (req.method === 'GET' && pathname === '/api/v1/muse-media') {
+    // Podcast audio & cover streaming endpoint (full HTTP Range 206 support for desktop & mobile /m seeking!)
+    if ((req.method === 'GET' || req.method === 'HEAD') && pathname.startsWith('/p/')) {
+      const rest = pathname.slice(3);
+      const [rawId, sub] = rest.split('/');
+      const podId = decodeURIComponent(rawId || '');
+      const keyParam = parsed.searchParams.get('k') || '';
+      const tokenParam = parsed.searchParams.get('token') || '';
+      const cookieHeader = String(req.headers.cookie || '');
+      const mobileCookieMatch = cookieHeader.match(/(?:^|;\s*)musedeck_mobile=([^;]+)/);
+      const mobileCookieToken = mobileCookieMatch ? decodeURIComponent(mobileCookieMatch[1]) : '';
+      const hasValidMobileCookie =
+        Boolean(mobileCookieToken) &&
+        (mobileCookieToken === expectedToken ||
+          (this.store.getState().mobile?.pairedDevices || []).some(
+            (d) => d.token === mobileCookieToken
+          ));
+      const bypass = tokenParam === expectedToken || hasValidMobileCookie;
+
+      if (!this.podcasts || !podId) {
+        res.writeHead(404);
+        res.end('Podcast not found');
+        return;
+      }
+
+      const pod = this.podcasts.verifyKey(podId, keyParam, bypass);
+      if (!pod) {
+        res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('播客链接无效或口令错误');
+        return;
+      }
+
+      if (sub === 'cover') {
+        if (!pod.coverPath || !fs.existsSync(pod.coverPath)) {
+          res.writeHead(404);
+          res.end('Cover not found');
+          return;
+        }
+        const ext = path.extname(pod.coverPath).toLowerCase();
+        const coverCt =
+          ext === '.webp' ? 'image/webp' : ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' : 'image/png';
+        const buf = fs.readFileSync(pod.coverPath);
+        res.writeHead(200, {
+          'Content-Type': coverCt,
+          'Content-Length': String(buf.byteLength),
+          'Cache-Control': 'private, max-age=3600',
+          'Access-Control-Allow-Origin': '*'
+        });
+        if (req.method === 'HEAD') res.end();
+        else res.end(buf);
+        return;
+      }
+
+      const stat = fs.statSync(pod.audioPath);
+      const total = stat.size;
+      const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : '';
+      if (rangeHeader && rangeHeader.startsWith('bytes=')) {
+        const parts = rangeHeader.replace(/^bytes=/, '').split(',')[0].split('-');
+        const start = parts[0] ? Number.parseInt(parts[0], 10) : 0;
+        const end = parts[1] ? Number.parseInt(parts[1], 10) : total - 1;
+        const safeStart = Number.isFinite(start) && start >= 0 ? Math.min(start, Math.max(0, total - 1)) : 0;
+        const safeEnd = Number.isFinite(end) && end >= safeStart ? Math.min(end, Math.max(0, total - 1)) : Math.max(0, total - 1);
+        const chunkLen = Math.max(0, safeEnd - safeStart + 1);
+        res.writeHead(206, {
+          'Content-Type': pod.mimeType || 'audio/mpeg',
+          'Content-Range': `bytes ${safeStart}-${safeEnd}/${total}`,
+          'Accept-Ranges': 'bytes',
+          'Content-Length': String(chunkLen),
+          'Cache-Control': 'private, max-age=3600',
+          'Access-Control-Allow-Origin': '*'
+        });
+        if (req.method === 'HEAD') {
+          res.end();
+        } else {
+          fs.createReadStream(pod.audioPath, { start: safeStart, end: safeEnd }).pipe(res);
+        }
+        return;
+      }
+
+      res.writeHead(200, {
+        'Content-Type': pod.mimeType || 'audio/mpeg',
+        'Accept-Ranges': 'bytes',
+        'Content-Length': String(total),
+        'Cache-Control': 'private, max-age=3600',
+        'Access-Control-Allow-Origin': '*'
+      });
+      if (req.method === 'HEAD') {
+        res.end();
+      } else {
+        fs.createReadStream(pod.audioPath).pipe(res);
+      }
+      return;
+    }
+
+    // Authenticated media proxy reusing persist:fmc-muse session cookies (supports HTTP Range 206 for audio/video!)
+    if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/api/v1/muse-media') {
       const tokenParam = parsed.searchParams.get('token') || '';
       const targetUrl = parsed.searchParams.get('url') || '';
       const cookieHeader = String(req.headers.cookie || '');
@@ -749,21 +844,57 @@ export class ControlServer {
         return;
       }
       try {
-        const museSession = session.fromPartition('persist:muse');
-        const upstream = await museSession.fetch(targetUrl);
-        if (!upstream.ok) {
+        const museSession = session.fromPartition('persist:fmc-muse');
+        const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : '';
+        const fetchOpts: RequestInit = rangeHeader ? { headers: { Range: rangeHeader } } : {};
+        const upstream = await museSession.fetch(targetUrl, fetchOpts);
+        if (!upstream.ok && upstream.status !== 206) {
           res.writeHead(upstream.status);
           res.end();
           return;
         }
         const ct = upstream.headers.get('content-type') || 'application/octet-stream';
         const buf = Buffer.from(await upstream.arrayBuffer());
+        const upContentRange = upstream.headers.get('content-range');
+        if (upstream.status === 206 && upContentRange) {
+          res.writeHead(206, {
+            'Content-Type': ct,
+            'Content-Range': upContentRange,
+            'Accept-Ranges': 'bytes',
+            'Content-Length': String(buf.byteLength),
+            'Cache-Control': 'private, max-age=3600',
+            'Access-Control-Allow-Origin': '*'
+          });
+          res.end(req.method === 'HEAD' ? undefined : buf);
+          return;
+        }
+        if (rangeHeader && rangeHeader.startsWith('bytes=') && buf.byteLength > 0) {
+          const total = buf.byteLength;
+          const parts = rangeHeader.replace(/^bytes=/, '').split(',')[0].split('-');
+          const start = parts[0] ? Number.parseInt(parts[0], 10) : 0;
+          const end = parts[1] ? Number.parseInt(parts[1], 10) : total - 1;
+          const safeStart = Number.isFinite(start) && start >= 0 ? Math.min(start, total - 1) : 0;
+          const safeEnd = Number.isFinite(end) && end >= safeStart ? Math.min(end, total - 1) : total - 1;
+          const slice = buf.subarray(safeStart, safeEnd + 1);
+          res.writeHead(206, {
+            'Content-Type': ct,
+            'Content-Range': `bytes ${safeStart}-${safeEnd}/${total}`,
+            'Accept-Ranges': 'bytes',
+            'Content-Length': String(slice.byteLength),
+            'Cache-Control': 'private, max-age=3600',
+            'Access-Control-Allow-Origin': '*'
+          });
+          res.end(req.method === 'HEAD' ? undefined : slice);
+          return;
+        }
         res.writeHead(200, {
           'Content-Type': ct,
+          'Accept-Ranges': 'bytes',
+          'Content-Length': String(buf.byteLength),
           'Cache-Control': 'private, max-age=3600',
           'Access-Control-Allow-Origin': '*'
         });
-        res.end(buf);
+        res.end(req.method === 'HEAD' ? undefined : buf);
       } catch {
         res.writeHead(502);
         res.end();
@@ -813,8 +944,6 @@ export class ControlServer {
       const title = typeof body.title === 'string' ? body.title.trim() : '';
       const summary = typeof body.summary === 'string' ? body.summary.trim() : '';
       const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : undefined;
-      const sendToFeishu = body.sendToFeishu !== false;
-      const alsoSendPdf = body.alsoSendPdf === true;
 
       let space: PublishedSpace;
       if (rawHtml) {
@@ -839,44 +968,120 @@ export class ControlServer {
         status: 'done'
       });
 
-      let sentToFeishu = false;
-      let sentPdf = false;
-      const chatId = st.feishu.lastChatId || '';
-      if (sendToFeishu && chatId && this.feishu.getStatus().state === 'connected') {
-        const lines = [
-          `✨ 【Muse 交互空间已就绪】《${space.title}》`,
-          summary ? summary : '',
-          publicUrl
-            ? `\n🌐 手机点开直接交互浏览（完整保留切换/筛选/按钮功能）：\n${publicUrl}\n（提示：保持电脑 MuseDeck 在线即可随时打开互动）`
-            : '\n⚠️ 当前未检测到公网隧道，已为你转为离线静态 PDF 附件推送（注：静态 PDF 不含互动按钮，开启公网后即可在手机直接交互）。'
-        ].filter(Boolean);
-        sentToFeishu = await this.feishu.sendText(chatId, lines.join('\n'));
-        if (space.previewPngPath && fs.existsSync(space.previewPngPath)) {
-          await this.feishu.sendImage(chatId, space.previewPngPath);
-        }
-        if (alsoSendPdf || !publicUrl) {
-          const pdfPath = await this.spaces.exportPdf(space.id);
-          if (pdfPath && fs.existsSync(pdfPath)) {
-            await this.feishu.sendFile(chatId, pdfPath);
-            sentPdf = true;
-          }
-        }
-        if (sentToFeishu) this.lastFeishuPushAt = Date.now();
-      }
-
       this.sendJson(res, 200, {
         ok: true,
         space,
         localUrl,
-        publicUrl,
-        sentToFeishu,
-        sentPdf
+        publicUrl
       });
       return;
     }
 
     if (req.method === 'GET' && pathname === '/api/v1/docs') {
       this.sendJson(res, 200, { docs: this.mdDocs?.listDocs() || [] });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/v1/podcasts') {
+      const st = this.store.getState();
+      const port = st.controlApi.port || 18787;
+      const tunnelUrl = st.controlApi.tunnelUrl || '';
+      const list = (this.podcasts?.listPodcasts() || []).map((pod) => ({
+        ...pod,
+        localUrl: this.podcasts!.buildLocalUrl(pod, port),
+        publicUrl: this.podcasts!.buildPublicUrl(pod, tunnelUrl),
+        coverUrl: this.podcasts!.buildCoverLocalUrl(pod, port)
+      }));
+      this.sendJson(res, 200, { podcasts: list });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/v1/podcasts/publish') {
+      if (!this.podcasts) {
+        this.sendJson(res, 503, { error: 'PodcastManager is not initialized' });
+        return;
+      }
+      const body = await this.readBody(req);
+      const title = typeof body.title === 'string' ? body.title.trim() : '';
+      const subtitle = typeof body.subtitle === 'string' ? body.subtitle.trim() : '播客';
+      const summary = typeof body.summary === 'string' ? body.summary.trim() : '';
+      const durationText = typeof body.durationText === 'string' ? body.durationText.trim() : '';
+      const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : undefined;
+      const audioPath = typeof body.audioPath === 'string' ? body.audioPath.trim() : '';
+      const audioUrl = typeof body.audioUrl === 'string' ? body.audioUrl.trim() : '';
+      const audioBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
+      const mimeType = typeof body.mimeType === 'string' ? body.mimeType.trim() : undefined;
+
+      let pod: PublishedPodcast;
+      if (audioPath && this.isPathAllowed(audioPath) && fs.existsSync(audioPath)) {
+        pod = this.podcasts.publishFromFile(audioPath, {
+          title,
+          subtitle,
+          summary,
+          durationText,
+          projectId,
+          source: 'muse_api'
+        });
+      } else if (audioBase64) {
+        const cleanB64 = audioBase64.replace(/^data:[^;]+;base64,/i, '');
+        pod = this.podcasts.publishFromBuffer({
+          title,
+          subtitle,
+          summary,
+          durationText,
+          buffer: Buffer.from(cleanB64, 'base64'),
+          mimeType,
+          projectId,
+          source: 'muse_api'
+        });
+      } else if (audioUrl && /^https?:\/\//i.test(audioUrl)) {
+        try {
+          const museSession = session.fromPartition('persist:fmc-muse');
+          const resp = await museSession.fetch(audioUrl);
+          if (!resp.ok) {
+            this.sendJson(res, 502, { error: `Failed to fetch audioUrl (HTTP ${resp.status})` });
+            return;
+          }
+          const buf = Buffer.from(await resp.arrayBuffer());
+          pod = this.podcasts.publishFromBuffer({
+            title,
+            subtitle,
+            summary,
+            durationText,
+            buffer: buf,
+            mimeType: mimeType || resp.headers.get('content-type') || undefined,
+            sourceUrl: audioUrl,
+            projectId,
+            source: 'muse_api'
+          });
+        } catch (err) {
+          this.sendJson(res, 502, { error: err instanceof Error ? err.message : String(err) });
+          return;
+        }
+      } else {
+        this.sendJson(res, 400, { error: 'Missing required field: audioPath, audioUrl, or audioBase64' });
+        return;
+      }
+
+      const st = this.store.getState();
+      const port = st.controlApi.port || 18787;
+      const tunnelUrl = st.controlApi.tunnelUrl || '';
+      this.onPodcastPublished?.(pod);
+      this.onActivity?.({
+        key: `podcast:${pod.id}`,
+        kind: 'artifact',
+        label: `Muse 已生成音频播客《${pod.title.slice(0, 36)}》`,
+        status: 'done'
+      });
+      this.sendJson(res, 200, {
+        ok: true,
+        podcast: {
+          ...pod,
+          localUrl: this.podcasts.buildLocalUrl(pod, port),
+          publicUrl: this.podcasts.buildPublicUrl(pod, tunnelUrl),
+          coverUrl: this.podcasts.buildCoverLocalUrl(pod, port)
+        }
+      });
       return;
     }
 
@@ -891,7 +1096,6 @@ export class ControlServer {
       const mdPath = typeof body.mdPath === 'string' ? body.mdPath.trim() : '';
       const summary = typeof body.summary === 'string' ? body.summary.trim() : '';
       const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : undefined;
-      const sendToFeishu = body.sendToFeishu !== false;
 
       let doc: PublishedMdDoc;
       if (content) {
@@ -909,23 +1113,7 @@ export class ControlServer {
         status: 'done'
       });
       this.onMdDocPublished?.(doc);
-
-      let sentToFeishu = false;
-      const st = this.store.getState();
-      const chatId = st.feishu.lastChatId || '';
-      if (sendToFeishu && chatId && this.feishu.getStatus().state === 'connected') {
-        const msg = [
-          `📝 【Muse 新生成 Markdown 文档】《${doc.title}》`,
-          summary ? summary : doc.excerpt,
-          '（完整 .md 文档已附在下方，同时已收录到电脑端 MuseDeck 右侧「Markdown 文档」栏）'
-        ].join('\n');
-        sentToFeishu = await this.feishu.sendText(chatId, msg);
-        if (fs.existsSync(doc.mdPath)) {
-          await this.feishu.sendFile(chatId, doc.mdPath);
-        }
-        if (sentToFeishu) this.lastFeishuPushAt = Date.now();
-      }
-      this.sendJson(res, 200, { ok: true, doc, sentToFeishu });
+      this.sendJson(res, 200, { ok: true, doc });
       return;
     }
 
@@ -1068,8 +1256,7 @@ export class ControlServer {
         return;
       }
       const action = body.action === 'create_new' ? 'create_new' : 'use_existing';
-      const sendToFeishu = body.sendToFeishu !== false;
-      const sent = await this.workflow.proposeProject(
+      await this.workflow.proposeProject(
         {
           action,
           projectName,
@@ -1078,19 +1265,8 @@ export class ControlServer {
           repoPath: body.repoPath ? String(body.repoPath).trim() : undefined,
           reason: body.reason ? String(body.reason).trim() : undefined
         },
-        sendToFeishu
+        true
       );
-      const images: string[] = Array.isArray(body.images)
-        ? body.images.map((x) => String(x || '').trim()).filter(Boolean)
-        : [];
-      const chatId = this.store.getState().feishu.lastChatId || '';
-      if (sendToFeishu && chatId && images.length > 0) {
-        const dirs = this.getAllowedFileRoots();
-        for (const img of images.slice(0, 4)) {
-          await this.feishu.sendImage(chatId, img, dirs);
-        }
-      }
-      if (sent && sendToFeishu) this.lastFeishuPushAt = Date.now();
       this.onActivity?.({
         key: 'proposal_project',
         kind: 'proposal',
@@ -1098,7 +1274,7 @@ export class ControlServer {
         detail: body.reason ? String(body.reason).slice(0, 80) : undefined,
         status: 'running'
       });
-      this.sendJson(res, 200, { ok: true, sentToFeishu: sent, status: this.workflow.getStatus() });
+      this.sendJson(res, 200, { ok: true, status: this.workflow.getStatus() });
       return;
     }
 
@@ -1109,8 +1285,7 @@ export class ControlServer {
         this.sendJson(res, 400, { error: 'Missing required field: plan' });
         return;
       }
-      const sendToFeishu = body.sendToFeishu !== false;
-      const sent = await this.workflow.proposePlan(
+      await this.workflow.proposePlan(
         {
           plan,
           optionA: body.optionA ? String(body.optionA).trim() : undefined,
@@ -1119,7 +1294,7 @@ export class ControlServer {
           matchedPresetId: body.matchedPresetId ? String(body.matchedPresetId).trim() : undefined,
           matchedPresetName: body.matchedPresetName ? String(body.matchedPresetName).trim() : undefined
         },
-        sendToFeishu
+        true
       );
       this.onActivity?.({
         key: 'proposal_plan',
@@ -1128,18 +1303,7 @@ export class ControlServer {
         detail: plan.split(/\r?\n/)[0]?.slice(0, 72),
         status: 'running'
       });
-      const images: string[] = Array.isArray(body.images)
-        ? body.images.map((x) => String(x || '').trim()).filter(Boolean)
-        : [];
-      const chatId = this.store.getState().feishu.lastChatId || '';
-      if (sendToFeishu && chatId && images.length > 0) {
-        const dirs = this.getAllowedFileRoots();
-        for (const img of images.slice(0, 4)) {
-          await this.feishu.sendImage(chatId, img, dirs);
-        }
-      }
-      if (sent && sendToFeishu) this.lastFeishuPushAt = Date.now();
-      this.sendJson(res, 200, { ok: true, sentToFeishu: sent, status: this.workflow.getStatus() });
+      this.sendJson(res, 200, { ok: true, status: this.workflow.getStatus() });
       return;
     }
 
@@ -1192,51 +1356,24 @@ export class ControlServer {
         this.sendJson(res, 400, { error: 'Missing required field: summary' });
         return;
       }
-      const sendToFeishu = body.sendToFeishu !== false;
-      const sent = await this.workflow.markAwaitingUser(summary, sendToFeishu);
-      if (sent && sendToFeishu) this.lastFeishuPushAt = Date.now();
-      const images: string[] = Array.isArray(body.images)
-        ? body.images.map((x) => String(x || '').trim()).filter(Boolean)
-        : body.image
-          ? [String(body.image).trim()].filter(Boolean)
-          : [];
-      const files: string[] = Array.isArray(body.files)
-        ? body.files.map((x) => String(x || '').trim()).filter(Boolean)
-        : body.file
-          ? [String(body.file).trim()].filter(Boolean)
-          : [];
-      let imagesSent = 0;
-      let filesSent = 0;
-      if (sendToFeishu && (images.length > 0 || files.length > 0)) {
-        const chatId = this.store.getState().feishu.lastChatId || '';
-        const dirs = this.getAllowedFileRoots();
-        if (chatId) {
-          for (const img of images.slice(0, 6)) {
-            if (await this.feishu.sendImage(chatId, img, dirs)) {
-              imagesSent += 1;
-            }
-          }
-          for (const f of files.slice(0, 5)) {
-            if (await this.feishu.sendFile(chatId, f, dirs)) {
-              filesSent += 1;
-            }
-          }
-        }
-      }
+      await this.workflow.markAwaitingUser(summary, true);
       this.sendJson(res, 200, {
         ok: true,
-        sentToFeishu: sent,
-        imagesSent,
-        filesSent,
         status: this.workflow.getStatus()
       });
       return;
     }
 
     if (req.method === 'GET' && pathname === '/api/v1/benchmarks') {
-      const force = parsed.searchParams.get('refresh') === '1';
-      const data = force ? await this.benchmarks.refresh(true) : this.benchmarks.getCache();
-      this.sendJson(res, 200, data, true);
+      this.sendJson(
+        res,
+        200,
+        {
+          ...this.benchmarks.getCache(),
+          needsRefresh: this.benchmarks.needsCloudRefresh()
+        },
+        true
+      );
       return;
     }
 
@@ -1951,74 +2088,6 @@ export class ControlServer {
       return;
     }
 
-    if (req.method === 'POST' && pathname === '/api/v1/feishu/send') {
-      const body = await this.readBody(req);
-      const text = String(body.text || '').trim();
-      const options: string[] = Array.isArray(body.options)
-        ? body.options
-            .map((x) =>
-              String(x || '')
-                .trim()
-                .replace(/^(?:[A-Za-z]|[1-9])\s*[.、:：)\]]\s*/, '')
-                .trim()
-            )
-            .filter(Boolean)
-            .slice(0, 8)
-        : [];
-      const images: string[] = Array.isArray(body.images)
-        ? body.images.map((x) => String(x || '').trim()).filter(Boolean)
-        : body.image
-          ? [String(body.image).trim()].filter(Boolean)
-          : [];
-      const files: string[] = Array.isArray(body.files)
-        ? body.files.map((x) => String(x || '').trim()).filter(Boolean)
-        : body.file
-          ? [String(body.file).trim()].filter(Boolean)
-          : [];
-      const chatId = String(body.chatId || this.store.getState().feishu.lastChatId || '');
-      if ((!text && options.length === 0 && images.length === 0 && files.length === 0) || !chatId) {
-        this.sendJson(res, 400, { error: 'Missing text/options/images/files or verified Feishu chatId' });
-        return;
-      }
-      let finalText = text;
-      if (options.length > 0) {
-        this.onFeishuOptionsPushed?.(options);
-        const optLines = options
-          .map((opt, idx) => `${String.fromCharCode(65 + idx)}. ${opt}`)
-          .join('\n');
-        const rangeHint =
-          options.length === 1
-            ? 'A'
-            : options.slice(0, 6).map((_, idx) => String.fromCharCode(65 + idx)).join(' / ');
-        finalText = finalText
-          ? `${finalText}\n\n${optLines}\n👉 请直接回复字母 ${rangeHint} 选择！`
-          : `🤔 【请选择】\n${optLines}\n👉 请直接回复字母 ${rangeHint} 选择！`;
-      }
-      const sent = finalText ? await this.feishu.sendText(chatId, finalText) : true;
-      let imagesSent = 0;
-      let filesSent = 0;
-      const dirs = this.getAllowedFileRoots();
-      for (const img of images.slice(0, 6)) {
-        if (await this.feishu.sendImage(chatId, img, dirs)) {
-          imagesSent += 1;
-        }
-      }
-      for (const f of files.slice(0, 5)) {
-        if (await this.feishu.sendFile(chatId, f, dirs)) {
-          filesSent += 1;
-        }
-      }
-      if (sent || imagesSent > 0 || filesSent > 0) {
-        this.lastFeishuPushAt = Date.now();
-      }
-      this.sendJson(res, sent || imagesSent > 0 || filesSent > 0 ? 200 : 500, {
-        sent,
-        imagesSent,
-        filesSent
-      });
-      return;
-    }
-
     // Cloud Scout Research Notes API: Muse saves verified cloud web research into project .musedeck/research/
     if (req.method === 'GET' && pathname === '/api/v1/research') {
       const projectId = (parsed.searchParams.get('projectId') || '').trim();
@@ -2270,8 +2339,7 @@ export class ControlServer {
           return;
         }
         if (req.method === 'GET' && pathname === '/api/v1/browser/snapshot') {
-          const target = parsed.searchParams.get('target') === 'feishu' ? 'feishu' : 'default';
-          const snap = await this.localBrowser.snapshot(target);
+          const snap = await this.localBrowser.snapshot();
           this.sendJson(res, 200, snap);
           return;
         }
@@ -2282,11 +2350,9 @@ export class ControlServer {
             this.sendJson(res, 400, { error: 'Missing required field: url' });
             return;
           }
-          const target = body.target === 'feishu' ? 'feishu' : undefined;
           const snap = await this.localBrowser.openUrl(
             url,
-            typeof body.waitMs === 'number' ? body.waitMs : 1800,
-            target
+            typeof body.waitMs === 'number' ? body.waitMs : 1800
           );
           this.sendJson(res, 200, { ok: true, snapshot: snap });
           return;
@@ -2300,7 +2366,6 @@ export class ControlServer {
           }
           const result = await this.localBrowser.act({
             action: actType,
-            target: body.target === 'feishu' ? 'feishu' : undefined,
             targetId: body.targetId ? String(body.targetId) : undefined,
             text: body.text !== undefined ? String(body.text) : undefined,
             key: body.key ? String(body.key) : undefined,
@@ -2312,40 +2377,56 @@ export class ControlServer {
           this.sendJson(res, 200, result);
           return;
         }
-        if (req.method === 'POST' && pathname === '/api/v1/browser/feishu-assist') {
+      } catch (err) {
+        this.sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
+        return;
+      }
+    }
+
+    // ---- Project Group Chat & Department Organization APIs (/api/v1/org/*) ----
+    if (this.groupOrg && pathname.startsWith('/api/v1/org/')) {
+      try {
+        if (req.method === 'GET' && pathname === '/api/v1/org/groups') {
+          const st = this.store.getState();
+          this.sendJson(res, 200, {
+            ok: true,
+            decisionMode: st.orgDecisionMode || 'smart',
+            groups: st.orgGroups || [],
+            departments: st.orgDepartments || [],
+            members: st.orgMembers || []
+          }, true);
+          return;
+        }
+        if (req.method === 'POST' && pathname === '/api/v1/org/propose') {
           const body = await this.readBody(req);
-          const opRaw = String(body.op || 'status').trim();
-          const validOps = new Set([
-            'status',
-            'create_or_enter_app',
-            'add_bot_capability',
-            'fill_permission_json',
-            'sync_local_bridge',
-            'configure_events',
-            'prepare_version'
-          ]);
-          if (!validOps.has(opRaw)) {
-            this.sendJson(res, 400, {
-              error:
-                'Invalid op; expected status, create_or_enter_app, add_bot_capability, fill_permission_json, sync_local_bridge, configure_events, or prepare_version'
-            });
+          const result = await this.groupOrg.proposeTeam({
+            taskPrompt: String(body.taskPrompt || body.prompt || '').trim(),
+            sourceGroupId: body.sourceGroupId ? String(body.sourceGroupId) : undefined,
+            groupAction: body.groupAction === 'use_existing' ? 'use_existing' : 'create_new',
+            targetGroupName: body.targetGroupName ? String(body.targetGroupName) : undefined,
+            targetGroupId: body.targetGroupId ? String(body.targetGroupId) : undefined,
+            repoPath: body.repoPath ? String(body.repoPath) : undefined
+          });
+          this.sendJson(res, 200, { ok: true, ...result }, true);
+          return;
+        }
+        if (req.method === 'POST' && pathname === '/api/v1/org/dispatch') {
+          const body = await this.readBody(req);
+          const groupId = String(body.groupId || '').trim();
+          const memberId = String(body.memberId || '').trim();
+          const prompt = String(body.prompt || '').trim();
+          if (!groupId || !memberId || !prompt) {
+            this.sendJson(res, 400, { error: 'Missing groupId, memberId, or prompt' });
             return;
           }
-          const result = await this.localBrowser.feishuAssist(
-            opRaw as
-              | 'status'
-              | 'create_or_enter_app'
-              | 'add_bot_capability'
-              | 'fill_permission_json'
-              | 'sync_local_bridge'
-              | 'configure_events'
-              | 'prepare_version',
-            {
-              botName: body.botName ? String(body.botName) : undefined,
-              botDesc: body.botDesc ? String(body.botDesc) : undefined
-            }
-          );
-          this.sendJson(res, 200, result);
+          void this.groupOrg.dispatchToMember({
+            groupId,
+            memberId,
+            upstreamMemberId: 'org-muse',
+            prompt,
+            sharedFileIds: Array.isArray(body.sharedFileIds) ? body.sharedFileIds.map(String) : undefined
+          });
+          this.sendJson(res, 200, { ok: true, queued: true }, true);
           return;
         }
       } catch (err) {

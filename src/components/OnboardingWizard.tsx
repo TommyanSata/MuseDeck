@@ -24,9 +24,6 @@ import {
   CliUserConfig,
   DecisionPriorityWeights,
   DetectedCli,
-  FeishuAutoStepReport,
-  FeishuLiveGuideState,
-  FeishuStatusEvent,
   FmcState,
   ModelRoutingMode,
   MuseExtensionStatus,
@@ -38,7 +35,6 @@ import {
 import { CliBrandIcon } from './CliBrandIcon';
 import { CliManagerView } from './CliManagerView';
 import { EmbeddedBrowserSlot } from './EmbeddedBrowserSlot';
-import { FeishuSetupGuide } from './FeishuSetupGuide';
 import { MobilePairCard } from './MobilePairCard';
 import { PublicAccessPanel } from './PublicAccessPanel';
 
@@ -58,14 +54,13 @@ export const PURPOSE_OPTIONS = [
   '科研数据处理与绘图',
   '文献与技术文档调研',
   '脚本工具与办公自动化',
-  '手机飞书远程操控电脑'
+  '手机 (/m) 远程操控电脑'
 ];
 
 interface OnboardingWizardProps {
   state: FmcState;
   clis: DetectedCli[];
   scanning: boolean;
-  feishuStatus: FeishuStatusEvent;
   onRescanClis: () => void;
   onSaveCliConfig: (cliId: string, config: CliUserConfig) => Promise<void>;
   onComplete: () => Promise<void>;
@@ -119,7 +114,6 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
   state,
   clis,
   scanning,
-  feishuStatus,
   onRescanClis,
   onSaveCliConfig,
   onComplete
@@ -171,26 +165,6 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
     state.workflow?.quietHoursEnabled !== false
   );
 
-  // Step 5: Mobile Access Channel Selection (/m Direct PWA vs Feishu Bot) & Feishu Guide
-  const [mobileChoice, setMobileChoice] = useState<'mobile_web' | 'feishu'>(
-    state.mobile?.preferredMode === 'feishu' ? 'feishu' : 'mobile_web'
-  );
-  const [appId, setAppId] = useState(state.feishu.appId || '');
-  const [appSecret, setAppSecret] = useState(state.feishu.appSecret || '');
-  const [connecting, setConnecting] = useState(false);
-  const [liveGuide, setLiveGuide] = useState<FeishuLiveGuideState | null>(null);
-  const [secretToast, setSecretToast] = useState('');
-  const [botNameDraft, setBotNameDraft] = useState('MuseDeck');
-  const [runningMuseCoPilot, setRunningMuseCoPilot] = useState(false);
-  const [runningFeishuAuto, setRunningFeishuAuto] = useState(false);
-  const [feishuAutoTip, setFeishuAutoTip] = useState('');
-  const [feishuStepReport, setFeishuStepReport] = useState<FeishuAutoStepReport[]>([]);
-
-  useEffect(() => {
-    setAppId(state.feishu.appId || '');
-    setAppSecret(state.feishu.appSecret || '');
-  }, [state.feishu.appId, state.feishu.appSecret]);
-
   useEffect(() => {
     if (state.workflow?.decisionWeights) {
       setWeights({ ...DEFAULT_WEIGHTS, ...state.workflow.decisionWeights });
@@ -204,29 +178,6 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
 
   useEffect(() => {
     void window.fmc.getMuseExtensionStatus().then(setExtStatus);
-    const offFeishuAuto = window.fmc.onEvent('autopilot:feishuProgress', (payload) => {
-      const p = payload as { message?: string };
-      if (p?.message) setFeishuAutoTip(p.message);
-    });
-    const offGuideState = window.fmc.onEvent('feishuGuide:state', (payload) => {
-      setLiveGuide(payload as FeishuLiveGuideState);
-    });
-    const offCredCap = window.fmc.onEvent('feishuGuide:credentialCaptured', (payload) => {
-      const cred = payload as { appId?: string; appSecret?: string };
-      if (cred.appId) {
-        setAppId(cred.appId);
-      }
-      if (cred.appSecret) {
-        setAppSecret(cred.appSecret);
-        setSecretToast('✨ 已自动识别填入你刚复制的 App Secret，请点击下方黑色「连接飞书长连接」按钮！');
-        setTimeout(() => setSecretToast(''), 8000);
-      }
-    });
-    return () => {
-      offFeishuAuto();
-      offGuideState();
-      offCredCap();
-    };
   }, []);
 
   useEffect(() => {
@@ -246,36 +197,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
     setPurposes((prev) => (prev.includes(p) ? prev.filter((x) => x !== p) : [...prev, p]));
   };
 
-  const trimmedAppId = appId.trim();
-  const trimmedAppSecret = appSecret.trim();
-  const isCurrentFeishuSaved =
-    Boolean(trimmedAppId) &&
-    trimmedAppId === (state.feishu.appId || '').trim() &&
-    trimmedAppSecret === (state.feishu.appSecret || '').trim();
-  const hasUnsavedFeishuDraft =
-    Boolean(trimmedAppId || trimmedAppSecret) && !isCurrentFeishuSaved;
-  const isFeishuConnected =
-    isCurrentFeishuSaved &&
-    feishuStatus.state === 'connected' &&
-    (!feishuStatus.connectedAppId || feishuStatus.connectedAppId === trimmedAppId);
-  const isFeishuVerified = Boolean(
-    isCurrentFeishuSaved &&
-      state.feishu.verified &&
-      state.feishu.verifiedAppId === trimmedAppId
-  );
   const isMobilePaired = (state.mobile?.pairedDevices?.length || 0) > 0;
-  const selectMobileChoice = (choice: 'mobile_web' | 'feishu') => {
-    if (choice === 'mobile_web') {
-      void window.fmc.hideEmbeddedViews();
-    }
-    setMobileChoice(choice);
-    const nextMode =
-      isMobilePaired && isFeishuVerified ? 'both' : choice;
-    void window.fmc.updateMobileConfig({ preferredMode: nextMode });
-  };
-  const feishuBotAppLink = /^cli_[a-zA-Z0-9]+$/.test(trimmedAppId)
-    ? `https://applink.feishu.cn/client/bot/open?appId=${encodeURIComponent(trimmedAppId)}`
-    : '';
   const enabledClis = clis.filter((c) => c.config.enabled);
   const enabledCount = enabledClis.length;
   const isCustomExternalTunnel = Boolean(
@@ -343,67 +265,6 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
     goStep(5);
   };
 
-  const handleConnectFeishu = async () => {
-    setConnecting(true);
-    setSecretToast('');
-    try {
-      await window.fmc.connectFeishu(appId.trim(), appSecret.trim());
-    } finally {
-      setConnecting(false);
-    }
-  };
-
-  const handlePasteCredentialFromClipboard = async () => {
-    const res = await window.fmc.readClipboardCredential();
-    if (res.appId) {
-      setAppId(res.appId);
-      setSecretToast(`已粘贴 App ID：${res.appId}，请继续在左侧点击复制 App Secret！`);
-    } else if (res.appSecret) {
-      setAppSecret(res.appSecret);
-      setSecretToast('✅ 已成功从剪贴板粘贴 App Secret！现在请点击下方「连接飞书长连接」');
-    } else if (res.raw) {
-      setAppSecret(res.raw);
-      setSecretToast('已粘贴剪贴板文本到 App Secret 输入框，请核对后点击连接');
-    } else {
-      setSecretToast('剪贴板当前为空，请先在左侧飞书「凭证与基础信息」页点击 App Secret 旁的复制图标');
-    }
-  };
-
-  const handleRunMuseCoPilot = async () => {
-    if (runningMuseCoPilot || runningFeishuAuto) return;
-    setRunningMuseCoPilot(true);
-    setFeishuStepReport([]);
-    setFeishuAutoTip('正在检查左侧飞书登录态并开启本地隐私脱敏护盾唤醒 Muse...');
-    try {
-      const res = await window.fmc.runMuseFeishuCoPilot({
-        botName: botNameDraft
-      });
-      setFeishuAutoTip(
-        `${res.message}（若密钥未自动粘入，请记得手动在凭证页复制粘贴 App Secret 并点连接！）`
-      );
-    } finally {
-      setRunningMuseCoPilot(false);
-    }
-  };
-
-  const handleRunFeishuAutoPilot = async () => {
-    if (runningFeishuAuto || runningMuseCoPilot) return;
-    setRunningFeishuAuto(true);
-    setFeishuStepReport([]);
-    setFeishuAutoTip('正在检查左侧飞书开放平台登录态并执行本地辅助代填...');
-    try {
-      const res = await window.fmc.runFeishuAutoPilot({
-        botName: botNameDraft
-      });
-      if (res.appId) setAppId(res.appId);
-      if (res.appSecret) setAppSecret(res.appSecret);
-      if (res.stepReport) setFeishuStepReport(res.stepReport);
-      setFeishuAutoTip(res.message);
-    } finally {
-      setRunningFeishuAuto(false);
-    }
-  };
-
   const handleToggleTailscale = async () => {
     if (tunnelStatus.state === 'running' || tunnelStatus.state === 'starting') {
       const st = await window.fmc.stopTunnel();
@@ -464,12 +325,8 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
       label: '智能职能与策略',
       done: Boolean(state.userProfile?.recommendedAt) || step > 4
     },
-    { num: 5 as const, label: '手机远程连接', done: isMobilePaired || isFeishuVerified }
+    { num: 5 as const, label: '手机直连 (/m)', done: isMobilePaired }
   ];
-
-  const showMissingSecretReminder = Boolean(
-    /^cli_[a-zA-Z0-9]+$/.test(trimmedAppId) && !trimmedAppSecret
-  );
 
   return (
     <div className="flex h-screen flex-col bg-white text-[#111827] select-none">
@@ -715,8 +572,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                 initialUrl={museUrl}
                 visible={step === 3}
                 presets={[
-                  { label: 'Meta Muse', url: 'https://muse.ai' },
-                  { label: '飞书网页版', url: 'https://www.feishu.cn/messenger/' }
+                  { label: 'Meta Muse', url: 'https://muse.ai' }
                 ]}
               />
             </div>
@@ -1320,7 +1176,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                           onChange={(e) => setProactivePushEnabled(e.target.checked)}
                           className="accent-[#18181b]"
                         />
-                        主动思考推送飞书
+                        主动思考桌面与手机提醒
                       </label>
                     </div>
                   </div>
@@ -1340,44 +1196,29 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                 onClick={() => void handleSaveStep4AndNext()}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[#18181b] px-4 py-2 text-[12.5px] font-medium text-white hover:bg-[#27272a]"
               >
-                保存策略，下一步：选择手机连接方式（/m 直连或飞书）
+                保存策略，下一步：绑定手机端 (/m)
                 <ChevronRight className="h-3.5 w-3.5" />
               </button>
             </div>
           </div>
         )}
 
-        {/* ================= STEP 5: MOBILE REMOTE ACCESS (/m DIRECT PWA vs FEISHU BOT) ================= */}
+        {/* ================= STEP 5: MOBILE DIRECT PWA (/m) ================= */}
         {step === 5 && (
-          <div className="flex h-full flex-col overflow-hidden">
-            {/* Compact Channel Switcher Banner */}
-            <div className="shrink-0 border-b border-[#eaecef] bg-white px-5 py-3">
-              <div className="mx-auto grid max-w-[1160px] grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <button
-                  type="button"
-                  onClick={() => selectMobileChoice('mobile_web')}
-                  className={`flex items-start gap-3 rounded-xl border p-3 text-left transition-all ${
-                    mobileChoice === 'mobile_web'
-                      ? 'border-[#18181b] bg-[#fafafa] shadow-2xs ring-1 ring-[#18181b]'
-                      : 'border-[#eaecef] bg-white hover:border-[#d4d4d8]'
-                  }`}
-                >
-                  <div
-                    className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
-                      mobileChoice === 'mobile_web'
-                        ? 'bg-[#18181b] text-white'
-                        : 'bg-[#f4f4f5] text-[#52525b]'
-                    }`}
-                  >
+          <div className="flex h-full flex-col overflow-hidden bg-[#fafafa]">
+            <div className="shrink-0 border-b border-[#eaecef] bg-white px-6 py-3.5">
+              <div className="mx-auto flex max-w-[1060px] flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#18181b] text-white">
                     <Smartphone className="h-4 w-4" />
                   </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[13px] font-semibold text-[#111827]">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[13.5px] font-semibold text-[#111827]">
                         MuseDeck 手机端（/m 扫码直连）
                       </span>
                       <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-200">
-                        推荐 · 免 VPN 零配置
+                        免 VPN · 零额外配置
                       </span>
                       {isMobilePaired && (
                         <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-semibold text-blue-700">
@@ -1385,168 +1226,46 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                         </span>
                       )}
                     </div>
-                    <p className="mt-0.5 text-[11.5px] leading-snug text-[#71717a]">
-                      无需注册飞书开放平台，手机扫码即连；iOS 可直接添加到主屏幕（免自签），支持全屏交互空间、MD 文档与 CLI 监控。
+                    <p className="mt-0.5 text-[11.5px] text-[#71717a]">
+                      手机扫码即连，iOS / Android 均可直接添加到主屏幕（免自签），随时查看交互空间、MD 文档并远程指挥 CLI。
                     </p>
                   </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => selectMobileChoice('feishu')}
-                  className={`flex items-start gap-3 rounded-xl border p-3 text-left transition-all ${
-                    mobileChoice === 'feishu'
-                      ? 'border-[#18181b] bg-[#fafafa] shadow-2xs ring-1 ring-[#18181b]'
-                      : 'border-[#eaecef] bg-white hover:border-[#d4d4d8]'
-                  }`}
-                >
-                  <div
-                    className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
-                      mobileChoice === 'feishu'
-                        ? 'bg-[#18181b] text-white'
-                        : 'bg-[#f4f4f5] text-[#52525b]'
-                    }`}
-                  >
-                    <Send className="h-4 w-4" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-[13px] font-semibold text-[#111827]">
-                        飞书机器人（6 步实景高亮引导）
-                      </span>
-                      <span className="rounded bg-[#f4f4f5] px-1.5 py-0.5 text-[10px] font-semibold text-[#52525b]">
-                        可选 / 锁屏强推送
-                      </span>
-                      {isFeishuVerified && (
-                        <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
-                          已验通
-                        </span>
-                      )}
-                    </div>
-                    <p className="mt-0.5 text-[11.5px] leading-snug text-[#71717a]">
-                      国内手机锁屏必达推送最强，且不依赖公网隧道即可收发文字；可单独使用，也可与 /m 手机端同时开启作为提醒通道。
-                    </p>
-                  </div>
-                </button>
+                </div>
               </div>
             </div>
 
-            {/* Mode A: /m Direct PWA Pairing Panel */}
-            {mobileChoice === 'mobile_web' && (
-              <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#fafafa]">
-                <div className="flex-1 overflow-y-auto px-6 py-5">
-                  <div className="mx-auto max-w-[1060px]">
-                    <MobilePairCard
-                      state={state}
-                      onSwitchToFeishu={() => selectMobileChoice('feishu')}
-                    />
-                  </div>
-                </div>
+            <div className="flex-1 overflow-y-auto px-6 py-5">
+              <div className="mx-auto max-w-[1060px]">
+                <MobilePairCard state={state} />
+              </div>
+            </div>
 
-                <div className="flex shrink-0 items-center justify-between border-t border-[#eaecef] bg-white px-6 py-3">
+            <div className="flex shrink-0 items-center justify-between border-t border-[#eaecef] bg-white px-6 py-3">
+              <button
+                onClick={() => goStep(4)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#e4e4e7] bg-white px-3.5 py-2 text-[12.5px] font-medium text-[#52525b] hover:bg-[#f4f4f5]"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                上一步
+              </button>
+              <div className="flex items-center gap-3">
+                {!isMobilePaired && (
                   <button
-                    onClick={() => goStep(4)}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#e4e4e7] bg-white px-3.5 py-2 text-[12.5px] font-medium text-[#52525b] hover:bg-[#f4f4f5]"
+                    onClick={() => void onComplete()}
+                    className="text-[12px] text-[#8a8f98] hover:text-[#111827]"
                   >
-                    <ArrowLeft className="h-3.5 w-3.5" />
-                    上一步
+                    稍后再扫码，先进工作台
                   </button>
-                  <div className="flex items-center gap-3">
-                    {!isMobilePaired && (
-                      <button
-                        onClick={() => void onComplete()}
-                        className="text-[12px] text-[#8a8f98] hover:text-[#111827]"
-                      >
-                        稍后再扫码，先进工作台
-                      </button>
-                    )}
-                    <button
-                      onClick={() => void onComplete()}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#18181b] px-5 py-2 text-[12.5px] font-medium text-white hover:bg-[#27272a]"
-                    >
-                      {isMobilePaired ? '手机已连上，进入 MuseDeck' : '完成配置，进入 MuseDeck'}
-                      <ChevronRight className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
+                )}
+                <button
+                  onClick={() => void onComplete()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#18181b] px-5 py-2 text-[12.5px] font-medium text-white hover:bg-[#27272a]"
+                >
+                  {isMobilePaired ? '手机已连上，进入 MuseDeck' : '完成配置，进入 MuseDeck'}
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
               </div>
-            )}
-
-            {/* Mode B: Feishu Bot Live Spotlight Visual Guide */}
-            {mobileChoice === 'feishu' && (
-              <div className="grid min-h-0 flex-1 grid-cols-12">
-                <div className="col-span-7 h-full border-r border-[#eaecef]">
-                  <EmbeddedBrowserSlot
-                    target="feishu"
-                    initialUrl="https://open.feishu.cn/app"
-                    visible={step === 5 && mobileChoice === 'feishu'}
-                    presets={[
-                      { label: '飞书开放平台', url: 'https://open.feishu.cn/app' },
-                      { label: '飞书网页版', url: 'https://www.feishu.cn/messenger/' }
-                    ]}
-                  />
-                </div>
-
-                <div className="col-span-5 flex h-full flex-col overflow-hidden bg-[#fafafa]">
-                  <div className="flex-1 space-y-3 overflow-y-auto p-4">
-                    {secretToast && (
-                      <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11.5px] font-medium text-emerald-900">
-                        {secretToast}
-                      </div>
-                    )}
-
-                    {/* Streamlined 6-Step Sequential Guide (App ID / Secret & Quick-Fill buttons are embedded directly inside Steps 1, 3, 4, 6!) */}
-                    <FeishuSetupGuide
-                      feishuConnected={isFeishuConnected}
-                      feishuVerified={isFeishuVerified}
-                      appId={appId}
-                      appSecret={appSecret}
-                      onAppIdChange={setAppId}
-                      onAppSecretChange={setAppSecret}
-                      onPasteCredential={handlePasteCredentialFromClipboard}
-                      onConnectFeishu={handleConnectFeishu}
-                      connectingFeishu={connecting}
-                      feishuStatusMessage={feishuStatus.state === 'error' ? feishuStatus.message : ''}
-                      lastPingMessage={state.feishu.lastPingMessage}
-                      onResetFeishuVerification={() => {
-                        void window.fmc.resetFeishuVerification();
-                      }}
-                      botName={botNameDraft}
-                      onBotNameChange={setBotNameDraft}
-                      liveGuide={liveGuide}
-                      onNavigateFeishuUrl={(url) => void window.fmc.navigateEmbeddedView('feishu', url)}
-                    />
-                  </div>
-
-                  <div className="flex shrink-0 items-center justify-between border-t border-[#eaecef] bg-white px-5 py-3">
-                    <button
-                      onClick={() => goStep(4)}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-[#e4e4e7] bg-white px-3.5 py-2 text-[12.5px] font-medium text-[#52525b] hover:bg-[#f4f4f5]"
-                    >
-                      <ArrowLeft className="h-3.5 w-3.5" />
-                      上一步
-                    </button>
-                    <div className="flex items-center gap-3">
-                      {!isFeishuVerified && (
-                        <button
-                          onClick={() => void onComplete()}
-                          className="text-[12px] text-[#8a8f98] hover:text-[#111827]"
-                        >
-                          稍后再配飞书，先进工作台
-                        </button>
-                      )}
-                      <button
-                        onClick={() => void onComplete()}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#18181b] px-5 py-2 text-[12.5px] font-medium text-white hover:bg-[#27272a]"
-                      >
-                        完成配置，进入 MuseDeck
-                        <ChevronRight className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
+            </div>
           </div>
         )}
       </div>

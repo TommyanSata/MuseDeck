@@ -4,7 +4,6 @@ import {
   CliUserConfig,
   DetectedCli,
   EmbeddedBrowserBounds,
-  FeishuStatusEvent,
   FmcState,
   ModelScanResult,
   ProjectGroup,
@@ -150,7 +149,7 @@ export interface FmcApi {
     projectId: string;
     agentId: string;
     prompt: string;
-    source: 'user' | 'muse' | 'feishu';
+    source: 'user' | 'muse';
     model?: string;
     repoPath?: string;
     useWorktree?: boolean;
@@ -158,15 +157,6 @@ export interface FmcApi {
   cancelTask: (taskId: string) => Promise<boolean>;
   getMuseBrief: () => Promise<string>;
 
-  getFeishuStatus: () => Promise<FeishuStatusEvent>;
-  checkFeishuSetup: (
-    appId?: string,
-    appSecret?: string
-  ) => Promise<import('./types').FeishuSetupCheckResult>;
-  connectFeishu: (appId: string, appSecret: string) => Promise<FeishuStatusEvent>;
-  disconnectFeishu: () => Promise<FeishuStatusEvent>;
-  resetFeishuVerification: () => Promise<FeishuStatusEvent>;
-  sendFeishuTest: (text: string) => Promise<boolean>;
   clearProactiveUnread: () => Promise<FmcState>;
   mutateOpenQuestion: (payload: {
     action: 'add' | 'resolve' | 'reopen' | 'delete' | 'ask_muse';
@@ -185,33 +175,6 @@ export interface FmcApi {
     status: import('./types').MuseExtensionStatus;
   }>;
   openLocalControlledBrowser: (url?: string) => Promise<{ ok: boolean; url: string }>;
-  runFeishuAutoPilot: (params?: {
-    botName?: string;
-    botDesc?: string;
-    existingAppId?: string;
-  }) => Promise<import('./types').FeishuAutoPilotResult>;
-  runMuseFeishuCoPilot: (params?: {
-    botName?: string;
-    botDesc?: string;
-  }) => Promise<{ ok: boolean; needLogin?: boolean; needTunnel?: boolean; message: string }>;
-  setFeishuSpotlightEnabled: (enabled: boolean) => Promise<boolean>;
-  syncFeishuGuideControl: (payload: {
-    activeStep?: number | null;
-    disabledSteps?: number[];
-  }) => Promise<boolean>;
-  jumpFeishuGuideStep: (
-    step: number,
-    appIdHint?: string
-  ) => Promise<{ ok: boolean; message: string }>;
-  quickFillFeishuStep: (
-    kind: 'app_info' | 'permission_json' | 'version_draft',
-    params?: { botName?: string; botDesc?: string }
-  ) => Promise<{ ok: boolean; message: string }>;
-  readClipboardCredential: () => Promise<{
-    raw: string;
-    appId?: string;
-    appSecret?: string;
-  }>;
   getWhatsNew: () => Promise<import('./types').WhatsNewInfo>;
   ackWhatsNew: () => Promise<FmcState>;
   checkAppUpdate: () => Promise<import('./types').AppUpdateCheckResult>;
@@ -231,52 +194,60 @@ export interface FmcApi {
   openExternal: (url: string) => Promise<boolean>;
 
   showEmbeddedView: (
-    target: 'feishu' | 'muse',
+    target: 'muse',
     bounds: EmbeddedBrowserBounds,
     url?: string
   ) => Promise<boolean>;
   hideEmbeddedViews: () => Promise<boolean>;
-  navigateEmbeddedView: (target: 'feishu' | 'muse', url: string) => Promise<boolean>;
-  reloadEmbeddedView: (target: 'feishu' | 'muse') => Promise<boolean>;
-  goBackEmbeddedView: (target: 'feishu' | 'muse') => Promise<boolean>;
+  navigateEmbeddedView: (target: 'muse', url: string) => Promise<boolean>;
+  reloadEmbeddedView: (target: 'muse') => Promise<boolean>;
+  goBackEmbeddedView: (target: 'muse') => Promise<boolean>;
 
   listSpaces: () => Promise<import('./types').PublishedSpaceItem[]>;
-  captureMuseSpace: (
-    sendToFeishu?: boolean
-  ) => Promise<{
+  captureMuseSpace: () => Promise<{
     ok: boolean;
     space?: import('./types').PublishedSpaceItem;
     publicUrl?: string;
     message: string;
   }>;
-  importHtmlSpace: (
-    sendToFeishu?: boolean
-  ) => Promise<{
+  importHtmlSpace: () => Promise<{
     ok: boolean;
     space?: import('./types').PublishedSpaceItem;
     publicUrl?: string;
     message: string;
   }>;
-  sendSpaceToFeishu: (
-    spaceId: string,
-    mode: 'link' | 'pdf'
-  ) => Promise<{ ok: boolean; message: string }>;
   deleteSpace: (spaceId: string) => Promise<import('./types').PublishedSpaceItem[]>;
   openMuseSpaceCard: (domId: string) => Promise<{ ok: boolean; message: string }>;
 
   listMdDocs: () => Promise<import('./types').PublishedMdDocItem[]>;
   readMdDoc: (docId: string) => Promise<{ ok: boolean; doc?: import('./types').PublishedMdDocItem; content?: string }>;
-  importMdDoc: (sendToFeishu?: boolean) => Promise<{
+  importMdDoc: () => Promise<{
     ok: boolean;
     doc?: import('./types').PublishedMdDocItem;
     message: string;
   }>;
-  sendMdDocToFeishu: (
-    docId: string,
-    mode?: 'file' | 'text'
-  ) => Promise<{ ok: boolean; message: string }>;
   deleteMdDoc: (docId: string) => Promise<import('./types').PublishedMdDocItem[]>;
   openMuseMdCard: (domId: string) => Promise<{ ok: boolean; message: string }>;
+
+  listPodcasts: () => Promise<import('./types').PublishedPodcastItem[]>;
+  captureMusePodcast: (opts?: {
+    domId?: string;
+    title?: string;
+    coverUrl?: string;
+    durationText?: string;
+  }) => Promise<{
+    ok: boolean;
+    podcast?: import('./types').PublishedPodcastItem;
+    message: string;
+  }>;
+  importAudioPodcast: () => Promise<{
+    ok: boolean;
+    podcast?: import('./types').PublishedPodcastItem;
+    message: string;
+  }>;
+  deletePodcast: (podcastId: string) => Promise<import('./types').PublishedPodcastItem[]>;
+  openMusePodcastCard: (domId: string) => Promise<{ ok: boolean; message: string }>;
+  savePodcastToDisk: (podcastId: string) => Promise<{ ok: boolean; path?: string; message: string }>;
 
   getMobilePairingInfo: (options?: {
     regenerate?: boolean;
@@ -294,6 +265,141 @@ export interface FmcApi {
     agentId: string;
     instruction?: string;
   }) => Promise<{ ok: boolean; message: string; stagedPath?: string; taskId?: string }>;
+
+  orgProposeTeam: (params: {
+    taskPrompt: string;
+    sourceGroupId?: string;
+    groupAction?: 'create_new' | 'use_existing';
+    targetGroupName?: string;
+    targetGroupId?: string;
+    repoPath?: string;
+  }) => Promise<{
+    proposal: import('./types').OrgRosterProposal;
+    groupMessage?: import('./types').OrgChatMessage;
+    state: FmcState;
+  }>;
+  orgConfirmRoster: (input: {
+    proposalId: string;
+    sourceGroupId?: string;
+    messageId?: string;
+    groupAction?: 'create_new' | 'use_existing';
+    targetGroupName: string;
+    targetGroupId?: string;
+    repoPath?: string;
+    members: import('./types').OrgProposedMember[];
+  }) => Promise<{
+    group: import('./types').OrgChatGroup;
+    members: import('./types').OrgMember[];
+    state: FmcState;
+  }>;
+  orgCancelPendingProposal: () => Promise<FmcState>;
+  orgSendGroupMessage: (params: {
+    groupId: string;
+    content: string;
+    replyToMessageId?: string;
+    sharedFileIds?: string[];
+  }) => Promise<{ message: import('./types').OrgChatMessage; state: FmcState }>;
+  orgCreateProjectGroup: (input: {
+    name: string;
+    description?: string;
+    repoPath?: string;
+    memberIds?: string[];
+  }) => Promise<{ group: import('./types').OrgChatGroup; state: FmcState }>;
+  orgDeleteGroup: (groupId: string) => Promise<FmcState>;
+  orgCreateDepartment: (input: {
+    name: string;
+    description: string;
+    leadMode: import('./types').OrgDepartmentLeadMode;
+    leadCliId?: string;
+    leadModel?: string;
+    leadNickname?: string;
+    employees: Array<{
+      nickname: string;
+      cliId: string;
+      model: string;
+      persona: string;
+      reasoningEffort?: import('./types').ReasoningEffort;
+    }>;
+  }) => Promise<{
+    department: import('./types').OrgDepartment;
+    group: import('./types').OrgChatGroup;
+    state: FmcState;
+  }>;
+  orgDeleteDepartment: (deptId: string) => Promise<FmcState>;
+  orgUpdateMember: (
+    memberId: string,
+    patch: Partial<
+      Pick<
+        import('./types').OrgMember,
+        'nickname' | 'cliId' | 'model' | 'reasoningEffort' | 'persona' | 'departmentId' | 'isDepartmentLead'
+      >
+    >
+  ) => Promise<{ member: import('./types').OrgMember | null; state: FmcState }>;
+  orgAddMemberToGroup: (
+    groupId: string,
+    params: {
+      memberId?: string;
+      cliId?: string;
+      nickname?: string;
+      model?: string;
+      reasoningEffort?: import('./types').ReasoningEffort;
+      persona?: string;
+      makeDepartmentLead?: boolean;
+    }
+  ) => Promise<{ group: import('./types').OrgChatGroup; member: import('./types').OrgMember; state: FmcState }>;
+  orgRemoveMemberFromGroup: (
+    groupId: string,
+    memberId: string
+  ) => Promise<{ group: import('./types').OrgChatGroup; state: FmcState }>;
+  orgSendMemberProcessMessage: (params: {
+    memberId: string;
+    projectId?: string;
+    groupId?: string;
+    sessionId?: string;
+    content: string;
+    useWorktree?: boolean;
+  }) => Promise<{ task: unknown; dmGroup: import('./types').OrgChatGroup; state: FmcState }>;
+  orgOpenMemberDm: (memberId: string) => Promise<{ group: import('./types').OrgChatGroup; state: FmcState }>;
+  orgSetDecisionMode: (mode: import('./types').OrgDecisionMode) => Promise<FmcState>;
+  orgShareFileToGroup: (params: {
+    groupId: string;
+    kind: import('./types').OrgSharedFile['kind'];
+    title: string;
+    filePath: string;
+    summary?: string;
+    spaceId?: string;
+    docId?: string;
+  }) => Promise<{ file: import('./types').OrgSharedFile; state: FmcState }>;
+  orgReadSharedFile: (fileId: string) => Promise<{
+    ok: boolean;
+    content?: string;
+    file?: import('./types').OrgSharedFile;
+  }>;
+  orgGetMemberTasks: (memberId: string) => Promise<
+    Array<{
+      taskId: string;
+      projectId: string;
+      agentId: string;
+      model: string;
+      status: 'running' | 'done' | 'error' | 'cancelled';
+      output: string;
+      cwd?: string;
+      prompt?: string;
+      diffStat?: string;
+      changedFiles?: Array<{ path: string; relPath: string; sizeBytes: number; kind: string }>;
+      reportPath?: string;
+      startedAt: string;
+      finishedAt?: string;
+      exitCode?: number | null;
+    }>
+  >;
+  openPopoutWindow: (req: {
+    kind: 'group' | 'member' | 'muse';
+    groupId?: string;
+    memberId?: string;
+    projectId?: string;
+    title?: string;
+  }) => Promise<{ ok: boolean; windowKey: string }>;
 
   onEvent: (channel: string, cb: (payload: unknown) => void) => () => void;
 }
