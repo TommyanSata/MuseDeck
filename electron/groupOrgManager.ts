@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { CliRunner, RunningTaskInfo } from './cliRunner';
 import { CLI_REGISTRY, DetectedCli, scanLocalClis } from './cliScanner';
+import { buildPortableHandoff } from './handoffBuilder';
 import { MdDocManager, SpaceManager } from './spaceManager';
 import {
   FmcStore,
@@ -1127,8 +1128,20 @@ export class GroupOrgManager {
 
     const cwd = group.repoPath || this.store.getState().projects[0]?.repoPath || process.cwd();
     const ctxPrefix = this.packGroupContext(cwd, group, params.sharedFileIds);
+    const curState = this.store.getState();
+    const handoff = buildPortableHandoff({
+      groupName: group.name,
+      targetMemberName: memberDisp,
+      targetCliId: member.cliId || 'codex',
+      newPrompt: params.prompt,
+      groupMessages: (curState.orgMessages || []).filter((m) => m.groupId === group.id).slice(-24),
+      projectMessages: (curState.messages || [])
+        .filter((m) => m.projectId === (group.projectId || 'proj-default'))
+        .slice(-24)
+    });
     const fullPrompt = [
       ctxPrefix,
+      handoff.prefix,
       `[群聊角色] ${memberDisp}`,
       member.persona ? `[岗位职责] ${member.persona}` : '',
       params.prompt

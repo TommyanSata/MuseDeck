@@ -45,27 +45,27 @@ export const BridgeView: React.FC<BridgeViewProps> = ({ state }) => {
   };
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-white">
+    <div className="flex h-full flex-col overflow-hidden bg-[#f8f9fb]">
       {/* Slim Top Header */}
-      <header className="flex h-11 shrink-0 items-center justify-between border-b border-[#eaecef] bg-white px-5">
-        <h2 className="text-[13.5px] font-semibold text-[#111827]">手机直连 (/m) & 公网桥接</h2>
+      <header className="flex h-12 shrink-0 items-center justify-between border-b border-[#e5e7ee] bg-white/95 px-5 backdrop-blur-md">
+        <h2 className="text-[13.5px] font-semibold tracking-[-0.01em] text-[#0f172a]">手机直连 (/m) & 公网桥接</h2>
         <div className="flex items-center gap-2 text-[11.5px]">
-          <span className="inline-flex items-center gap-1.5 rounded-md bg-[#f4f4f5] px-2 py-0.5 font-medium text-[#52525b]">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#e2e5ec] bg-[#f8f9fb] px-2.5 py-0.5 font-medium text-[#475569]">
             <span
               className={`h-1.5 w-1.5 rounded-full ${
-                (state.mobile?.pairedDevices?.length || 0) > 0 ? 'bg-emerald-500' : 'bg-[#a1a1aa]'
+                (state.mobile?.pairedDevices?.length || 0) > 0 ? 'bg-emerald-500' : 'bg-[#94a3b8]'
               }`}
             />
             手机 /m {(state.mobile?.pairedDevices?.length || 0) > 0 ? `已绑 ${state.mobile?.pairedDevices?.length} 台` : '待扫码'}
           </span>
-          <span className="inline-flex items-center gap-1.5 rounded-md bg-[#f4f4f5] px-2 py-0.5 font-medium text-[#52525b]">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#e2e5ec] bg-[#f8f9fb] px-2.5 py-0.5 font-medium text-[#475569]">
             <span
               className={`h-1.5 w-1.5 rounded-full ${
                 tunnelStatus.state === 'running' || state.controlApi.preferredTunnelMode === 'custom'
                   ? 'bg-emerald-500'
                   : tunnelStatus.state === 'starting'
                     ? 'animate-pulse bg-amber-400'
-                    : 'bg-[#a1a1aa]'
+                    : 'bg-[#94a3b8]'
               }`}
             />
             {state.controlApi.preferredTunnelMode === 'custom'
@@ -86,8 +86,8 @@ export const BridgeView: React.FC<BridgeViewProps> = ({ state }) => {
           <div className="col-span-12 space-y-5 lg:col-span-5">
             <MobilePairCard state={state} compact />
 
-            <section className="rounded-2xl border border-[#eaecef] bg-white p-5">
-              <h3 className="mb-3.5 text-[13.5px] font-semibold text-[#111827]">
+            <section className="rounded-2xl border border-[#e5e7ee] bg-white p-5 shadow-card">
+              <h3 className="mb-3.5 text-[13.5px] font-semibold text-[#0f172a]">
                 公网接入方式与本地控制 API（内置隧道 / 自有服务器 SSH / 自建反代）
               </h3>
               <PublicAccessPanel
@@ -102,26 +102,26 @@ export const BridgeView: React.FC<BridgeViewProps> = ({ state }) => {
           </div>
 
           {/* Right Column: MUSE_BRIEF.md */}
-          <section className="col-span-12 flex flex-col rounded-2xl border border-[#eaecef] bg-white p-5 lg:col-span-7">
+          <section className="col-span-12 flex flex-col rounded-2xl border border-[#e5e7ee] bg-white p-5 shadow-card lg:col-span-7">
             <div className="mb-3.5 flex items-center justify-between gap-3">
               <div>
-                <h3 className="text-[13.5px] font-semibold text-[#111827]">
+                <h3 className="text-[13.5px] font-semibold text-[#0f172a]">
                   Muse 监督接入协议（MUSE_BRIEF.md）
                 </h3>
-                <p className="mt-0.5 text-[11.5px] text-[#71717a]">
+                <p className="mt-0.5 text-[11.5px] text-[#64748b]">
                   复制发给 Muse 总管，即可让 Muse 读取项目组、按需建组并监督所有已启用 CLI。
                 </p>
               </div>
               <button
                 onClick={() => void copy('brief', briefText)}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[#18181b] px-3.5 py-2 text-[12px] font-medium text-white transition-colors hover:bg-[#27272a]"
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[#0f172a] px-3.5 py-2 text-[12px] font-medium text-white shadow-2xs transition-colors hover:bg-[#1e293b]"
               >
                 {copied === 'brief' ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                 {copied === 'brief' ? '已复制' : '复制全文'}
               </button>
             </div>
 
-            <pre className="min-h-[420px] flex-1 overflow-auto whitespace-pre-wrap rounded-xl border border-[#f1f1f3] bg-[#fafafa] p-4 font-mono text-[11.5px] leading-relaxed text-[#27272a]">
+            <pre className="min-h-[420px] flex-1 overflow-auto whitespace-pre-wrap rounded-xl border border-[#eef0f4] bg-[#f8f9fb] p-4 font-mono text-[11.5px] leading-relaxed text-[#334155]">
               {briefText || '正在生成协议...'}
             </pre>
           </section>

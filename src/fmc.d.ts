@@ -401,6 +401,47 @@ export interface FmcApi {
     title?: string;
   }) => Promise<{ ok: boolean; windowKey: string }>;
 
+  getSystemHealth: () => Promise<import('./types').SystemHealthStatus | null>;
+  runAiTriage: (opts?: { agentId?: string; symptom?: string }) => Promise<{
+    ok: boolean;
+    message?: string;
+    memberId?: string;
+    taskId?: string;
+    state?: FmcState;
+  }>;
+  listCheckpoints: (filter?: {
+    projectId?: string;
+    agentId?: string;
+  }) => Promise<import('./types').GitCheckpointRecord[]>;
+  getCheckpointDiff: (params: {
+    cwd?: string;
+    mode: 'turn' | 'uncommitted' | 'branch';
+    taskId?: string;
+  }) => Promise<{
+    ok: boolean;
+    files: import('./types').ParsedDiffFile[];
+    summary: string;
+    checkpoint?: import('./types').GitCheckpointRecord;
+    error?: string;
+  }>;
+  revertCheckpoint: (taskId: string) => Promise<{
+    ok: boolean;
+    message: string;
+    checkpoint?: import('./types').GitCheckpointRecord;
+  }>;
+  saveAcpAgent: (input: {
+    id?: string;
+    name: string;
+    command: string;
+    args: string[];
+    env?: Record<string, string>;
+    badgeColor?: string;
+  }) => Promise<{ id: string; state: FmcState }>;
+  deleteAcpAgent: (id: string) => Promise<FmcState>;
+  createGuestLink: (groupId: string) => Promise<import('./types').GuestShareLinkInfo>;
+  getGuestLink: (groupId: string) => Promise<import('./types').GuestShareLinkInfo | null>;
+  revokeGuestLink: (groupId: string) => Promise<boolean>;
+
   onEvent: (channel: string, cb: (payload: unknown) => void) => () => void;
 }
 

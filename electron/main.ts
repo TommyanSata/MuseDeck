@@ -27,6 +27,7 @@ import {
   launchMuseExtensionHost,
   LocalBrowserController
 } from './browserAutoPilot';
+import { CheckpointManager } from './checkpointManager';
 import { CliRunner, DispatchRequest, RunningTaskInfo } from './cliRunner';
 import {
   checkCliUpdates,
@@ -38,6 +39,7 @@ import {
 } from './cliScanner';
 import { buildMuseBrief, ControlServer, isWithinQuietHours } from './controlServer';
 import { GroupOrgManager } from './groupOrgManager';
+import { KeepAwakeManager } from './keepAwake';
 import { QuotaManager } from './quotaManager';
 import {
   buildMuseRoleRecommendationPrompt,
@@ -81,6 +83,8 @@ let spaces: SpaceManager;
 let mdDocs: MdDocManager;
 let podcasts: PodcastManager;
 let groupOrg: GroupOrgManager;
+let checkpoints: CheckpointManager;
+let keepAwake: KeepAwakeManager;
 let localBrowser: LocalBrowserController;
 let cachedClis: DetectedCli[] | null = null;
 
@@ -5041,6 +5045,9 @@ async function readMuseMessagesInternal(): Promise<{
         // ignore if unsupported in dev environment
       }
     }
+    if (typeof patch.keepAwakeOnTunnel === 'boolean') {
+      keepAwake?.setKeepAwakeOnTunnel(patch.keepAwakeOnTunnel);
+    }
     broadcast('state:changed', st);
     return st;
   });
@@ -5208,6 +5215,166 @@ async function readMuseMessagesInternal(): Promise<{
       }
     ) => openPopoutWindow(req)
   );
+
+  // ---- T3 Code Inspired Control Plane IPCs: KeepAwake/Health, Git Checkpoints, Custom ACP, Guest Links, AI Self-Triage ----
+  ipcMain.handle('system:getHealth', () => keepAwake?.pollHealth() || null);
+
+  ipcMain.handle('system:runTriage', async (_ev, opts?: { agentId?: string; symptom?: string }) => {
+    const st = store.getState();
+    const clis = await scanLocalClis(st);
+    const chosenCli =
+      (opts?.agentId ? clis.find((c) => c.id === opts.agentId && c.installed) : undefined) ||
+      clis.find((c) => c.installed && c.config.enabled) ||
+      clis.find((c) => c.installed);
+    if (!chosenCli) {
+      return { ok: false, message: '本机尚未安装可用的 CLI（Codex / Claude / Antigravity），请先在「应用 / CLI 雷达」安装。' };
+    }
+
+    const health = keepAwake?.pollHealth();
+    const tStatus = tunnel?.getStatus();
+    const recentErrors = (st.messages || [])
+      .filter((m) => m.status === 'error' || m.role === 'error')
+      .slice(-5)
+      .map((m) => `- [${m.agentId || m.source} @ ${m.createdAt}] ${(m.content || '').replace(/\s+/g, ' ').slice(0, 220)}`);
+    const cliSummary = clis
+      .filter((c) => c.installed || c.config.enabled)
+      .map((c) => `- ${c.name} (${c.id}): installed=${c.installed}, enabled=${c.config.enabled}, ver=${c.version || 'n/a'}, model=${c.config.defaultModel || 'default'}`);
+
+    const triagePrompt = [
+      '【MuseDeck 一键 AI 排障自检 (Triage)】',
+      '请作为诊断工程师，先分析以下脱敏运行快照并定位潜在根因，给用户清晰的分步排查与修复建议（在用户明确确认前，不要直接修改代码或重启服务）：',
+      opts?.symptom ? `\n用户反馈现象：${opts.symptom}` : '',
+      `\n1. 运行环境：MuseDeck v${app.getVersion()} · ${process.platform}/${process.arch} · Node ${process.versions.node}`,
+      `2. 主机健康：可用内存 ${health?.freeMemMb ?? '?'} MB / ${health?.totalMemMb ?? '?'} MB，剩余磁盘 ${health?.freeDiskGb ?? '?'} GB，防休眠=${health?.keepAwakeActive ? health.keepAwakeReason : '未激活'}`,
+      `3. 隧道与手机直连：state=${tStatus?.state || 'stopped'}，mode=${tStatus?.mode || st.controlApi.preferredTunnelMode || 'tailscale'}，已配对手机=${st.mobile?.pairedDevices?.length || 0} 台`,
+      `4. 本地 CLI 引擎状态：\n${cliSummary.join('\n') || '- 无'}`,
+      `5. 最近报错记录：\n${recentErrors.join('\n') || '- 无近期报错'}`
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    groupOrg?.syncProjectsAndMembers(true);
+    const updatedSt = store.getState();
+    const targetMember =
+      (updatedSt.orgMembers || []).find((m) => m.kind === 'cli' && m.cliId === chosenCli.id) ||
+      (updatedSt.orgMembers || []).find((m) => m.kind === 'cli');
+    if (!targetMember) {
+      return { ok: false, message: '未找到可用的 CLI 成员节点' };
+    }
+
+    const res = await groupOrg.sendMemberProcessMessage({
+      memberId: targetMember.id,
+      projectId: 'proj-default',
+      groupId: 'ogrp-proj-default',
+      content: triagePrompt,
+      useWorktree: false
+    });
+    openPopoutWindow({
+      kind: 'member',
+      memberId: targetMember.id,
+      projectId: 'proj-default',
+      groupId: 'ogrp-proj-default',
+      title: `AI 排障自检 · ${chosenCli.name}`
+    });
+    return { ok: true, memberId: targetMember.id, taskId: res.task.taskId, state: store.getState() };
+  });
+
+  ipcMain.handle('checkpoint:list', (_ev, filter?: { projectId?: string; agentId?: string }) =>
+    checkpoints ? checkpoints.listCheckpoints(filter) : []
+  );
+  ipcMain.handle(
+    'checkpoint:diff',
+    async (_ev, params: { cwd?: string; mode: 'turn' | 'uncommitted' | 'branch'; taskId?: string }) =>
+      checkpoints
+        ? checkpoints.getDiff(params)
+        : { ok: false, files: [], summary: '', error: 'Checkpoint manager not initialized' }
+  );
+  ipcMain.handle('checkpoint:revert', async (_ev, taskId: string) =>
+    checkpoints ? checkpoints.revertCheckpoint(taskId) : { ok: false, message: 'Checkpoint manager not initialized' }
+  );
+
+  ipcMain.handle(
+    'acp:saveAgent',
+    (
+      _ev,
+      input: {
+        id?: string;
+        name: string;
+        command: string;
+        args: string[];
+        env?: Record<string, string>;
+        badgeColor?: string;
+      }
+    ) => {
+      const now = new Date().toISOString();
+      const id =
+        (input.id || '').trim() ||
+        `acp-${input.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 18) || 'custom'}-${crypto.randomBytes(2).toString('hex')}`;
+      store.update((s) => {
+        const list = [...(s.customAcpAgents || [])];
+        const nextItem = {
+          id,
+          name: input.name.trim(),
+          command: input.command.trim(),
+          args: (input.args || []).map((x) => x.trim()).filter(Boolean),
+          env: input.env,
+          badgeColor: input.badgeColor || '#0ea5e9',
+          createdAt: now
+        };
+        const idx = list.findIndex((a) => a.id === id);
+        if (idx >= 0) list[idx] = nextItem;
+        else list.push(nextItem);
+        s.customAcpAgents = list;
+        if (!s.cliConfigs[id]) {
+          s.cliConfigs[id] = {
+            enabled: true,
+            authMode: 'oauth',
+            apiKey: '',
+            baseUrl: '',
+            defaultModel: 'acp-default',
+            extraArgs: ''
+          };
+        }
+      });
+      cachedClis = null;
+      groupOrg?.syncProjectsAndMembers(true);
+      const st = store.getState();
+      broadcast('state:changed', st);
+      return { id, state: st };
+    }
+  );
+
+  ipcMain.handle('acp:deleteAgent', (_ev, id: string) => {
+    store.update((s) => {
+      s.customAcpAgents = (s.customAcpAgents || []).filter((a) => a.id !== id);
+      delete s.cliConfigs[id];
+    });
+    cachedClis = null;
+    const st = store.getState();
+    broadcast('state:changed', st);
+    return st;
+  });
+
+  const formatGuestInfo = (rec: { token: string; groupId: string; groupName: string; createdAt: string; expiresAt: string }) => {
+    const st = store.getState();
+    const port = st.controlApi.port || 18787;
+    const base = (tunnel?.getStatus().url || st.controlApi.tunnelUrl || '').trim().replace(/\/+$/, '');
+    const localUrl = `http://127.0.0.1:${port}/g/${encodeURIComponent(rec.token)}`;
+    const url = base ? `${base}/g/${encodeURIComponent(rec.token)}` : localUrl;
+    return { ...rec, url, localUrl };
+  };
+
+  ipcMain.handle('guest:createLink', (_ev, groupId: string) => {
+    const rec = controlServer.guestShare.createLink(store, groupId);
+    return formatGuestInfo(rec);
+  });
+  ipcMain.handle('guest:getLink', (_ev, groupId: string) => {
+    const rec = controlServer.guestShare.getForGroup(groupId);
+    return rec ? formatGuestInfo(rec) : null;
+  });
+  ipcMain.handle('guest:revokeLink', (_ev, groupId: string) => {
+    return controlServer.guestShare.revokeForGroup(groupId) > 0;
+  });
 }
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -5221,8 +5388,20 @@ if (!gotSingleInstanceLock) {
 
 app.whenReady().then(async () => {
   store = new FmcStore();
+  checkpoints = new CheckpointManager();
+  keepAwake = new KeepAwakeManager({
+    keepAwakeOnTunnel: store.getState().settings?.keepAwakeOnTunnel !== false,
+    onChange: (health) => broadcast('system:health', health)
+  });
+  keepAwake.start();
+
   runner = new CliRunner(store, (event, payload) => {
     broadcast(event, payload);
+    // Delta streaming fast-path: NEVER serialize & broadcast entire state.json on every cli:chunk!
+    if (event === 'cli:chunk') {
+      return;
+    }
+    keepAwake?.setActiveTaskCount(runner.getActiveTaskCount());
     broadcast('state:changed', store.getState());
     if (event === 'task:finished') {
       const doneTask = payload as RunningTaskInfo;
@@ -5317,7 +5496,9 @@ app.whenReady().then(async () => {
       broadcast('podcasts:updated', enrichPodcastsList());
     }
   );
+  runner.setCheckpointManager(checkpoints);
   controlServer.setGroupOrg(groupOrg);
+  controlServer.setCheckpoints(checkpoints);
   controlServer.setMobileHooks({
     getChatMessages: async (forceRead) => {
       if (forceRead && readMuseMessagesBridge) {
@@ -5398,6 +5579,7 @@ app.whenReady().then(async () => {
     store,
     (status) => {
       broadcast('tunnel:status', status);
+      keepAwake?.setTunnelRunning(status.state === 'running');
       if (status.state === 'running') {
         localBrowser?.closeTailscaleWindowSoon();
         if (status.url && status.url !== lastPushedTunnelUrl) {
@@ -5479,6 +5661,7 @@ app.on('before-quit', () => {
   }
   popoutWindows.clear();
   benchmarks?.stop();
+  keepAwake?.stop();
   localBrowser?.destroyAll();
   tunnel?.stop();
   controlServer?.stop();

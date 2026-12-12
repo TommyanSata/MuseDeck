@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { DetectedCli, FmcState, OrgMember, ReasoningEffort } from '../types';
 import { CliBrandIcon } from './CliBrandIcon';
+import { DiffReviewPanel } from './DiffReviewPanel';
 import { formatOrgMemberDisplay, OrgMemberAvatar } from './OrgAvatar';
 import { cleanCliReply } from './WorkspaceView';
 
@@ -51,7 +52,7 @@ export const MemberProcessWindow: React.FC<MemberProcessWindowProps> = ({
   const project =
     (state.projects || []).find((p) => p.id === resolvedProjectId) || state.projects?.[0];
 
-  const [tab, setTab] = useState<'process' | 'tasks' | 'role'>('process');
+  const [tab, setTab] = useState<'process' | 'diff' | 'tasks' | 'role'>('process');
   const [activeSessionId, setActiveSessionId] = useState<string>('');
   const [showSessionMenu, setShowSessionMenu] = useState(false);
   const [prompt, setPrompt] = useState('');
@@ -226,40 +227,46 @@ export const MemberProcessWindow: React.FC<MemberProcessWindowProps> = ({
   };
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-white text-[#111827]">
+    <div className="flex h-screen flex-col overflow-hidden bg-[#f8f9fb] text-[#0f172a]">
       {/* Window Header */}
-      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[#eaecef] bg-[#fafafa] px-4 py-3">
+      <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[#e5e7ee] bg-white/95 px-4 py-3 backdrop-blur-md">
         <div className="flex min-w-0 items-center gap-3">
           <OrgMemberAvatar member={member} muse={state.muse} clis={clis} size="md" />
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <h1 className="truncate text-[14px] font-bold text-[#111827]">
+              <h1 className="truncate text-[14.5px] font-bold tracking-tight text-[#0f172a]">
                 {formatOrgMemberDisplay(member)}
               </h1>
               <span
-                className={`shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
+                className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
                   member.status === 'busy'
-                    ? 'bg-red-50 text-red-700'
+                    ? 'bg-red-50 text-red-600 ring-1 ring-red-200/70'
                     : member.status === 'error'
-                      ? 'bg-amber-50 text-amber-700'
-                      : 'bg-emerald-50 text-emerald-700'
+                      ? 'bg-amber-50 text-amber-700 ring-1 ring-amber-200/70'
+                      : 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/70'
                 }`}
               >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    member.status === 'busy'
+                      ? 'animate-pulse bg-red-500'
+                      : member.status === 'error'
+                        ? 'bg-amber-500'
+                        : 'bg-emerald-500'
+                  }`}
+                />
                 {member.status === 'busy' ? '繁忙执行中' : member.status === 'error' ? '上次异常' : '休闲待命'}
               </span>
             </div>
-            <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[#71717a]">
-              <span className="inline-flex items-center gap-1 truncate">
-                <FolderOpen className="h-3 w-3 shrink-0" />
+            <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[#64748b]">
+              <span className="inline-flex items-center gap-1 truncate rounded-md bg-[#f1f5f9] px-1.5 py-0.2 font-medium text-[#334155]">
+                <FolderOpen className="h-3 w-3 shrink-0 text-indigo-500" />
                 {project?.name || '默认总控台'}
               </span>
               {project?.repoPath && (
-                <>
-                  <span>·</span>
-                  <span className="max-w-[260px] truncate font-mono text-[10.5px] text-[#8a8f98]">
-                    {project.repoPath}
-                  </span>
-                </>
+                <span className="max-w-[260px] truncate font-mono text-[10.5px] text-[#94a3b8]">
+                  {project.repoPath}
+                </span>
               )}
             </div>
           </div>
@@ -343,37 +350,53 @@ export const MemberProcessWindow: React.FC<MemberProcessWindowProps> = ({
       </header>
 
       {/* Sub-Tabs */}
-      <div className="flex shrink-0 items-center justify-between border-b border-[#eaecef] bg-white px-4 pt-2 text-[12px] font-semibold">
+      <div className="flex shrink-0 items-center justify-between border-b border-[#e5e7ee] bg-white px-4 pt-2 text-[12px] font-semibold">
         <div className="flex items-center gap-5">
           <button
             type="button"
             onClick={() => setTab('process')}
-            className={`inline-flex items-center gap-1.5 border-b-2 pb-2 transition-colors ${
-              tab === 'process' ? 'border-[#18181b] text-[#111827]' : 'border-transparent text-[#71717a] hover:text-[#18181b]'
+            className={`inline-flex items-center gap-1.5 border-b-2 pb-2.5 transition-colors ${
+              tab === 'process' ? 'border-[#0f172a] text-[#0f172a]' : 'border-transparent text-[#64748b] hover:text-[#0f172a]'
             }`}
           >
             <Terminal className="h-3.5 w-3.5" />
-            分析过程与对话 ({threadMessages.length})
+            <span>分析过程与对话</span>
+            <span className="rounded-md bg-[#f1f5f9] px-1.5 py-0.2 text-[10px] font-semibold text-[#475569] tabular-nums">
+              {threadMessages.length}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('diff')}
+            className={`inline-flex items-center gap-1.5 border-b-2 pb-2.5 transition-colors ${
+              tab === 'diff' ? 'border-[#0f172a] text-[#0f172a]' : 'border-transparent text-[#64748b] hover:text-[#0f172a]'
+            }`}
+          >
+            <GitBranch className="h-3.5 w-3.5" />
+            Diff & 快照回退
           </button>
           <button
             type="button"
             onClick={() => setTab('tasks')}
-            className={`inline-flex items-center gap-1.5 border-b-2 pb-2 transition-colors ${
-              tab === 'tasks' ? 'border-[#18181b] text-[#111827]' : 'border-transparent text-[#71717a] hover:text-[#18181b]'
+            className={`inline-flex items-center gap-1.5 border-b-2 pb-2.5 transition-colors ${
+              tab === 'tasks' ? 'border-[#0f172a] text-[#0f172a]' : 'border-transparent text-[#64748b] hover:text-[#0f172a]'
             }`}
           >
             <Activity className="h-3.5 w-3.5" />
-            任务流 & Diff ({tasks.length})
+            <span>任务流</span>
+            <span className="rounded-md bg-[#f1f5f9] px-1.5 py-0.2 text-[10px] font-semibold text-[#475569] tabular-nums">
+              {tasks.length}
+            </span>
           </button>
           <button
             type="button"
             onClick={() => setTab('role')}
-            className={`inline-flex items-center gap-1.5 border-b-2 pb-2 transition-colors ${
-              tab === 'role' ? 'border-[#18181b] text-[#111827]' : 'border-transparent text-[#71717a] hover:text-[#18181b]'
+            className={`inline-flex items-center gap-1.5 border-b-2 pb-2.5 transition-colors ${
+              tab === 'role' ? 'border-[#0f172a] text-[#0f172a]' : 'border-transparent text-[#64748b] hover:text-[#0f172a]'
             }`}
           >
             <Sliders className="h-3.5 w-3.5" />
-            角色与模型设置
+            角色与模型
           </button>
         </div>
 
@@ -565,9 +588,9 @@ export const MemberProcessWindow: React.FC<MemberProcessWindowProps> = ({
           {member.kind === 'cli' && (
             <form
               onSubmit={(e) => void handleSendDirect(e)}
-              className="shrink-0 border-t border-[#eaecef] bg-white px-4 py-3"
+              className="shrink-0 bg-gradient-to-t from-[#f8f9fb] via-[#f8f9fb] to-transparent px-4 pt-2 pb-4"
             >
-              <div className="rounded-2xl border border-[#e4e4e7] bg-[#fafafa] focus-within:border-[#18181b] focus-within:bg-white transition-colors">
+              <div className="rounded-2xl border border-[#dce0e8] bg-white shadow-composer transition-all focus-within:border-[#0f172a] focus-within:shadow-composer-focus">
                 <textarea
                   rows={2}
                   value={prompt}
@@ -579,20 +602,20 @@ export const MemberProcessWindow: React.FC<MemberProcessWindowProps> = ({
                     }
                   }}
                   placeholder={`直接向 ${member.nickname} 补充要求或追问（Enter 发送，Shift+Enter 换行）...`}
-                  className="w-full resize-none bg-transparent px-3.5 pt-2.5 pb-1 text-[13px] text-[#111827] placeholder:text-[#a1a1aa] focus:outline-none"
+                  className="w-full resize-none bg-transparent px-4 pt-3 pb-1 text-[13px] text-[#0f172a] placeholder:text-[#94a3b8] focus:outline-none"
                 />
-                <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2">
-                  <div className="flex items-center gap-2 text-[11px] text-[#71717a]">
-                    <label className="inline-flex cursor-pointer items-center gap-1 select-none">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 pb-2.5">
+                  <div className="flex items-center gap-2 text-[11px] text-[#64748b]">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 select-none">
                       <input
                         type="checkbox"
                         checked={useWorktree}
                         onChange={(e) => setUseWorktree(e.target.checked)}
-                        className="rounded border-[#d4d4d8]"
+                        className="rounded border-[#cbd5e1] accent-[#0f172a]"
                       />
                       <span>Worktree 隔离</span>
                     </label>
-                    <span className="text-[#d4d4d8]">|</span>
+                    <span className="text-[#cbd5e1]">·</span>
                     <span className="truncate">
                       {hasDmHistory
                         ? '已同步至左侧「私聊」'
@@ -602,7 +625,7 @@ export const MemberProcessWindow: React.FC<MemberProcessWindowProps> = ({
                   <button
                     type="submit"
                     disabled={!prompt.trim() || sending}
-                    className="inline-flex items-center gap-1 rounded-xl bg-[#18181b] px-3 py-1.5 text-[12px] font-semibold text-white hover:bg-[#27272a] disabled:opacity-40"
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#0f172a] px-3.5 py-1.5 text-[12px] font-semibold text-white shadow-2xs transition-colors hover:bg-[#1e293b] disabled:opacity-35"
                   >
                     {sending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ArrowUp className="h-3.5 w-3.5" />}
                     发送
@@ -614,7 +637,32 @@ export const MemberProcessWindow: React.FC<MemberProcessWindowProps> = ({
         </>
       )}
 
-      {/* Tab 2: Structured Tasks & Diff */}
+      {/* Tab 2: Visual Diff & Hidden Git Checkpoints + Inline Review Comments */}
+      {tab === 'diff' && (
+        <DiffReviewPanel
+          projectId={project?.id}
+          agentId={memberCliId}
+          cwd={project?.repoPath}
+          onSendReviewComments={
+            member.kind === 'cli'
+              ? async (compiledPrompt) => {
+                  const res = await window.fmc.orgSendMemberProcessMessage({
+                    memberId: member.id,
+                    projectId: project?.id,
+                    groupId,
+                    sessionId: activeSessionId || undefined,
+                    content: compiledPrompt,
+                    useWorktree
+                  });
+                  onStateChange(res.state);
+                  setTab('process');
+                }
+              : undefined
+          }
+        />
+      )}
+
+      {/* Tab 3: Structured Tasks & Diff */}
       {tab === 'tasks' && (
         <div className="flex min-h-0 flex-1">
           <div className="w-56 shrink-0 overflow-y-auto border-r border-[#eaecef] bg-[#fafafa] p-2.5 space-y-1.5">

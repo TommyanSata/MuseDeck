@@ -1,4 +1,7 @@
 import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { app } from 'electron';
 import { DispatchRequest, RunningTaskInfo, TaskChangedFile } from './cliRunner';
 import { QuotaManager } from './quotaManager';
 import { formatPresetCliSummary, matchCustomPresetByTask } from './roleRecommender';
@@ -145,6 +148,7 @@ export class WorkflowManager {
   private redispatchTask?: (req: DispatchRequest) => Promise<RunningTaskInfo>;
 
   private run: WorkflowRunState;
+  private readonly statePath: string;
   private batchResults: CompletedBatchItem[] = [];
   private taskPrompts = new Map<string, string>();
   private batchTimer: NodeJS.Timeout | null = null;
@@ -170,7 +174,45 @@ export class WorkflowManager {
     this.onStatus = onStatus;
     this.wakeMuse = wakeMuse;
     this.notifyUser = notifyUser;
-    this.run = this.createIdleRun();
+    let dataDir = '';
+    try {
+      dataDir = path.join(app.getPath('userData'), 'fmc-data');
+    } catch {
+      dataDir = path.join(os.tmpdir(), 'musedeck-workflow');
+    }
+    try {
+      fs.mkdirSync(dataDir, { recursive: true });
+    } catch {
+      // ignore
+    }
+    this.statePath = path.join(dataDir, 'workflow-state.json');
+    this.run = this.loadPersistedRun() || this.createIdleRun();
+  }
+
+  private loadPersistedRun(): WorkflowRunState | null {
+    try {
+      if (!fs.existsSync(this.statePath)) return null;
+      const parsed = JSON.parse(fs.readFileSync(this.statePath, 'utf-8')) as WorkflowRunState;
+      if (!parsed || typeof parsed.phase !== 'string' || parsed.phase === 'idle') return null;
+      // Recover gracefully: if app restarted mid-run, settle active task IDs and pause cleanly for resume
+      if (parsed.phase === 'running' || parsed.phase === 'reviewing') {
+        parsed.phase = 'awaiting_user';
+        parsed.activeTaskIds = [];
+        parsed.pauseReason = '上次应用重启前该工作流仍在执行中，已为你保留断点，可发反馈继续或重置。';
+        parsed.updatedAt = new Date().toISOString();
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  private persistRun(): void {
+    try {
+      fs.writeFileSync(this.statePath, JSON.stringify(this.run, null, 2), 'utf-8');
+    } catch {
+      // ignore
+    }
   }
 
   attachQuotaServices(
@@ -223,6 +265,7 @@ export class WorkflowManager {
 
   private emit(): void {
     this.run.updatedAt = new Date().toISOString();
+    this.persistRun();
     this.onStatus({ ...this.run, activeTaskIds: [...this.run.activeTaskIds] });
   }
 

@@ -497,6 +497,80 @@ export type CloseBehavior = 'ask' | 'tray' | 'quit';
 
 export type MuseDisplayMode = 'avatar' | 'compact';
 
+export interface CustomAcpAgentConfig {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  env?: Record<string, string>;
+  badgeColor?: string;
+  createdAt: string;
+}
+
+export interface SystemHealthStatus {
+  keepAwakeActive: boolean;
+  keepAwakeReason: string;
+  activeTasks: number;
+  lowMemory: boolean;
+  lowDisk: boolean;
+  freeMemMb: number;
+  totalMemMb: number;
+  freeDiskGb: number;
+  warningText: string;
+  checkedAt: string;
+}
+
+export interface CliChunkEvent {
+  taskId: string;
+  messageId: string;
+  projectId: string;
+  agentId: string;
+  sessionId?: string;
+  content: string;
+  status: 'running' | 'done' | 'error' | 'cancelled';
+}
+
+export interface GitCheckpointRecord {
+  taskId: string;
+  projectId: string;
+  agentId: string;
+  model?: string;
+  cwd: string;
+  baseRef: string;
+  endRef?: string;
+  promptSummary: string;
+  fileCount: number;
+  insertions: number;
+  deletions: number;
+  revertedAt?: string;
+  createdAt: string;
+}
+
+export interface ParsedDiffLine {
+  type: 'context' | 'add' | 'del' | 'hunk' | 'meta';
+  oldLine?: number;
+  newLine?: number;
+  text: string;
+}
+
+export interface ParsedDiffFile {
+  path: string;
+  status: 'added' | 'modified' | 'deleted' | 'renamed';
+  additions: number;
+  deletions: number;
+  lines: ParsedDiffLine[];
+}
+
+export interface GuestShareLinkInfo {
+  token: string;
+  groupId: string;
+  groupName: string;
+  url: string;
+  localUrl: string;
+  expiresAt: string;
+  createdAt: string;
+}
+
 export interface AppSettings {
   fontSize: 'small' | 'normal' | 'large' | 'xlarge';
   fontFamily: 'system' | 'yahei' | 'inter' | 'mono';
@@ -504,6 +578,7 @@ export interface AppSettings {
   closeBehavior: CloseBehavior;
   launchAtLogin: boolean;
   checkUpdateOnStartup?: boolean;
+  keepAwakeOnTunnel?: boolean;
   museDisplayMode: MuseDisplayMode;
 }
 
@@ -558,6 +633,7 @@ export interface FmcState {
   muse: MuseConfig;
   controlApi: ControlApiConfig;
   cliConfigs: Record<string, CliUserConfig>;
+  customAcpAgents?: CustomAcpAgentConfig[];
   projects: ProjectGroup[];
   sessions?: CliSessionThread[];
   openQuestions?: OpenQuestionItem[];

@@ -15,6 +15,7 @@ export interface CliDefinition {
   installCmd: string;
   updateCmd?: string;
   psCommand?: string;
+  psUpdateCommand?: string;
   npmPackage?: string;
   pypiPackage?: string;
   canAutoInstall?: boolean;
@@ -173,6 +174,20 @@ export const CLI_REGISTRY: CliDefinition[] = [
     models: ['deepseek-reasoner', 'deepseek-chat'],
     apiKeyEnv: 'DEEPSEEK_API_KEY',
     badgeColor: '#4f46e5'
+  },
+  {
+    id: 'muse-code',
+    name: 'Muse Code',
+    command: 'muse',
+    installHint: '通过 Meta 官方脚本安装 Muse Code CLI (muse)，安装后在终端运行 muse 登录（国内需开启代理）',
+    installCmd: 'irm https://dev.meta.ai/install.ps1 | iex',
+    updateCmd: "$env:MUSE_UPGRADE_MODE='1'; irm https://dev.meta.ai/install.ps1 | iex",
+    psCommand: 'irm https://dev.meta.ai/install.ps1 | iex',
+    psUpdateCommand: "$env:MUSE_UPGRADE_MODE='1'; irm https://dev.meta.ai/install.ps1 | iex",
+    canAutoInstall: true,
+    models: ['muse-spark-1.3', 'muse-spark-1.2', 'muse-wonder-1.0', 'muse-ember-1.1'],
+    apiKeyEnv: 'META_API_KEY',
+    badgeColor: '#18181b'
   }
 ];
 
@@ -208,7 +223,9 @@ export async function locateCommand(cmd: string): Promise<string> {
       path.join(home, '.antigravity', 'bin', `${cmd}.exe`),
       path.join(localAppData, 'antigravity', 'bin', `${cmd}.exe`),
       path.join(localAppData, 'Programs', 'antigravity', 'bin', `${cmd}.exe`),
-      path.join(localAppData, 'Programs', 'Antigravity', 'bin', `${cmd}.cmd`)
+      path.join(localAppData, 'Programs', 'Antigravity', 'bin', `${cmd}.cmd`),
+      path.join(localAppData, 'Programs', 'muse', `${cmd}.cmd`),
+      path.join(localAppData, 'Programs', 'muse', `${cmd}.exe`)
     ];
     for (const p of candidates) {
       if (p && fs.existsSync(p)) return p;
@@ -371,8 +388,21 @@ export function runCliPackageCommand(
     });
   }
 
+  const isWin = process.platform === 'win32';
   let cmdStr = action === 'update' ? def.updateCmd || def.installCmd : def.installCmd;
-  let psScript = action === 'install' ? def.psCommand : undefined;
+  let psScript =
+    action === 'install'
+      ? def.psCommand
+      : action === 'update'
+        ? def.psUpdateCommand
+        : undefined;
+
+  if (!isWin && def.id === 'muse-code' && (action === 'install' || action === 'update')) {
+    cmdStr =
+      action === 'update'
+        ? 'MUSE_UPGRADE_MODE=1 curl -fsSL https://dev.meta.ai/install.sh | bash'
+        : 'curl -fsSL https://dev.meta.ai/install.sh | bash';
+  }
 
   if (action === 'uninstall') {
     if (def.npmPackage) {
@@ -382,6 +412,13 @@ export function runCliPackageCommand(
     } else if (def.id === 'antigravity') {
       cmdStr = 'Remove-Item "$env:LOCALAPPDATA\\agy\\bin\\agy.exe" -Force -ErrorAction SilentlyContinue';
       psScript = cmdStr;
+    } else if (def.id === 'muse-code') {
+      if (isWin) {
+        cmdStr = 'Remove-Item "$env:LOCALAPPDATA\\Programs\\muse" -Recurse -Force -ErrorAction SilentlyContinue';
+        psScript = cmdStr;
+      } else {
+        cmdStr = 'rm -f "$HOME/.local/bin/muse"';
+      }
     }
   }
 
@@ -390,7 +427,6 @@ export function runCliPackageCommand(
   const actionLabel = action === 'install' ? '安装' : action === 'update' ? '更新' : '卸载';
 
   return new Promise((resolve) => {
-    const isWin = process.platform === 'win32';
     const child =
       isWin && psScript
         ? spawn(
@@ -489,8 +525,21 @@ async function readVersion(execPath: string, def?: CliDefinition): Promise<strin
 }
 
 export async function scanLocalClis(state: FmcState): Promise<DetectedCli[]> {
+  const customAcpDefs: CliDefinition[] = (state.customAcpAgents || []).map((a) => ({
+    id: a.id,
+    name: `${a.name} (ACP)`,
+    command: a.command,
+    installHint: `自定义本地 ACP Agent：${a.command} ${(a.args || []).join(' ')}`,
+    installCmd: '',
+    canAutoInstall: false,
+    models: ['acp-default'],
+    apiKeyEnv: 'ACP_API_KEY',
+    badgeColor: a.badgeColor || '#0ea5e9'
+  }));
+
+  const allDefs = [...CLI_REGISTRY, ...customAcpDefs];
   const results = await Promise.all(
-    CLI_REGISTRY.map(async (def) => {
+    allDefs.map(async (def) => {
       const execPath = await locateCommand(def.command);
       let version = '';
 
@@ -1053,6 +1102,37 @@ export async function scanCliModels(
         sources: [],
         error: '未检测到本地 agy 可执行文件，请先点击「一键安装」'
       };
+    }
+  }
+
+  // Live query `muse exec --list-models` for Muse Code CLI
+  if (cliId === 'muse-code') {
+    const musePath = await locateCommand('muse');
+    if (musePath) {
+      const isWinScript = process.platform === 'win32' && /\.(cmd|bat)$/i.test(musePath);
+      for (const argVariant of [['exec', '--list-models'], ['--list-models']]) {
+        try {
+          const { stdout } = await execFileAsync(
+            isWinScript ? 'cmd.exe' : musePath,
+            isWinScript ? ['/c', musePath, ...argVariant] : argVariant,
+            { timeout: 15000, windowsHide: true }
+          );
+          let found = 0;
+          for (const line of stdout.split(/\r?\n/)) {
+            const rawId = line.trim().split(/\t|\s{2,}|\s+/)[0]?.replace(/^[*•-]\s*/, '').trim();
+            if (rawId && /^[a-z0-9][a-z0-9._/-]*$/i.test(rawId) && rawId.includes('-')) {
+              discovered.add(rawId);
+              found++;
+            }
+          }
+          if (found > 0) {
+            sources.push('muse --list-models (实时检测)');
+            break;
+          }
+        } catch {
+          // try fallback variant
+        }
+      }
     }
   }
 

@@ -153,16 +153,16 @@ export const OrgMemberAvatar: React.FC<OrgMemberAvatarProps> = ({
   const status = member?.status || 'idle';
   const cliInfo = member?.cliId ? clis.find((c) => c.id === member.cliId) : undefined;
 
-  // Green = idle (休闲), Red = busy (繁忙)
+  const isBusy = status === 'busy';
   const dotColor =
-    status === 'busy'
-      ? 'bg-red-500 animate-pulse'
+    isBusy
+      ? 'bg-red-500'
       : status === 'error'
         ? 'bg-rose-600'
         : 'bg-emerald-500';
 
   const tooltip = member
-    ? `${formatOrgMemberDisplay(member)}（${status === 'busy' ? '🔴 繁忙中' : '🟢 休闲待命'}）· 双击查看任务工作流与角色设置`
+    ? `${formatOrgMemberDisplay(member)}（${isBusy ? '🔴 繁忙中' : '🟢 休闲待命'}）· 双击查看任务工作流与角色设置`
     : undefined;
 
   return (
@@ -170,14 +170,14 @@ export const OrgMemberAvatar: React.FC<OrgMemberAvatarProps> = ({
       onClick={onClick}
       onDoubleClick={onDoubleClick}
       title={tooltip}
-      className={`relative shrink-0 rounded-full flex items-center justify-center font-semibold select-none transition-transform ${
-        onDoubleClick || onClick ? 'cursor-pointer hover:scale-[1.06]' : ''
+      className={`relative shrink-0 rounded-full flex items-center justify-center font-semibold select-none transition-all duration-150 ${
+        onDoubleClick || onClick ? 'cursor-pointer hover:scale-[1.05]' : ''
       } ${SIZE_CLS[size]} ${
         kind === 'user'
-          ? 'bg-[#18181b] text-white'
+          ? 'bg-gradient-to-br from-[#27272a] to-[#09090b] text-white shadow-2xs ring-1 ring-black/10'
           : kind === 'muse'
-            ? 'bg-white border border-[#eaecef] text-[#52525b] overflow-visible'
-            : 'bg-white border border-[#e4e4e7] text-[#18181b]'
+            ? 'bg-white ring-1 ring-[#e2e5ec] text-[#475569] shadow-2xs overflow-visible'
+            : 'bg-white ring-1 ring-[#e2e5ec] text-[#0f172a] shadow-2xs'
       }`}
     >
       {kind === 'muse' ? (
@@ -196,7 +196,7 @@ export const OrgMemberAvatar: React.FC<OrgMemberAvatarProps> = ({
               <img src={muse.avatarUrl} alt="Muse" className="h-full w-full object-cover" />
             )
           ) : (
-            <Sparkles className="h-4 w-4 text-[#52525b]" />
+            <Sparkles className="h-4 w-4 text-[#475569]" />
           )}
         </div>
       ) : kind === 'user' ? (
@@ -205,12 +205,12 @@ export const OrgMemberAvatar: React.FC<OrgMemberAvatarProps> = ({
         <CliBrandIcon
           cliId={member.cliId}
           avatarUrl={cliInfo?.config.avatarUrl}
-          className={size === 'xs' ? 'h-4 w-4' : size === 'lg' ? 'h-6 w-6' : 'h-5 w-5'}
+          className={size === 'xs' ? 'h-4 w-4' : size === 'lg' ? 'h-7 w-7' : 'h-5 w-5'}
         />
       ) : (
         <div
           className="h-full w-full rounded-full flex items-center justify-center text-white"
-          style={{ backgroundColor: member?.avatarColor || '#3f3f46' }}
+          style={{ backgroundColor: member?.avatarColor || '#334155' }}
         >
           {(member?.nickname || '?').slice(0, 2)}
         </div>
@@ -219,16 +219,19 @@ export const OrgMemberAvatar: React.FC<OrgMemberAvatarProps> = ({
       {member?.isDepartmentLead && (
         <span
           title="部门主管"
-          className="absolute -top-1 -left-1 h-3.5 w-3.5 rounded-full bg-amber-400 text-[#18181b] flex items-center justify-center shadow-xs"
+          className="absolute -top-1 -left-1 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-gradient-to-br from-amber-300 to-amber-500 text-[#18181b] ring-2 ring-white shadow-2xs"
         >
           <Crown className="h-2.5 w-2.5" />
         </span>
       )}
 
       {showStatusDot && kind !== 'user' && (
-        <span
-          className={`absolute -bottom-0.5 -right-0.5 rounded-full ring-2 ring-white ${DOT_CLS[size]} ${dotColor}`}
-        />
+        <span className={`absolute -bottom-0.5 -right-0.5 flex items-center justify-center ${DOT_CLS[size]}`}>
+          {isBusy && (
+            <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-75" />
+          )}
+          <span className={`relative inline-flex h-full w-full rounded-full ring-2 ring-white ${dotColor}`} />
+        </span>
       )}
     </div>
   );
@@ -248,40 +251,41 @@ export const OrgGroupMosaicAvatar: React.FC<OrgGroupMosaicAvatarProps> = ({
   size = 'sm'
 }) => {
   const tiles = members.slice(0, 4);
-  const boxCls = size === 'sm' ? 'h-7 w-7 p-0.5' : 'h-9 w-9 p-0.5';
+  const boxCls = size === 'sm' ? 'h-8 w-8 p-[2.5px] rounded-[10px]' : 'h-9 w-9 p-[3px] rounded-xl';
+  const gridCls = tiles.length <= 2 ? 'grid-cols-2 grid-rows-1 items-center' : 'grid-cols-2 grid-rows-2';
 
   return (
     <div
-      className={`${boxCls} shrink-0 rounded-lg bg-[#ececef] border border-[#e4e4e7] grid grid-cols-2 gap-[1.5px] overflow-hidden`}
+      className={`${boxCls} ${gridCls} grid shrink-0 gap-[2px] overflow-hidden bg-[#e8ecf2] ring-1 ring-black/[0.06] shadow-2xs`}
     >
       {tiles.map((m) => (
         <div
           key={m.id}
-          className="w-full h-full rounded-[3px] flex items-center justify-center overflow-hidden bg-white"
+          className="flex h-full w-full items-center justify-center overflow-hidden rounded-[4px] bg-white"
           style={
             m.kind === 'user'
-              ? { backgroundColor: '#18181b', color: '#fff' }
+              ? { background: 'linear-gradient(135deg, #27272a, #09090b)', color: '#fff' }
               : m.kind === 'cli' && !m.cliId
-                ? { backgroundColor: m.avatarColor || '#3f3f46', color: '#fff' }
+                ? { backgroundColor: m.avatarColor || '#334155', color: '#fff' }
                 : undefined
           }
         >
           {m.kind === 'user' ? (
-            <span className="text-[7px] font-bold leading-none">你</span>
+            <span className="text-[7.5px] font-bold leading-none">你</span>
           ) : m.kind === 'muse' ? (
             muse?.avatarUrl && muse.avatarKind !== 'video' ? (
               <img src={muse.avatarUrl} alt="M" className="h-full w-full object-cover" />
             ) : (
-              <span className="text-[7px] font-bold text-[#18181b]">M</span>
+              <span className="text-[7.5px] font-bold text-[#0f172a]">M</span>
             )
           ) : m.cliId ? (
             <CliBrandIcon
               cliId={m.cliId}
               avatarUrl={clis.find((c) => c.id === m.cliId)?.config.avatarUrl}
-              className="h-3 w-3"
+              className={tiles.length <= 2 ? 'h-3.5 w-3.5' : 'h-3 w-3'}
             />
           ) : (
-            <span className="text-[7px] font-bold leading-none">{m.nickname.slice(0, 1)}</span>
+            <span className="text-[7.5px] font-bold leading-none">{m.nickname.slice(0, 1)}</span>
           )}
         </div>
       ))}

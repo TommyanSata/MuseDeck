@@ -112,22 +112,22 @@ export const RosterConfirmCard: React.FC<RosterConfirmCardProps> = ({
         : '智能决策';
 
   return (
-    <div className="rounded-2xl border border-[#e4e4e7] bg-[#fafafa] p-3.5 space-y-3 text-[#18181b] shadow-2xs">
+    <div className="rounded-2xl border border-[#dfe3ec] bg-white p-4 space-y-3 text-[#0f172a] shadow-card">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-[#18181b] text-white">
+        <div className="flex items-center gap-2.5">
+          <span className="flex h-7 w-7 items-center justify-center rounded-xl bg-gradient-to-br from-[#0f172a] to-[#334155] text-amber-200 shadow-2xs">
             <Users className="h-3.5 w-3.5" />
           </span>
           <div>
-            <div className="text-[12.5px] font-semibold">步骤 1 & 2 · 建群决策与团队成员确认</div>
-            <div className="text-[11px] text-[#71717a]">
+            <div className="text-[12.5px] font-semibold text-[#0f172a]">步骤 1 & 2 · 建群决策与团队成员确认</div>
+            <div className="text-[11px] text-[#64748b]">
               当前策略：{modeLabel}
               {proposal.habitHint ? ` · ${proposal.habitHint}` : ''}
             </div>
           </div>
         </div>
         {isConfirmed ? (
-          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-emerald-200">
+          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200/80">
             <Check className="h-3 w-3" /> 已确认并 @分派
           </span>
         ) : (
@@ -138,7 +138,7 @@ export const RosterConfirmCard: React.FC<RosterConfirmCardProps> = ({
                 const st = await window.fmc.orgCancelPendingProposal();
                 onCancelled(st);
               }}
-              className="rounded-lg p-1 text-[#71717a] hover:bg-[#e4e4e7] hover:text-[#18181b]"
+              className="rounded-lg p-1 text-[#94a3b8] transition-colors hover:bg-[#f1f5f9] hover:text-[#0f172a]"
               title="关闭此建议卡"
             >
               <X className="h-3.5 w-3.5" />
@@ -148,13 +148,13 @@ export const RosterConfirmCard: React.FC<RosterConfirmCardProps> = ({
       </div>
 
       {/* Step 1: Create new vs Reuse existing project group */}
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+      <div className="grid grid-cols-1 gap-2 rounded-xl border border-[#eef0f4] bg-[#f8f9fb] p-2.5 sm:grid-cols-2">
         <div className="flex items-center gap-1.5">
           <select
             disabled={isConfirmed}
             value={groupAction}
             onChange={(e) => setGroupAction(e.target.value as 'create_new' | 'use_existing')}
-            className="rounded-lg border border-[#e4e4e7] bg-white px-2 py-1.5 text-[11.5px] font-medium"
+            className="rounded-lg border border-[#e2e5ec] bg-white px-2 py-1.5 text-[11.5px] font-medium text-[#0f172a] outline-none focus:border-[#0f172a]"
           >
             <option value="create_new">新建项目群</option>
             {projectGroups.length > 0 && <option value="use_existing">放入已有项目群</option>}
@@ -165,7 +165,7 @@ export const RosterConfirmCard: React.FC<RosterConfirmCardProps> = ({
               value={targetGroupName}
               onChange={(e) => setTargetGroupName(e.target.value)}
               placeholder="输入项目群名称"
-              className="min-w-0 flex-1 rounded-lg border border-[#e4e4e7] bg-white px-2.5 py-1.5 text-[12px] font-medium"
+              className="min-w-0 flex-1 rounded-lg border border-[#e2e5ec] bg-white px-2.5 py-1.5 text-[12px] font-medium text-[#0f172a] outline-none focus:border-[#0f172a]"
             />
           ) : (
             <select
@@ -180,7 +180,7 @@ export const RosterConfirmCard: React.FC<RosterConfirmCardProps> = ({
                   if (hit.repoPath) setRepoPath(hit.repoPath);
                 }
               }}
-              className="min-w-0 flex-1 rounded-lg border border-[#e4e4e7] bg-white px-2.5 py-1.5 text-[12px]"
+              className="min-w-0 flex-1 rounded-lg border border-[#e2e5ec] bg-white px-2.5 py-1.5 text-[12px] text-[#0f172a] outline-none focus:border-[#0f172a]"
             >
               {projectGroups.map((g) => (
                 <option key={g.id} value={g.id}>
@@ -197,7 +197,7 @@ export const RosterConfirmCard: React.FC<RosterConfirmCardProps> = ({
             value={repoPath}
             onChange={(e) => setRepoPath(e.target.value)}
             placeholder="项目工作目录"
-            className="min-w-0 flex-1 rounded-lg border border-[#e4e4e7] bg-white px-2.5 py-1.5 font-mono text-[11px]"
+            className="min-w-0 flex-1 rounded-lg border border-[#e2e5ec] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#334155] outline-none focus:border-[#0f172a]"
           />
           {!isConfirmed && (
             <button
@@ -206,7 +206,7 @@ export const RosterConfirmCard: React.FC<RosterConfirmCardProps> = ({
                 const picked = await window.fmc.pickDirectory();
                 if (picked) setRepoPath(picked);
               }}
-              className="inline-flex items-center gap-1 rounded-lg border border-[#e4e4e7] bg-white px-2 py-1.5 text-[11px] hover:bg-[#f4f4f5]"
+              className="inline-flex items-center gap-1 rounded-lg border border-[#e2e5ec] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#475569] shadow-2xs transition-colors hover:border-[#cbd5e1] hover:bg-[#f8fafc] hover:text-[#0f172a]"
             >
               <FolderOpen className="h-3.5 w-3.5" /> 目录
             </button>
@@ -222,10 +222,10 @@ export const RosterConfirmCard: React.FC<RosterConfirmCardProps> = ({
             new Set([row.model, ...(cliSpec?.config.allowedModels || []), ...(cliSpec?.models || [])].filter(Boolean))
           );
           return (
-            <div key={row.tempId || idx} className="rounded-xl border border-[#e4e4e7] bg-white p-2.5 space-y-1.5">
+            <div key={row.tempId || idx} className="rounded-xl border border-[#e5e7ee] bg-[#fafbfc] p-2.5 space-y-1.5 transition-colors hover:border-[#d5dae6]">
               <div className="flex flex-wrap items-center gap-1.5">
                 {row.isDepartmentLead && (
-                  <span className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                  <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
                     <Crown className="h-3 w-3" /> 部门主管
                   </span>
                 )}
@@ -234,7 +234,7 @@ export const RosterConfirmCard: React.FC<RosterConfirmCardProps> = ({
                   value={row.nickname}
                   onChange={(e) => updateRow(idx, { nickname: e.target.value })}
                   placeholder="职责昵称"
-                  className="w-28 rounded-md border border-[#e4e4e7] px-2 py-1 text-[12px] font-semibold"
+                  className="w-28 rounded-lg border border-[#e2e5ec] bg-white px-2 py-1 text-[12px] font-semibold text-[#0f172a] outline-none focus:border-[#0f172a]"
                 />
                 <select
                   disabled={isConfirmed}
@@ -246,7 +246,7 @@ export const RosterConfirmCard: React.FC<RosterConfirmCardProps> = ({
                       model: nextCli?.config.defaultModel || nextCli?.models[0] || ''
                     });
                   }}
-                  className="rounded-md border border-[#e4e4e7] bg-white px-2 py-1 text-[11.5px]"
+                  className="rounded-lg border border-[#e2e5ec] bg-white px-2 py-1 text-[11.5px] text-[#334155] outline-none focus:border-[#0f172a]"
                 >
                   {clis.map((c) => (
                     <option key={c.id} value={c.id}>
@@ -258,7 +258,7 @@ export const RosterConfirmCard: React.FC<RosterConfirmCardProps> = ({
                   disabled={isConfirmed}
                   value={row.model}
                   onChange={(e) => updateRow(idx, { model: e.target.value })}
-                  className="min-w-[130px] flex-1 rounded-md border border-[#e4e4e7] bg-white px-2 py-1 font-mono text-[11.5px]"
+                  className="min-w-[130px] flex-1 rounded-lg border border-[#e2e5ec] bg-white px-2 py-1 font-mono text-[11.5px] text-[#0f172a] outline-none focus:border-[#0f172a]"
                 >
                   {modelOpts.map((m) => (
                     <option key={m} value={m}>
@@ -270,7 +270,7 @@ export const RosterConfirmCard: React.FC<RosterConfirmCardProps> = ({
                   disabled={isConfirmed}
                   value={row.reasoningEffort}
                   onChange={(e) => updateRow(idx, { reasoningEffort: e.target.value as ReasoningEffort })}
-                  className="rounded-md border border-[#e4e4e7] bg-white px-2 py-1 text-[11px]"
+                  className="rounded-lg border border-[#e2e5ec] bg-white px-2 py-1 text-[11px] text-[#475569] outline-none focus:border-[#0f172a]"
                 >
                   <option value="default">默认思考</option>
                   <option value="low">Low</option>
@@ -282,26 +282,26 @@ export const RosterConfirmCard: React.FC<RosterConfirmCardProps> = ({
                   <button
                     type="button"
                     onClick={() => setRows((p) => p.filter((_, i) => i !== idx))}
-                    className="rounded p-1 text-[#a1a1aa] hover:bg-red-50 hover:text-red-600"
+                    className="rounded-lg p-1 text-[#94a3b8] transition-colors hover:bg-red-50 hover:text-red-600"
                     title="移除成员"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 )}
               </div>
-              {row.reason && <div className="text-[11px] text-[#71717a]">分工说明：{row.reason}</div>}
+              {row.reason && <div className="text-[11px] text-[#64748b]">分工说明：{row.reason}</div>}
             </div>
           );
         })}
       </div>
 
       {!isConfirmed && (
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#eef0f4] pt-2.5">
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               onClick={handleAddMember}
-              className="inline-flex items-center gap-1 rounded-lg border border-[#d4d4d8] bg-white px-2.5 py-1.5 text-[11.5px] font-medium hover:bg-[#f4f4f5]"
+              className="inline-flex items-center gap-1 rounded-xl border border-[#e2e5ec] bg-white px-2.5 py-1.5 text-[11.5px] font-medium text-[#334155] shadow-2xs transition-colors hover:border-[#cbd5e1] hover:bg-[#f8fafc] hover:text-[#0f172a]"
             >
               <Plus className="h-3.5 w-3.5" /> 添加成员
             </button>
@@ -314,7 +314,7 @@ export const RosterConfirmCard: React.FC<RosterConfirmCardProps> = ({
                     e.target.value = '';
                   }
                 }}
-                className="rounded-lg border border-[#d4d4d8] bg-white px-2 py-1.5 text-[11.5px]"
+                className="rounded-xl border border-violet-200 bg-violet-50/70 px-2.5 py-1.5 text-[11.5px] font-medium text-violet-900 outline-none focus:border-violet-400"
               >
                 <option value="">+ 拉入部门主管...</option>
                 {departments.map((d) => (
@@ -330,7 +330,7 @@ export const RosterConfirmCard: React.FC<RosterConfirmCardProps> = ({
             type="button"
             disabled={submitting || rows.length === 0}
             onClick={() => void handleConfirm()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[#18181b] px-4 py-1.5 text-[12px] font-semibold text-white shadow-2xs hover:bg-[#27272a] disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[#0f172a] px-4 py-1.5 text-[12px] font-semibold text-white shadow-2xs transition-colors hover:bg-[#1e293b] disabled:opacity-50"
           >
             <Building2 className="h-3.5 w-3.5" />
             {submitting ? '正在建群并派发...' : `确认阵容并 @分派 (${rows.length}人)`}

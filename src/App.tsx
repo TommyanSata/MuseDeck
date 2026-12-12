@@ -7,6 +7,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  FolderKanban,
   FolderOpen,
   History,
   Loader2,
@@ -19,6 +20,7 @@ import {
   RotateCcw,
   Search,
   Settings,
+  ShieldCheck,
   Sparkles,
   SquarePen,
   Terminal,
@@ -28,6 +30,7 @@ import {
 import { BridgeView } from './components/BridgeView';
 import { CliBrandIcon } from './components/CliBrandIcon';
 import { CliManagerView } from './components/CliManagerView';
+import { CommandPalette } from './components/CommandPalette';
 import { DepartmentModal } from './components/DepartmentModal';
 import { GroupChatView } from './components/GroupChatView';
 import { MemberProcessWindow } from './components/MemberProcessWindow';
@@ -38,6 +41,7 @@ import { DEFAULT_APP_SETTINGS, SettingsView } from './components/SettingsView';
 import {
   AppSettings,
   AppUpdateCheckResult,
+  CliChunkEvent,
   CliUserConfig,
   DetectedCli,
   FmcState,
@@ -47,6 +51,7 @@ import {
   PermissionLevel,
   ProjectGroup,
   ScannedLocalSession,
+  SystemHealthStatus,
   TunnelStatusEvent,
   WhatsNewInfo,
   WorkflowRunState
@@ -101,6 +106,8 @@ export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<NavTab>('muse');
   const [activeOrgGroupId, setActiveOrgGroupId] = useState<string>(popoutInfo?.groupId || '');
   const [showDepartmentModal, setShowDepartmentModal] = useState(false);
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [systemHealth, setSystemHealth] = useState<SystemHealthStatus | null>(null);
   const [copiedBrief, setCopiedBrief] = useState(false);
 
   // Sidebar interactions: quick search & resizable width
@@ -311,14 +318,16 @@ export const App: React.FC = () => {
   };
 
   const loadAll = async () => {
-    const [st, ts, wf] = await Promise.all([
+    const [st, ts, wf, hl] = await Promise.all([
       window.fmc.getState(),
       window.fmc.getTunnelStatus(),
-      window.fmc.getWorkflowStatus()
+      window.fmc.getWorkflowStatus(),
+      window.fmc.getSystemHealth().catch(() => null)
     ]);
     setState(st);
     setTunnelStatus(ts);
     setWorkflowStatus(wf);
+    if (hl) setSystemHealth(hl);
   };
 
   const rescanClis = async () => {
@@ -355,6 +364,24 @@ export const App: React.FC = () => {
     const offMuseLive = window.fmc.onEvent('muse:liveState', (payload) => {
       setMuseLive(payload as MuseLiveStateEvent);
     });
+    const offHealth = window.fmc.onEvent('system:health', (payload) => {
+      setSystemHealth(payload as SystemHealthStatus);
+    });
+    // High-speed delta CLI streaming: patches ONLY the single active message without re-parsing state.json!
+    const offCliChunk = window.fmc.onEvent('cli:chunk', (payload) => {
+      const ev = payload as CliChunkEvent;
+      if (!ev?.messageId) return;
+      setState((prev) => {
+        if (!prev) return prev;
+        const idx = prev.messages.findIndex((m) => m.id === ev.messageId);
+        if (idx === -1) return prev;
+        const target = prev.messages[idx];
+        if (target.content === ev.content && target.status === ev.status) return prev;
+        const nextMsgs = [...prev.messages];
+        nextMsgs[idx] = { ...target, content: ev.content, status: ev.status };
+        return { ...prev, messages: nextMsgs };
+      });
+    });
     const offCloseReq = window.fmc.onEvent('window:closeRequested', () => {
       if (popoutInfo) return;
       setCloseChoice('tray');
@@ -378,6 +405,8 @@ export const App: React.FC = () => {
       offTunnel();
       offWorkflow();
       offMuseLive();
+      offHealth();
+      offCliChunk();
       offCloseReq();
       offUpdateAvail();
       offUpdateProg();
@@ -431,6 +460,19 @@ export const App: React.FC = () => {
       setShowFmcMenu(false);
     }
   };
+
+  // Global Ctrl+K / Cmd+K Command Palette shortcut (main window)
+  useEffect(() => {
+    if (popoutInfo) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowCommandPalette((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [popoutInfo]);
 
   // Apply font size & font family settings in real time
   useEffect(() => {
@@ -721,42 +763,45 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="flex h-screen bg-white text-[#111827] select-none">
-      {/* Resizable Left Sidebar */}
+    <div className="flex h-screen bg-white text-[#0f172a] select-none">
+      {/* Resizable Left Sidebar — Alabaster Surface (Linear / Arc / Raycast style) */}
       <aside
         style={{ width: `${leftWidth}px` }}
-        className="relative flex shrink-0 flex-col border-r border-[#eaecef] bg-[#f9f9fa]"
+        className="relative flex shrink-0 flex-col border-r border-[#e4e7ee] bg-[#f4f5f7]"
       >
-        {/* Top Title & Action Icons (matches codex-host screenshot) */}
-        <div className="flex h-11 shrink-0 items-center justify-between px-4">
+        {/* Top Title & Action Icons */}
+        <div className="flex h-12 shrink-0 items-center justify-between px-3.5">
           <div ref={fmcMenuRef} className="relative">
             <button
               onClick={() => setShowFmcMenu((v) => !v)}
-              className="flex items-center gap-1.5 rounded-lg px-1 py-0.5 text-[15px] font-semibold tracking-tight text-[#111827] transition-colors hover:bg-[#f0f0f2]"
+              className="flex items-center gap-2 rounded-xl px-1.5 py-1 text-[14.5px] font-bold tracking-tight text-[#0f172a] transition-colors hover:bg-[#e8ecf2]"
               title="切换 Muse 形象展示 / 精简模式"
             >
+              <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-gradient-to-br from-[#1e293b] to-[#09090b] text-amber-300 shadow-2xs ring-1 ring-black/10">
+                <Sparkles className="h-3.5 w-3.5" />
+              </span>
               <span>MuseDeck</span>
               <ChevronDown
-                className={`h-3.5 w-3.5 text-[#8a8f98] transition-transform ${
+                className={`h-3.5 w-3.5 text-[#64748b] transition-transform ${
                   showFmcMenu ? 'rotate-180' : ''
                 }`}
               />
             </button>
 
             {showFmcMenu && (
-              <div className="absolute top-full left-0 z-50 mt-1.5 w-52 overflow-hidden rounded-xl border border-[#e4e4e7] bg-white p-1.5 text-[12.5px] shadow-popover">
+              <div className="absolute top-full left-0 z-50 mt-1.5 w-52 overflow-hidden rounded-2xl border border-[#e2e5ec] bg-white p-1.5 text-[12.5px] shadow-popover">
                 <button
                   onClick={() => void handleToggleMuseDisplayMode()}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[#111827] transition-colors hover:bg-[#f4f4f5]"
+                  className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[#0f172a] transition-colors hover:bg-[#f4f5f7]"
                 >
                   {(state.settings?.museDisplayMode || 'avatar') === 'avatar' ? (
                     <>
-                      <EyeOff className="h-3.5 w-3.5 text-[#71717a]" />
+                      <EyeOff className="h-3.5 w-3.5 text-[#64748b]" />
                       <span>收回 Muse 形象（精简）</span>
                     </>
                   ) : (
                     <>
-                      <Eye className="h-3.5 w-3.5 text-[#71717a]" />
+                      <Eye className="h-3.5 w-3.5 text-[#64748b]" />
                       <span>展开 Muse 虚拟形象</span>
                     </>
                   )}
@@ -764,27 +809,34 @@ export const App: React.FC = () => {
                 <button
                   onClick={() => void handleRefreshMuseAvatar()}
                   disabled={refreshingAvatar}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[#111827] transition-colors hover:bg-[#f4f4f5] disabled:opacity-50"
+                  className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[#0f172a] transition-colors hover:bg-[#f4f5f7] disabled:opacity-50"
                 >
-                  <RefreshCw className={`h-3.5 w-3.5 text-[#71717a] ${refreshingAvatar ? 'animate-spin' : ''}`} />
+                  <RefreshCw className={`h-3.5 w-3.5 text-[#64748b] ${refreshingAvatar ? 'animate-spin' : ''}`} />
                   <span>{refreshingAvatar ? '正在读取形象...' : '刷新 Muse 账号形象'}</span>
                 </button>
-                <div className="my-1 border-t border-[#f1f1f3]" />
+                <div className="my-1 border-t border-[#eef0f5]" />
                 <button
                   onClick={() => {
                     setShowFmcMenu(false);
                     switchTab('settings');
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[#52525b] transition-colors hover:bg-[#f4f4f5] hover:text-[#111827]"
+                  className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[#475569] transition-colors hover:bg-[#f4f5f7] hover:text-[#0f172a]"
                 >
-                  <Settings className="h-3.5 w-3.5 text-[#71717a]" />
+                  <Settings className="h-3.5 w-3.5 text-[#64748b]" />
                   <span>软件设置</span>
                 </button>
               </div>
             )}
           </div>
 
-          <div className="flex items-center gap-0.5">
+          <div className="flex items-center gap-1">
+            <button
+              onClick={() => setShowCommandPalette(true)}
+              className="rounded-lg border border-[#dfe3ec] bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#64748b] shadow-2xs transition-colors hover:border-[#cbd5e1] hover:text-[#0f172a]"
+              title="打开全局命令面板 (Ctrl+K)"
+            >
+              ⌘K
+            </button>
             <button
               onClick={() => {
                 setShowSearch((v) => !v);
@@ -792,30 +844,30 @@ export const App: React.FC = () => {
               }}
               className={`rounded-lg p-1.5 transition-colors ${
                 showSearch
-                  ? 'bg-[#ececef] text-[#111827]'
-                  : 'text-[#71717a] hover:bg-[#f0f0f2] hover:text-[#111827]'
+                  ? 'bg-white text-[#0f172a] shadow-2xs ring-1 ring-[#dfe3ec]'
+                  : 'text-[#64748b] hover:bg-[#e8ecf2] hover:text-[#0f172a]'
               }`}
               title="搜索项目或 CLI 会话"
             >
-              <Search className="h-4 w-4" />
+              <Search className="h-3.5 w-3.5" />
             </button>
             <button
               onClick={() => switchTab('bridge')}
-              className="relative rounded-lg p-1.5 text-[#71717a] transition-colors hover:bg-[#f0f0f2] hover:text-[#111827]"
+              className="relative rounded-lg p-1.5 text-[#64748b] transition-colors hover:bg-[#e8ecf2] hover:text-[#0f172a]"
               title={
                 tunnelStatus.state === 'running'
                   ? 'Tailscale 永久域名在线'
                   : '查看手机直连 & 公网隧道状态'
               }
             >
-              <Radio className="h-4 w-4" />
+              <Radio className="h-3.5 w-3.5" />
               <span
-                className={`absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full ${
+                className={`absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full ring-2 ring-[#f4f5f7] ${
                   tunnelStatus.state === 'running'
                     ? 'bg-emerald-500'
                     : tunnelStatus.state === 'starting'
                       ? 'animate-pulse bg-amber-400'
-                      : 'bg-[#d4d4d8]'
+                      : 'bg-[#cbd5e1]'
                 }`}
               />
             </button>
@@ -829,14 +881,14 @@ export const App: React.FC = () => {
               autoFocus
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="筛选项目或 CLI 对话..."
-              className="w-full rounded-lg border border-[#e4e4e7] bg-white px-2.5 py-1.5 text-[12px] text-[#111827] placeholder-[#a1a1aa] outline-none focus:border-[#18181b]"
+              placeholder="筛选项目群、部门或私聊..."
+              className="w-full rounded-xl border border-[#dfe3ec] bg-white px-2.5 py-1.5 text-[12px] text-[#0f172a] placeholder-[#94a3b8] shadow-2xs outline-none focus:border-[#0f172a]"
             />
           </div>
         )}
 
-        {/* Primary Action: Muse Custom Avatar Card OR Compact Row (auto-collapses when left sidebar < 216px) */}
-        <div className="px-2.5 pb-2">
+        {/* Primary Action: Muse Custom Avatar Hero Card OR Compact Row */}
+        <div className="px-3 pb-2.5">
           {showExpandedMuseAvatar ? (
             <div
               onClick={() => switchTab('muse')}
@@ -845,32 +897,33 @@ export const App: React.FC = () => {
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') switchTab('muse');
               }}
-              className={`group relative flex w-full cursor-pointer flex-col items-center rounded-2xl border px-3 py-3.5 transition-all ${
+              className={`group relative flex w-full cursor-pointer flex-col items-center overflow-hidden rounded-2xl border px-3 py-3.5 transition-all duration-150 ${
                 activeTab === 'muse'
-                  ? 'border-[#d4d4d8] bg-white shadow-2xs'
-                  : 'border-[#eaecef] bg-white/80 hover:border-[#d4d4d8] hover:bg-white'
+                  ? 'border-[#cfd6e3] bg-white shadow-card ring-1 ring-slate-900/[0.04]'
+                  : 'border-[#e3e6ee] bg-gradient-to-b from-white to-[#f8f9fc] hover:border-[#cfd6e3] hover:bg-white hover:shadow-card'
               }`}
               title="点击进入 Muse 总管对话"
             >
+              <div className="pointer-events-none absolute inset-x-0 top-0 h-14 bg-gradient-to-b from-indigo-500/[0.04] to-transparent" />
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
                   void window.fmc.openPopoutWindow({ kind: 'muse', title: 'Muse 总管 — MuseDeck' });
                 }}
-                className="absolute top-2 right-2 rounded-lg p-1 text-[#a1a1aa] opacity-0 transition-all hover:bg-[#f4f4f5] hover:text-[#111827] group-hover:opacity-100"
+                className="absolute top-2 right-2 rounded-lg p-1 text-[#94a3b8] opacity-0 transition-all hover:bg-[#f1f5f9] hover:text-[#0f172a] group-hover:opacity-100"
                 title="独立窗口打开 Muse 总管"
               >
                 <ExternalLink className="h-3.5 w-3.5" />
               </button>
               <div className="relative h-[68px] w-[68px]">
                 <div
-                  className={`flex h-full w-full items-center justify-center overflow-hidden rounded-full border bg-[#fafafa] transition-all ${
+                  className={`flex h-full w-full items-center justify-center overflow-hidden rounded-full border-2 bg-[#f8fafc] shadow-sm transition-all ${
                     museLive.hasPendingPermission
-                      ? 'border-amber-400 ring-2 ring-amber-300/70'
+                      ? 'border-amber-400 ring-4 ring-amber-400/20'
                       : museLive.isBusy
-                        ? 'border-emerald-400 ring-2 ring-emerald-300/60 animate-pulse'
-                        : 'border-[#eaecef]'
+                        ? 'border-emerald-400 ring-4 ring-emerald-400/20 animate-pulse'
+                        : 'border-white ring-1 ring-[#dfe3ec]'
                   }`}
                 >
                   {(museLive.avatarUrl || state.muse.avatarUrl) ? (
@@ -892,7 +945,7 @@ export const App: React.FC = () => {
                       />
                     )
                   ) : (
-                    <div className="flex h-full w-full items-center justify-center bg-[#f4f4f5] text-[#52525b]">
+                    <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#f1f5f9] to-[#e2e8f0] text-[#475569]">
                       <Sparkles className="h-6 w-6" />
                     </div>
                   )}
@@ -903,15 +956,27 @@ export const App: React.FC = () => {
                   type="button"
                   onClick={(e) => void handleRefreshMuseAvatar(e)}
                   disabled={refreshingAvatar}
-                  className="absolute -right-0.5 -bottom-0.5 flex h-6 w-6 items-center justify-center rounded-full border border-[#eaecef] bg-white text-[#52525b] shadow-2xs transition-colors hover:bg-[#f4f4f5] hover:text-[#111827]"
+                  className="absolute -right-0.5 -bottom-0.5 flex h-6 w-6 items-center justify-center rounded-full border border-[#e2e5ec] bg-white text-[#64748b] shadow-sm transition-colors hover:bg-[#f8fafc] hover:text-[#0f172a]"
                   title="重新从已登录 Muse 页面读取形象"
                 >
                   <RefreshCw className={`h-3 w-3 ${refreshingAvatar ? 'animate-spin' : ''}`} />
                 </button>
               </div>
 
-              <div className="mt-2 text-[13.5px] font-semibold text-[#111827]">Muse</div>
-              <div className="mt-0.5 inline-flex max-w-full items-center gap-1 px-1 text-[11px] text-[#71717a]">
+              <div className="mt-2 flex items-center gap-1.5">
+                <span className="text-[13.5px] font-bold tracking-tight text-[#0f172a]">Muse 总管</span>
+              </div>
+              <div
+                className={`mt-1 inline-flex max-w-full items-center gap-1.5 rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+                  museLive.hasPendingPermission
+                    ? 'bg-amber-50 text-amber-700'
+                    : museLive.isBusy
+                      ? 'bg-emerald-50 text-emerald-700'
+                      : tunnelStatus.state === 'running'
+                        ? 'bg-emerald-50/80 text-emerald-700'
+                        : 'bg-[#f1f5f9] text-[#64748b]'
+                }`}
+              >
                 <span
                   className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                     museLive.hasPendingPermission
@@ -920,24 +985,24 @@ export const App: React.FC = () => {
                         ? 'animate-pulse bg-emerald-500'
                         : tunnelStatus.state === 'running'
                           ? 'bg-emerald-500'
-                          : 'bg-[#a1a1aa]'
+                          : 'bg-[#94a3b8]'
                   }`}
                 />
                 <span className="truncate">
                   {museLive.statusText
                     ? museLive.statusText
                     : tunnelStatus.state === 'running'
-                      ? '已连接'
+                      ? '在线值守'
                       : '点击对话'}
                 </span>
               </div>
             </div>
           ) : (
             <div
-              className={`group flex h-9 w-full items-center justify-between gap-1 rounded-xl border px-2 text-[12.5px] transition-colors ${
+              className={`group flex h-9 w-full items-center justify-between gap-1 rounded-xl border px-2 text-[12.5px] transition-all ${
                 activeTab === 'muse'
-                  ? 'border-[#d4d4d8] bg-white font-medium text-[#111827] shadow-2xs'
-                  : 'border-[#eaecef] bg-white/70 text-[#27272a] hover:bg-white'
+                  ? 'border-[#d5dbe6] bg-white font-semibold text-[#0f172a] shadow-row'
+                  : 'border-[#e3e6ee] bg-white/80 text-[#334155] hover:bg-white hover:shadow-2xs'
               }`}
               title={
                 autoCompactMuse
@@ -954,10 +1019,10 @@ export const App: React.FC = () => {
                   <img
                     src={museLive.avatarUrl || state.muse.avatarUrl}
                     alt="Muse"
-                    className="h-5 w-5 shrink-0 rounded-full border border-[#eaecef] object-cover"
+                    className="h-5 w-5 shrink-0 rounded-full border border-[#e2e5ec] object-cover"
                   />
                 ) : (
-                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#52525b]" />
+                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#475569]" />
                 )}
                 <span className="truncate">Muse 总管</span>
               </button>
@@ -966,18 +1031,18 @@ export const App: React.FC = () => {
                 onClick={() =>
                   void window.fmc.openPopoutWindow({ kind: 'muse', title: 'Muse 总管 — MuseDeck' })
                 }
-                className="rounded p-1 text-[#a1a1aa] opacity-0 transition-opacity hover:bg-[#f0f0f2] hover:text-[#111827] group-hover:opacity-100"
+                className="rounded-md p-1 text-[#94a3b8] opacity-0 transition-opacity hover:bg-[#f1f5f9] hover:text-[#0f172a] group-hover:opacity-100"
                 title="独立窗口打开 Muse 总管"
               >
                 <ExternalLink className="h-3 w-3" />
               </button>
               <span
-                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                className={`h-2 w-2 shrink-0 rounded-full ${
                   museLive.isBusy
                     ? 'animate-pulse bg-emerald-500'
                     : tunnelStatus.state === 'running'
                       ? 'bg-emerald-500'
-                      : 'bg-[#a1a1aa]'
+                      : 'bg-[#cbd5e1]'
                 }`}
               />
             </div>
@@ -1031,6 +1096,12 @@ export const App: React.FC = () => {
               const linkedProject = grp.projectId
                 ? state.projects.find((p) => p.id === grp.projectId)
                 : undefined;
+              const accentBar =
+                grp.kind === 'department'
+                  ? 'bg-violet-600'
+                  : grp.kind === 'member_dm'
+                    ? 'bg-emerald-600'
+                    : 'bg-[#0f172a]';
 
               return (
                 <div
@@ -1045,19 +1116,22 @@ export const App: React.FC = () => {
                       y: Math.min(e.clientY, window.innerHeight - 190)
                     });
                   }}
-                  className={`group/item relative flex w-full items-center gap-2 rounded-xl px-2 py-1.5 transition-colors ${
+                  className={`group/item relative flex w-full items-center gap-2 rounded-xl px-2 py-2 transition-all duration-150 ${
                     isSel
-                      ? 'bg-[#ececef] font-medium text-[#111827]'
-                      : 'text-[#3f3f46] hover:bg-[#f0f0f2] hover:text-[#111827]'
+                      ? 'bg-white font-semibold text-[#0f172a] shadow-row'
+                      : 'text-[#334155] hover:bg-[#e9edf4]/80 hover:text-[#0f172a]'
                   }`}
                 >
+                  {isSel && (
+                    <span className={`absolute top-2 bottom-2 left-0 w-[3px] rounded-r-full ${accentBar}`} />
+                  )}
                   <button
                     type="button"
                     onClick={() => {
                       setActiveOrgGroupId(grp.id);
                       switchTab('group');
                     }}
-                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                    className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
                     title={`${grp.name}${grp.description ? `\n${grp.description}` : ''}${
                       linkedProject ? '\n（右键可管理项目目录/CLI/导入会话）' : ''
                     }`}
@@ -1067,34 +1141,34 @@ export const App: React.FC = () => {
                         member={cliMembers[0]}
                         muse={state.muse}
                         clis={clis}
-                        size="xs"
+                        size="sm"
                       />
                     ) : (
                       <OrgGroupMosaicAvatar members={gMembers} muse={state.muse} clis={clis} size="sm" />
                     )}
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="truncate text-[12.5px]">{grp.name}</span>
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="truncate text-[12.5px] leading-snug">{grp.name}</span>
                         {busyCount > 0 ? (
-                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-red-50 px-1.5 py-0.2 text-[9.5px] font-semibold text-red-600">
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-red-50 px-1.5 py-0.5 text-[9.5px] font-semibold text-red-600 ring-1 ring-red-200/70">
                             <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-red-500" />
                             {busyCount}忙
                           </span>
                         ) : grp.status === 'pending_confirm' ? (
-                          <span className="shrink-0 rounded bg-amber-100 px-1 text-[9.5px] font-medium text-amber-800">
+                          <span className="shrink-0 rounded-md bg-amber-50 px-1.5 py-0.5 text-[9.5px] font-semibold text-amber-700 ring-1 ring-amber-200">
                             待确认
                           </span>
                         ) : isHq ? (
-                          <span className="shrink-0 rounded bg-[#18181b] px-1.5 py-0.2 text-[9.5px] font-semibold text-white">
+                          <span className="shrink-0 rounded-md bg-gradient-to-r from-[#1e293b] to-[#0f172a] px-1.5 py-0.5 text-[9.5px] font-semibold text-amber-200 shadow-2xs">
                             公司大群
                           </span>
                         ) : grp.kind === 'department' ? (
-                          <span className="shrink-0 rounded bg-indigo-50 px-1 text-[9.5px] font-medium text-indigo-700">
+                          <span className="shrink-0 rounded-md bg-violet-50 px-1.5 py-0.5 text-[9.5px] font-semibold text-violet-700 ring-1 ring-violet-200/60 tabular-nums">
                             {cliMembers.length}人
                           </span>
                         ) : null}
                       </div>
-                      <div className="truncate text-[10.5px] text-[#8a8f98]">
+                      <div className="mt-0.5 truncate text-[10.5px] font-normal text-[#64748b]">
                         {grp.lastMessagePreview || `${cliMembers.length} 位 CLI 成员`}
                       </div>
                     </div>
@@ -1106,7 +1180,7 @@ export const App: React.FC = () => {
                       e.stopPropagation();
                       openGroupPopoutWindow(grp);
                     }}
-                    className="shrink-0 rounded-md p-1 text-[#8a8f98] opacity-0 transition-opacity hover:bg-[#e4e4e7] hover:text-[#111827] group-hover/item:opacity-100"
+                    className="shrink-0 rounded-lg p-1 text-[#94a3b8] opacity-0 transition-all hover:bg-[#e2e8f0] hover:text-[#0f172a] group-hover/item:opacity-100"
                     title="在独立窗口中打开（可多群并排查看联动）"
                   >
                     <ExternalLink className="h-3.5 w-3.5" />
@@ -1117,45 +1191,59 @@ export const App: React.FC = () => {
 
             return (
               <>
-                {/* Section 1: 项目群 (Default Console = 公司大群 + Project Groups) */}
-                <div className="mt-2">
-                  <div className="mb-1 flex items-center justify-between px-2">
-                    <span className="text-[12px] font-medium text-[#8a8f98]">项目群</span>
+                {/* Section 1: 项目群 */}
+                <div className="mt-1">
+                  <div className="mb-1.5 flex items-center justify-between px-2">
+                    <span className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-[#64748b]">
+                      <FolderKanban className="h-3 w-3 text-indigo-500" />
+                      <span>项目群</span>
+                      <span className="rounded bg-[#e6eaf0] px-1 text-[9.5px] font-semibold text-[#475569] tabular-nums">
+                        {projectGroups.length}
+                      </span>
+                    </span>
                     <div className="flex items-center gap-0.5">
                       <button
                         onClick={() => void openScanSessionsModal(undefined)}
-                        className="rounded-md p-1 text-[#71717a] transition-colors hover:bg-[#ececef] hover:text-[#111827]"
+                        className="rounded-lg p-1 text-[#64748b] transition-colors hover:bg-[#e6eaf0] hover:text-[#0f172a]"
                         title="扫描导入本地 CLI 历史会话并归入项目群"
                       >
                         <History className="h-3.5 w-3.5" />
                       </button>
                       <button
                         onClick={() => setShowNewProj(true)}
-                        className="rounded-md p-1 text-[#71717a] transition-colors hover:bg-[#ececef] hover:text-[#111827]"
+                        className="rounded-lg p-1 text-[#64748b] transition-colors hover:bg-[#e6eaf0] hover:text-[#0f172a]"
                         title="新建项目群"
                       >
                         <Plus className="h-3.5 w-3.5" />
                       </button>
                     </div>
                   </div>
-                  <div className="space-y-0.5">{projectGroups.map(renderGroupRow)}</div>
+                  <div className="space-y-1">{projectGroups.map(renderGroupRow)}</div>
                 </div>
 
-                {/* Section 2: 部门群 (Employee & Department Management + Quick DM) */}
+                {/* Section 2: 部门群 */}
                 <div>
-                  <div className="mb-1 flex items-center justify-between px-2">
-                    <span className="text-[12px] font-medium text-[#8a8f98]">部门群</span>
+                  <div className="mb-1.5 flex items-center justify-between px-2">
+                    <span className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-[#64748b]">
+                      <Building2 className="h-3 w-3 text-violet-500" />
+                      <span>部门群</span>
+                      {departmentGroups.length > 0 && (
+                        <span className="rounded bg-[#e6eaf0] px-1 text-[9.5px] font-semibold text-[#475569] tabular-nums">
+                          {departmentGroups.length}
+                        </span>
+                      )}
+                    </span>
                     <div className="flex items-center gap-0.5">
                       <button
                         onClick={() => setShowDepartmentModal(true)}
-                        className="rounded-md p-1 text-[#71717a] transition-colors hover:bg-[#ececef] hover:text-[#111827]"
+                        className="rounded-lg p-1 text-[#64748b] transition-colors hover:bg-[#e6eaf0] hover:text-[#0f172a]"
                         title="管理部门、员工与发起私聊"
                       >
                         <Building2 className="h-3.5 w-3.5" />
                       </button>
                       <button
                         onClick={() => setShowDepartmentModal(true)}
-                        className="rounded-md p-1 text-[#71717a] transition-colors hover:bg-[#ececef] hover:text-[#111827]"
+                        className="rounded-lg p-1 text-[#64748b] transition-colors hover:bg-[#e6eaf0] hover:text-[#0f172a]"
                         title="新建部门"
                       >
                         <Plus className="h-3.5 w-3.5" />
@@ -1166,31 +1254,35 @@ export const App: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setShowDepartmentModal(true)}
-                      className="flex w-full items-center gap-2 rounded-xl border border-dashed border-[#e4e4e7] px-2.5 py-2 text-left text-[11.5px] text-[#71717a] transition-colors hover:border-[#d4d4d8] hover:bg-white hover:text-[#111827]"
+                      className="flex w-full items-center gap-2 rounded-xl border border-dashed border-[#d5dbe6] bg-white/50 px-3 py-2 text-left text-[11.5px] text-[#64748b] transition-all hover:border-violet-300 hover:bg-white hover:text-[#0f172a]"
                     >
-                      <Building2 className="h-3.5 w-3.5 shrink-0" />
+                      <Building2 className="h-3.5 w-3.5 shrink-0 text-violet-500" />
                       <span>创建部门（管理员工与私聊）</span>
                     </button>
                   ) : (
-                    <div className="space-y-0.5">{departmentGroups.map(renderGroupRow)}</div>
+                    <div className="space-y-1">{departmentGroups.map(renderGroupRow)}</div>
                   )}
                 </div>
 
-                {/* Section 3: 私聊 (Only employees the user has directly messaged) */}
+                {/* Section 3: 私聊 */}
                 <div>
-                  <div className="mb-1 flex items-center justify-between px-2">
-                    <span className="text-[12px] font-medium text-[#8a8f98]">私聊</span>
-                    {dmGroups.length > 0 && (
-                      <span className="text-[10.5px] text-[#a1a1aa]">{dmGroups.length}</span>
-                    )}
+                  <div className="mb-1.5 flex items-center justify-between px-2">
+                    <span className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-[#64748b]">
+                      <MessageSquare className="h-3 w-3 text-emerald-500" />
+                      <span>私聊</span>
+                      {dmGroups.length > 0 && (
+                        <span className="rounded bg-[#e6eaf0] px-1 text-[9.5px] font-semibold text-[#475569] tabular-nums">
+                          {dmGroups.length}
+                        </span>
+                      )}
+                    </span>
                   </div>
                   {dmGroups.length === 0 ? (
-                    <div className="rounded-xl px-2.5 py-1.5 text-[11px] leading-relaxed text-[#a1a1aa]">
-                      <MessageSquare className="mr-1 inline h-3 w-3" />
+                    <div className="rounded-xl px-2.5 py-1.5 text-[11px] leading-relaxed text-[#94a3b8]">
                       在部门选择员工或成员小窗发消息后将显示于此
                     </div>
                   ) : (
-                    <div className="space-y-0.5">{dmGroups.map(renderGroupRow)}</div>
+                    <div className="space-y-1">{dmGroups.map(renderGroupRow)}</div>
                   )}
                 </div>
               </>
@@ -1199,55 +1291,55 @@ export const App: React.FC = () => {
         </div>
 
         {/* Bottom Utility Links & Status Footer */}
-        <div className="space-y-0.5 border-t border-[#eaecef] p-2">
+        <div className="space-y-0.5 border-t border-[#e4e7ee] bg-[#eff1f5]/70 p-2.5">
           <button
             onClick={() => switchTab('clis')}
-            className={`flex h-8 w-full items-center justify-between rounded-lg px-2.5 text-[12.5px] transition-colors ${
+            className={`flex h-8 w-full items-center justify-between rounded-xl px-2.5 text-[12.5px] transition-all ${
               activeTab === 'clis'
-                ? 'bg-[#ececef] font-medium text-[#111827]'
-                : 'text-[#52525b] hover:bg-[#f0f0f2] hover:text-[#111827]'
+                ? 'bg-white font-semibold text-[#0f172a] shadow-row'
+                : 'text-[#475569] hover:bg-[#e6eaf0]/80 hover:text-[#0f172a]'
             }`}
           >
             <span className="flex items-center gap-2">
-              <Terminal className="h-3.5 w-3.5" />
+              <Terminal className="h-3.5 w-3.5 text-[#64748b]" />
               <span>应用 / CLI 雷达</span>
             </span>
-            <span className="rounded bg-[#e4e4e7]/80 px-1.5 py-0.2 text-[10.5px] font-medium text-[#52525b]">
+            <span className="rounded-md bg-[#e2e7f0] px-1.5 py-0.2 text-[10.5px] font-semibold text-[#475569] tabular-nums">
               {enabledClis.length}
             </span>
           </button>
 
           <button
             onClick={() => switchTab('bridge')}
-            className={`flex h-8 w-full items-center justify-between rounded-lg px-2.5 text-[12.5px] transition-colors ${
+            className={`flex h-8 w-full items-center justify-between rounded-xl px-2.5 text-[12.5px] transition-all ${
               activeTab === 'bridge'
-                ? 'bg-[#ececef] font-medium text-[#111827]'
-                : 'text-[#52525b] hover:bg-[#f0f0f2] hover:text-[#111827]'
+                ? 'bg-white font-semibold text-[#0f172a] shadow-row'
+                : 'text-[#475569] hover:bg-[#e6eaf0]/80 hover:text-[#0f172a]'
             }`}
           >
             <span className="flex items-center gap-2">
-              <Radio className="h-3.5 w-3.5" />
+              <Radio className="h-3.5 w-3.5 text-[#64748b]" />
               <span>手机直连 & 公网</span>
             </span>
             <span
-              className={`h-1.5 w-1.5 rounded-full ${
+              className={`h-2 w-2 rounded-full ${
                 tunnelStatus.state === 'running' || (state.mobile?.pairedDevices?.length || 0) > 0
-                  ? 'bg-emerald-500'
-                  : 'bg-[#d4d4d8]'
+                  ? 'bg-emerald-500 ring-2 ring-emerald-500/20'
+                  : 'bg-[#cbd5e1]'
               }`}
             />
           </button>
 
           <button
             onClick={() => switchTab('settings')}
-            className={`flex h-8 w-full items-center justify-between rounded-lg px-2.5 text-[12.5px] transition-colors ${
+            className={`flex h-8 w-full items-center justify-between rounded-xl px-2.5 text-[12.5px] transition-all ${
               activeTab === 'settings'
-                ? 'bg-[#ececef] font-medium text-[#111827]'
-                : 'text-[#52525b] hover:bg-[#f0f0f2] hover:text-[#111827]'
+                ? 'bg-white font-semibold text-[#0f172a] shadow-row'
+                : 'text-[#475569] hover:bg-[#e6eaf0]/80 hover:text-[#0f172a]'
             }`}
           >
             <span className="flex items-center gap-2">
-              <Settings className="h-3.5 w-3.5" />
+              <Settings className="h-3.5 w-3.5 text-[#64748b]" />
               <span>软件设置</span>
             </span>
             {availableUpdate?.hasUpdate && (
@@ -1259,10 +1351,10 @@ export const App: React.FC = () => {
 
           <button
             onClick={() => void window.fmc.resetOnboarding()}
-            className={`mt-1 flex h-8 w-full items-center justify-between rounded-lg border px-2.5 text-[12px] font-semibold shadow-2xs transition-colors ${
+            className={`mt-1.5 flex h-8 w-full items-center justify-between rounded-xl border px-2.5 text-[11.5px] font-semibold transition-all ${
               state.onboardingCompleted
-                ? 'border-emerald-300 bg-emerald-50 text-emerald-900 hover:bg-emerald-100'
-                : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                ? 'border-emerald-200/90 bg-emerald-50/80 text-emerald-900 hover:bg-emerald-100/80'
+                : 'border-amber-200/90 bg-amber-50/90 text-amber-900 hover:bg-amber-100/90'
             }`}
             title="重新打开初始设置引导（画像 / 隧道 / Muse / 手机直连）"
           >
@@ -1275,20 +1367,38 @@ export const App: React.FC = () => {
               <span>重新打开初始引导</span>
             </span>
             <span
-              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+              className={`rounded-md px-1.5 py-0.2 text-[9.5px] font-semibold ${
                 state.onboardingCompleted
-                  ? 'bg-emerald-200/80 text-emerald-900'
-                  : 'bg-amber-200/80 text-amber-900'
+                  ? 'bg-emerald-500/15 text-emerald-800'
+                  : 'bg-amber-500/15 text-amber-800'
               }`}
             >
               {state.onboardingCompleted ? '已完成' : '待完成'}
             </span>
           </button>
 
-          <div className="mt-1 flex items-center justify-between px-2 pt-0.5 text-[11px] text-[#8a8f98]">
-            <span className="truncate font-mono">
+          {systemHealth?.warningText && (
+            <div
+              className="mt-1 rounded-xl border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[10.5px] font-medium text-amber-900"
+              title="主机资源告警"
+            >
+              ⚠️ {systemHealth.warningText}
+            </div>
+          )}
+
+          <div className="mt-1.5 flex items-center justify-between gap-1 px-1.5 pt-0.5 text-[10.5px] text-[#64748b]">
+            <span className="truncate font-mono tabular-nums">
               :{state.controlApi.port} · {tunnelStatus.state === 'running' ? '443 在线' : '本地'}
             </span>
+            {systemHealth?.keepAwakeActive && (
+              <span
+                className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-emerald-500/10 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-700"
+                title={systemHealth.keepAwakeReason}
+              >
+                <ShieldCheck className="h-2.5 w-2.5" />
+                防休眠
+              </span>
+            )}
           </div>
         </div>
 
@@ -2007,6 +2117,23 @@ export const App: React.FC = () => {
         onOpenGroup={(grp) => {
           setActiveOrgGroupId(grp.id);
           switchTab('group');
+        }}
+      />
+
+      <CommandPalette
+        open={showCommandPalette}
+        state={state}
+        tunnelUrl={tunnelStatus.url}
+        onClose={() => setShowCommandPalette(false)}
+        onSwitchTab={switchTab}
+        onSelectGroup={(grp) => {
+          setActiveOrgGroupId(grp.id);
+          switchTab('group');
+        }}
+        onPopoutGroup={openGroupPopoutWindow}
+        onOpenDepartments={() => setShowDepartmentModal(true)}
+        onRunTriage={() => {
+          void window.fmc.runAiTriage();
         }}
       />
     </div>

@@ -79,8 +79,48 @@ export class SpaceManager {
     return `${base}/s/${encodeURIComponent(space.id)}?k=${encodeURIComponent(space.key)}`;
   }
 
+  /**
+   * Inspired by T3 Code's html-renders local image embedding:
+   * Converts referenced local image paths (`file:///...` or Windows/POSIX paths) into inline base64 data URIs
+   * so published HTML Spaces stay 100% intact even when viewed on mobile or after original local files move!
+   */
+  private inlineLocalImages(html: string): string {
+    const MIME_BY_EXT: Record<string, string> = {
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.webp': 'image/webp',
+      '.gif': 'image/gif',
+      '.svg': 'image/svg+xml'
+    };
+    return html.replace(
+      /(<img\b[^>]*?\bsrc\s*=\s*)(["'])((?:file:\/\/\/|[A-Za-z]:\\|\/)[^"']+\.(?:png|jpe?g|webp|gif|svg))\2/gi,
+      (full, prefix: string, quote: string, rawSrc: string) => {
+        try {
+          let localPath = rawSrc;
+          if (/^file:\/\/\//i.test(localPath)) {
+            localPath = decodeURIComponent(localPath.replace(/^file:\/\/\//i, ''));
+            if (process.platform !== 'win32' && !localPath.startsWith('/')) {
+              localPath = `/${localPath}`;
+            }
+          }
+          if (!fs.existsSync(localPath)) return full;
+          const stat = fs.statSync(localPath);
+          if (!stat.isFile() || stat.size > 6 * 1024 * 1024) return full;
+          const ext = path.extname(localPath).toLowerCase();
+          const mime = MIME_BY_EXT[ext];
+          if (!mime) return full;
+          const b64 = fs.readFileSync(localPath).toString('base64');
+          return `${prefix}${quote}data:${mime};base64,${b64}${quote}`;
+        } catch {
+          return full;
+        }
+      }
+    );
+  }
+
   private normalizeHtmlDocument(rawHtml: string, title: string): string {
-    const trimmed = (rawHtml || '').trim();
+    const trimmed = this.inlineLocalImages((rawHtml || '').trim());
     if (!trimmed) return '';
     const hasHtmlTag = /<html[\s>]/i.test(trimmed);
     const hasViewport = /name=["']viewport["']/i.test(trimmed);

@@ -4,15 +4,16 @@
 
 :root {
   --bg-canvas: #ffffff;
-  --bg-sidebar: #f7f7f8;
-  --bg-panel: #fafafa;
-  --bg-hover: #f1f1f3;
-  --bg-active: #ececef;
-  --border-subtle: #eaecef;
-  --border-strong: #e0e2e7;
-  --text-primary: #111827;
-  --text-secondary: #52525b;
-  --text-muted: #8a8f98;
+  --bg-mist: #f8f9fb;
+  --bg-sidebar: #f4f5f7;
+  --bg-panel: #f6f7fa;
+  --bg-hover: #eceff4;
+  --bg-active: #ffffff;
+  --border-subtle: #e5e7ee;
+  --border-strong: #d5d9e2;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
   --app-font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
   --app-mono-font: ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace;
 }
@@ -30,6 +31,12 @@ body,
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background-color: rgba(79, 70, 229, 0.16);
+  color: #0f172a;
 }
 
 code,
@@ -38,17 +45,25 @@ pre,
   font-family: var(--app-mono-font) !important;
 }
 
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
 ::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(161, 161, 170, 0.35);
+  background: rgba(100, 116, 139, 0.24);
   border-radius: 9999px;
+  border: 1.5px solid transparent;
+  background-clip: content-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(113, 113, 122, 0.55);
+  background: rgba(71, 85, 105, 0.45);
+  border: 1px solid transparent;
+  background-clip: content-box;
 }

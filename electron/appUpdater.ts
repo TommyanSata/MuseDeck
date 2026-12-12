@@ -31,6 +31,16 @@ export interface WhatsNewInfo {
 }
 
 export const BUILTIN_RELEASE_HIGHLIGHTS: Record<string, { title: string; highlights: string[] }> = {
+  '1.1.0': {
+    title: '旗舰级 UI 视觉焕新 · 隐藏 Git 快照与行内 Diff 批注 · 流式输出与防休眠 · MCP/ACP 生态开放 · Muse Code 官方一键安装',
+    highlights: [
+      '全新桌面级设计系统视觉焕新（零改动交互逻辑）：冷调三层表面对比、精细微阴影层级、统一品牌超椭圆图标（含 Muse Code / ACP 专属图标）、呼吸光环繁忙状态点与马赛克群头像',
+      '隐藏 Git Ref 回合快照与行内 Diff 批注（借鉴 T3 Code）：每次 CLI 执行前后自动拍摄不污染 Git 提交树的隐藏快照，支持未提交/回合/分支三视图审阅、点击行号添加行内批注打包派改与一键安全回退',
+      '通用 ACP (Agent Client Protocol) 与外部 MCP 控制平面（POST /mcp）：支持一键接入任意本地 ACP 兼容 CLI；开放标准 Streamable HTTP MCP 服务端（9 大组织编排工具），允许外部 Claude / Codex / ChatGPT 直接协同读写群聊与共享文件',
+      'Muse Code CLI 官方一键安装与完整支持：接入 Meta 官方脚本（irm https://dev.meta.ai/install.ps1 | iex）一键安装/更新/卸载，支持实时模型扫描（--list-models）与官方无头模式（muse exec）',
+      '全链路工程可靠性增强：增量流式渲染（零磁盘 I/O 抖动）、系统级智能防休眠（带 60s 宽限期与内存/磁盘健康监控）、Token 预算可控交接上下文、Ctrl+K 全局命令面板、一键 AI 排障自检、24 小时只读访客外链、交互空间本地图片自包含内联与工作流状态磁盘持久化'
+    ]
+  },
   '1.0.0': {
     title: '项目群聊与部门协作 · 独立多窗口实时联动 · 播客原生播放 · 手机直连 (/m) 与 Muse 自主榜单检索',
     highlights: [

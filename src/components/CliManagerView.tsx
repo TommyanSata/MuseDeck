@@ -134,6 +134,11 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
   const [editingCli, setEditingCli] = useState<DetectedCli | null>(null);
   const [draft, setDraft] = useState<CliUserConfig | null>(null);
   const [openedModel, setOpenedModel] = useState('');
+  const [showAddAcpModal, setShowAddAcpModal] = useState(false);
+  const [acpName, setAcpName] = useState('');
+  const [acpCmd, setAcpCmd] = useState('');
+  const [acpArgsText, setAcpArgsText] = useState('');
+  const [savingAcp, setSavingAcp] = useState(false);
   const [singleModelRecBusy, setSingleModelRecBusy] = useState<'muse' | 'preset' | null>(null);
   const [singleModelRecTip, setSingleModelRecTip] = useState('');
   const [saving, setSaving] = useState(false);
@@ -448,15 +453,15 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
     return (
       <div
         key={cli.id}
-        className="flex items-center justify-between gap-4 border-b border-[#f1f1f3] px-4 py-3 last:border-b-0 transition-colors hover:bg-[#fafafa]"
+        className="flex items-center justify-between gap-4 border-b border-[#eef0f4] px-4 py-3 last:border-b-0 transition-colors hover:bg-[#f8f9fb]"
       >
         <div className="flex min-w-0 items-center gap-3">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-[#eaecef] bg-[#fafafa]">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[#e5e7ee] bg-[#f8f9fb] shadow-2xs">
             <CliBrandIcon cliId={cli.id} avatarUrl={cli.config.avatarUrl} className="h-5 w-5" />
           </div>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[13px] font-medium text-[#111827]">{cli.name}</span>
+              <span className="text-[13px] font-semibold text-[#0f172a]">{cli.name}</span>
               {!compact && isSmartGroupActive ? (
                 cli.config.enabled && (
                   <span
@@ -607,16 +612,16 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
   };
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-white">
+    <div className="flex h-full flex-col overflow-hidden bg-[#f8f9fb]">
       {!compact && (
-        <header className="flex h-11 shrink-0 items-center justify-between border-b border-[#eaecef] bg-white px-5">
+        <header className="flex h-12 shrink-0 items-center justify-between border-b border-[#e5e7ee] bg-white/95 px-5 backdrop-blur-md">
           <div className="flex items-center gap-2.5">
-            <h2 className="text-[13.5px] font-semibold text-[#111827]">应用 / CLI 雷达</h2>
-            <span className="rounded-md bg-[#f4f4f5] px-2 py-0.5 text-[11px] font-medium text-[#52525b]">
+            <h2 className="text-[13.5px] font-semibold tracking-[-0.01em] text-[#0f172a]">应用 / CLI 雷达</h2>
+            <span className="rounded-full border border-[#e2e5ec] bg-[#f8f9fb] px-2.5 py-0.5 text-[11px] font-medium text-[#475569] tabular-nums">
               已启用 {clis.filter((c) => c.config.enabled).length} / {installedClis.length}
             </span>
             {updateSummary && (
-              <span className="text-[11.5px] text-[#71717a]">{updateSummary}</span>
+              <span className="text-[11.5px] text-[#64748b]">{updateSummary}</span>
             )}
           </div>
           <div className="flex items-center gap-2">
@@ -625,10 +630,10 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
                 setRecommendMsg('');
                 setShowRecommendModal(true);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1 text-[12px] font-medium text-[#111827] transition-colors hover:bg-[#f4f4f5]"
+              className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-[#e2e5ec] bg-white px-2.5 text-[12px] font-medium text-[#0f172a] shadow-2xs transition-colors hover:border-[#cbd5e1] hover:bg-[#f8fafc]"
               title="全局用户画像（职业与用途）将作为 Muse 智能推荐的全局参考"
             >
-              <UserCheck className="h-3.5 w-3.5 text-[#18181b]" />
+              <UserCheck className="h-3.5 w-3.5 text-[#0f172a]" />
               {userProfile?.profession ? `全局画像：${userProfile.profession.slice(0, 8)}` : '全局用户画像'}
             </button>
             {!isSmartGroupActive && (
@@ -637,17 +642,30 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
                   setRecommendMsg('');
                   setShowRecommendModal(true);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181b] px-2.5 py-1 text-[12px] font-medium text-white transition-colors hover:bg-[#27272a]"
+                className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-[#0f172a] px-2.5 text-[12px] font-medium text-white shadow-2xs transition-colors hover:bg-[#1e293b]"
                 title="结合全局画像与当前工作细分场景，智能推荐本组各 CLI 的固定模型与职能"
               >
-                <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+                <Sparkles className="h-3.5 w-3.5 text-amber-300" />
                 智能推荐本组分工
               </button>
             )}
             <button
+              onClick={() => {
+                setAcpName('');
+                setAcpCmd('');
+                setAcpArgsText('');
+                setShowAddAcpModal(true);
+              }}
+              className="inline-flex h-8 items-center gap-1 rounded-xl border border-sky-200/80 bg-sky-50/90 px-2.5 text-[12px] font-medium text-sky-900 shadow-2xs transition-colors hover:bg-sky-100"
+              title="添加任意本地 ACP (Agent Client Protocol) 兼容 CLI 作为员工引擎"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              添加 ACP Agent
+            </button>
+            <button
               onClick={() => void handleCheckUpdates()}
               disabled={checkingUpdates}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#e4e4e7] bg-white px-2.5 py-1 text-[12px] font-medium text-[#3f3f46] transition-colors hover:bg-[#f4f4f5] hover:text-[#111827] disabled:opacity-50"
+              className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-[#e2e5ec] bg-white px-2.5 text-[12px] font-medium text-[#475569] shadow-2xs transition-colors hover:border-[#cbd5e1] hover:bg-[#f8fafc] hover:text-[#0f172a] disabled:opacity-50"
             >
               <ArrowUpCircle className={`h-3.5 w-3.5 ${checkingUpdates ? 'animate-pulse' : ''}`} />
               {checkingUpdates ? '检测中...' : '检测更新'}
@@ -655,7 +673,7 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
             <button
               onClick={onRescan}
               disabled={scanning}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#e4e4e7] bg-white px-2.5 py-1 text-[12px] font-medium text-[#3f3f46] transition-colors hover:bg-[#f4f4f5] hover:text-[#111827] disabled:opacity-50"
+              className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-[#e2e5ec] bg-white px-2.5 text-[12px] font-medium text-[#475569] shadow-2xs transition-colors hover:border-[#cbd5e1] hover:bg-[#f8fafc] hover:text-[#0f172a] disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${scanning ? 'animate-spin' : ''}`} />
               {scanning ? '扫描中...' : '重新检测'}
@@ -669,15 +687,15 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
           {!compact && (
             <div className="space-y-3">
               {/* CLI Squad Presets Switcher: Pure Muse Smart Group vs Fixed Custom Groups */}
-              <section className="rounded-2xl border border-[#eaecef] bg-[#fafafa] p-4">
+              <section className="rounded-2xl border border-[#e5e7ee] bg-white p-4 shadow-card">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <Layers className="h-4 w-4 text-[#18181b]" />
-                    <span className="text-[13px] font-semibold text-[#111827]">
+                    <Layers className="h-4 w-4 text-[#0f172a]" />
+                    <span className="text-[13px] font-semibold text-[#0f172a]">
                       编队模式与工作细分固定分组
                     </span>
                   </div>
-                  <span className="text-[11px] text-[#71717a]">
+                  <span className="text-[11px] text-[#64748b]">
                     全局画像供 Muse 智能推荐参考 · 固定分组用于具体工作场景细分
                   </span>
                 </div>
@@ -864,13 +882,13 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
             </div>
           )}
 
-          <section className="overflow-hidden rounded-2xl border border-[#eaecef] bg-white">
-            <div className="flex items-center justify-between border-b border-[#eaecef] bg-[#fafafa] px-4 py-2 text-[11.5px] font-medium text-[#71717a]">
-              <span>已安装 · {installedClis.length}</span>
-              <span>版本 / 更新 / 配置 / 卸载 / 调度开关</span>
+          <section className="overflow-hidden rounded-2xl border border-[#e5e7ee] bg-white shadow-card">
+            <div className="flex items-center justify-between border-b border-[#eef0f4] bg-[#fafbfc] px-4 py-2.5 text-[11.5px] font-semibold text-[#475569]">
+              <span className="tabular-nums">已安装 · {installedClis.length}</span>
+              <span className="font-normal text-[#64748b]">版本 / 更新 / 配置 / 卸载 / 调度开关</span>
             </div>
             {installedClis.length === 0 ? (
-              <div className="p-6 text-center text-[12px] text-[#8a8f98]">
+              <div className="p-6 text-center text-[12px] text-[#64748b]">
                 未在系统 PATH 检测到已安装的 CLI，可直接点击下方「一键安装」完成部署。
               </div>
             ) : (
@@ -878,10 +896,10 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
             )}
           </section>
 
-          <section className="overflow-hidden rounded-2xl border border-[#eaecef] bg-white">
-            <div className="flex items-center justify-between border-b border-[#eaecef] bg-[#fafafa] px-4 py-2 text-[11.5px] font-medium text-[#71717a]">
-              <span>未安装 · {uninstalledClis.length}</span>
-              <span>支持一键命令行安装（自动扫描生效）</span>
+          <section className="overflow-hidden rounded-2xl border border-[#e5e7ee] bg-white shadow-card">
+            <div className="flex items-center justify-between border-b border-[#eef0f4] bg-[#fafbfc] px-4 py-2.5 text-[11.5px] font-semibold text-[#475569]">
+              <span className="tabular-nums">未安装 · {uninstalledClis.length}</span>
+              <span className="font-normal text-[#64748b]">支持一键命令行安装（自动扫描生效）</span>
             </div>
             {uninstalledClis.map(renderRow)}
           </section>
@@ -2179,6 +2197,90 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
                     让 Muse 推荐本组分工
                   </button>
                 )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {showAddAcpModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 p-4 backdrop-blur-[2px]">
+          <div className="w-full max-w-md overflow-hidden rounded-2xl border border-[#e4e4e7] bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#eaecef] bg-[#fafafa] px-5 py-3.5">
+              <div>
+                <div className="text-[14px] font-bold text-[#111827]">添加自定义本地 ACP Agent</div>
+                <div className="text-[11px] text-[#71717a]">
+                  支持任意遵循 Agent Client Protocol 的本地命令（如 claude-agent-acp / codex-acp / 自研 Agent）
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAddAcpModal(false)}
+                className="rounded-lg p-1 text-[#71717a] hover:bg-[#ececef]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-3.5 text-[12.5px]">
+              <div>
+                <label className="mb-1 block font-medium text-[#3f3f46]">显示名称</label>
+                <input
+                  value={acpName}
+                  onChange={(e) => setAcpName(e.target.value)}
+                  placeholder="例如：My Custom ACP / Kiro ACP"
+                  className="w-full rounded-xl border border-[#e4e4e7] px-3 py-2 outline-none focus:border-[#18181b]"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-medium text-[#3f3f46]">可执行命令或绝对路径</label>
+                <input
+                  value={acpCmd}
+                  onChange={(e) => setAcpCmd(e.target.value)}
+                  placeholder="例如：kiro-cli 或 npx 或 C:\tools\my-acp.exe"
+                  className="w-full rounded-xl border border-[#e4e4e7] px-3 py-2 font-mono text-[12px] outline-none focus:border-[#18181b]"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-medium text-[#3f3f46]">启动参数（每行一个参数，可选）</label>
+                <textarea
+                  rows={3}
+                  value={acpArgsText}
+                  onChange={(e) => setAcpArgsText(e.target.value)}
+                  placeholder={'--acp\n--stdio'}
+                  className="w-full resize-none rounded-xl border border-[#e4e4e7] px-3 py-2 font-mono text-[12px] outline-none focus:border-[#18181b]"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowAddAcpModal(false)}
+                  className="rounded-xl border border-[#e4e4e7] px-3.5 py-1.5 text-[12px] font-medium text-[#52525b] hover:bg-[#f4f4f5]"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={!acpName.trim() || !acpCmd.trim() || savingAcp}
+                  onClick={async () => {
+                    setSavingAcp(true);
+                    try {
+                      await window.fmc.saveAcpAgent({
+                        name: acpName.trim(),
+                        command: acpCmd.trim(),
+                        args: acpArgsText
+                          .split(/\r?\n/)
+                          .map((s) => s.trim())
+                          .filter(Boolean)
+                      });
+                      setShowAddAcpModal(false);
+                      onRescan();
+                    } finally {
+                      setSavingAcp(false);
+                    }
+                  }}
+                  className="rounded-xl bg-[#18181b] px-4 py-1.5 text-[12px] font-semibold text-white hover:bg-[#27272a] disabled:opacity-50"
+                >
+                  {savingAcp ? '保存中...' : '保存并加入员工池'}
+                </button>
               </div>
             </div>
           </div>

@@ -362,6 +362,16 @@ export type CloseBehavior = 'ask' | 'tray' | 'quit';
 
 export type MuseDisplayMode = 'avatar' | 'compact';
 
+export interface CustomAcpAgentConfig {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  env?: Record<string, string>;
+  badgeColor?: string;
+  createdAt: string;
+}
+
 export interface AppSettings {
   fontSize: 'small' | 'normal' | 'large' | 'xlarge';
   fontFamily: 'system' | 'yahei' | 'inter' | 'mono';
@@ -369,6 +379,7 @@ export interface AppSettings {
   closeBehavior: CloseBehavior;
   launchAtLogin: boolean;
   checkUpdateOnStartup?: boolean;
+  keepAwakeOnTunnel?: boolean;
   museDisplayMode: MuseDisplayMode;
 }
 
@@ -385,6 +396,7 @@ export interface FmcState {
   muse: MuseConfig;
   controlApi: ControlApiConfig;
   cliConfigs: Record<string, CliUserConfig>;
+  customAcpAgents?: CustomAcpAgentConfig[];
   projects: ProjectGroup[];
   sessions?: CliSessionThread[];
   openQuestions?: OpenQuestionItem[];
@@ -695,11 +707,17 @@ export class FmcStore {
     return full;
   }
 
-  updateMessage(id: string, patch: Partial<AggregatedMessage>): AggregatedMessage | undefined {
+  updateMessage(
+    id: string,
+    patch: Partial<AggregatedMessage>,
+    skipPersist = false
+  ): AggregatedMessage | undefined {
     const target = this.state.messages.find((m) => m.id === id);
     if (!target) return undefined;
     Object.assign(target, patch);
-    this.saveState(this.state);
+    if (!skipPersist) {
+      this.saveState(this.state);
+    }
     return target;
   }
 }

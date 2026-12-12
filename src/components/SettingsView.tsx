@@ -212,6 +212,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [downloadingUpd, setDownloadingUpd] = useState(false);
   const [dlProgress, setDlProgress] = useState<{ percent: number; transferredMB: string; totalMB: string } | null>(null);
   const [dlError, setDlError] = useState('');
+  const [mcpCopied, setMcpCopied] = useState('');
+  const [triageRunning, setTriageRunning] = useState(false);
+  const [triageMsg, setTriageMsg] = useState('');
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const previewImgRef = useRef<HTMLImageElement | null>(null);
 
@@ -398,26 +401,30 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-white">
+    <div className="flex h-full flex-col overflow-hidden bg-[#f8f9fb]">
       {/* Slim Top Header */}
-      <header className="flex h-11 shrink-0 items-center justify-between border-b border-[#eaecef] bg-white px-5">
+      <header className="flex h-12 shrink-0 items-center justify-between border-b border-[#e5e7ee] bg-white/95 px-5 backdrop-blur-md">
         <div className="flex items-center gap-2">
-          <Sliders className="h-4 w-4 text-[#52525b]" />
-          <h2 className="text-[13.5px] font-semibold text-[#111827]">软件设置</h2>
+          <div className="flex h-6 w-6 items-center justify-center rounded-lg bg-[#f1f5f9] text-[#475569]">
+            <Sliders className="h-3.5 w-3.5" />
+          </div>
+          <h2 className="text-[13.5px] font-semibold tracking-[-0.01em] text-[#0f172a]">软件设置</h2>
         </div>
-        <span className="font-mono text-[11px] text-[#8a8f98]">MuseDeck v0.9.0</span>
+        <span className="rounded-full border border-[#e2e5ec] bg-[#f8f9fb] px-2.5 py-0.5 font-mono text-[11px] font-medium text-[#64748b]">
+          MuseDeck v1.1.0
+        </span>
       </header>
 
       <div className="flex-1 overflow-y-auto px-6 py-6">
-        <div className="mx-auto max-w-[760px] space-y-6 text-[13px]">
+        <div className="mx-auto max-w-[760px] space-y-5 text-[13px]">
           {/* Section 1: Typography & Appearance */}
-          <section className="overflow-hidden rounded-2xl border border-[#eaecef] bg-white">
-            <div className="flex items-center gap-2 border-b border-[#eaecef] bg-[#fafafa] px-5 py-3 text-[12px] font-semibold text-[#3f3f46]">
-              <Type className="h-3.5 w-3.5" />
+          <section className="overflow-hidden rounded-2xl border border-[#e5e7ee] bg-white shadow-card">
+            <div className="flex items-center gap-2 border-b border-[#eef0f4] bg-[#fafbfc] px-5 py-3 text-[12px] font-semibold text-[#334155]">
+              <Type className="h-3.5 w-3.5 text-[#64748b]" />
               外观与字体
             </div>
 
-            <div className="divide-y divide-[#f1f1f3]">
+            <div className="divide-y divide-[#eef0f4]">
               {/* Muse Display Mode */}
               <div className="px-5 py-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -594,7 +601,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </section>
 
           {/* Section 2: Multi-Agent Workflow & Budget Guardrails */}
-          <section className="overflow-hidden rounded-2xl border border-[#eaecef] bg-white">
+          <section className="overflow-hidden rounded-2xl border border-[#e5e7ee] bg-white shadow-card">
             <div className="flex items-center gap-2 border-b border-[#eaecef] bg-[#fafafa] px-5 py-3 text-[12px] font-semibold text-[#3f3f46]">
               <GitBranch className="h-3.5 w-3.5" />
               多智能体自治工作流与预算护栏
@@ -1117,7 +1124,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </section>
 
           {/* Section 3: Window & Exit Behavior */}
-          <section className="overflow-hidden rounded-2xl border border-[#eaecef] bg-white">
+          <section className="overflow-hidden rounded-2xl border border-[#e5e7ee] bg-white shadow-card">
             <div className="flex items-center gap-2 border-b border-[#eaecef] bg-[#fafafa] px-5 py-3 text-[12px] font-semibold text-[#3f3f46]">
               <Power className="h-3.5 w-3.5" />
               退出与系统托盘
@@ -1153,6 +1160,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
               <div className="flex items-center justify-between gap-4 px-5 py-4">
                 <div>
+                  <div className="font-medium text-[#111827]">公网/手机值守防休眠（KeepAwake）</div>
+                  <div className="mt-0.5 text-[11.5px] text-[#71717a]">
+                    有 CLI 任务执行中（含 60 秒衔接宽限期）或公网隧道在线时，自动阻止电脑休眠，防止 Muse/手机断联
+                  </div>
+                </div>
+                <button
+                  onClick={() =>
+                    void onUpdateSettings({ keepAwakeOnTunnel: settings.keepAwakeOnTunnel === false })
+                  }
+                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                    settings.keepAwakeOnTunnel !== false ? 'bg-[#18181b]' : 'bg-[#e4e4e7]'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-2xs transition-transform ${
+                      settings.keepAwakeOnTunnel !== false ? 'translate-x-[18px]' : 'translate-x-[3px]'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-4 px-5 py-4">
+                <div>
                   <div className="font-medium text-[#111827]">开机自动启动</div>
                   <div className="mt-0.5 text-[11.5px] text-[#71717a]">
                     系统登录后自动启动 MuseDeck（默认关闭）
@@ -1175,7 +1205,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </section>
 
           {/* Section 3: Updates, Background Services & Maintenance */}
-          <section className="overflow-hidden rounded-2xl border border-[#eaecef] bg-white">
+          <section className="overflow-hidden rounded-2xl border border-[#e5e7ee] bg-white shadow-card">
             <div className="flex items-center gap-2 border-b border-[#eaecef] bg-[#fafafa] px-5 py-3 text-[12px] font-semibold text-[#3f3f46]">
               <Monitor className="h-3.5 w-3.5" />
               软件更新、后台服务与数据管理
@@ -1189,7 +1219,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="flex items-center gap-2 font-medium text-[#111827]">
                       <span>软件版本与在线更新</span>
                       <span className="rounded-md bg-[#f4f4f5] px-2 py-0.5 font-mono text-[11px] text-[#52525b]">
-                        v0.9.0
+                        v1.1.0
                       </span>
                     </div>
                     <div className="mt-0.5 text-[11.5px] text-[#71717a]">
@@ -1489,6 +1519,96 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         : 'translate-x-[3px]'
                     }`}
                   />
+                </button>
+              </div>
+
+              {/* External Agents MCP Server (/mcp) */}
+              <div className="px-5 py-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-medium text-[#111827]">标准 MCP 控制面接入（`/mcp`）</div>
+                    <div className="mt-0.5 text-[11.5px] text-[#71717a]">
+                      允许外部 Claude Code、Codex、Cursor 或其他 MCP 客户端直接连接并调度你的 MuseDeck 项目群、部门与共享文件
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {(() => {
+                      const base = (state.controlApi.tunnelUrl || `http://127.0.0.1:${state.controlApi.port || 18787}`)
+                        .trim()
+                        .replace(/\/+$/, '');
+                      const mcpUrl = `${base}/mcp`;
+                      const tok = state.controlApi.token;
+                      return (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard.writeText(
+                                `claude mcp add --transport http musedeck ${mcpUrl} --header "Authorization: Bearer ${tok}"`
+                              );
+                              setMcpCopied('claude');
+                              setTimeout(() => setMcpCopied(''), 2000);
+                            }}
+                            className="rounded-lg border border-[#e4e4e7] bg-white px-2.5 py-1 text-[11px] font-medium text-[#18181b] hover:bg-[#f4f4f5]"
+                          >
+                            {mcpCopied === 'claude' ? '已复制 Claude 命令' : '复制 Claude MCP 命令'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void navigator.clipboard.writeText(
+                                JSON.stringify(
+                                  {
+                                    url: mcpUrl,
+                                    headers: { Authorization: `Bearer ${tok}` }
+                                  },
+                                  null,
+                                  2
+                                )
+                              );
+                              setMcpCopied('json');
+                              setTimeout(() => setMcpCopied(''), 2000);
+                            }}
+                            className="rounded-lg border border-[#e4e4e7] bg-white px-2.5 py-1 text-[11px] font-medium text-[#52525b] hover:bg-[#f4f4f5]"
+                          >
+                            {mcpCopied === 'json' ? '已复制 JSON' : '复制通用 JSON'}
+                          </button>
+                        </>
+                      );
+                    })()}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-[#f1f1f3] bg-[#fafafa] px-3 py-2 font-mono text-[11px] text-[#52525b] break-all">
+                  POST {(state.controlApi.tunnelUrl || `http://127.0.0.1:${state.controlApi.port || 18787}`).replace(/\/+$/, '')}/mcp
+                </div>
+              </div>
+
+              {/* One-Click AI Self-Triage */}
+              <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+                <div>
+                  <div className="font-medium text-[#111827]">一键 AI 排障自检（Triage）</div>
+                  <div className="mt-0.5 text-[11.5px] text-[#71717a]">
+                    收集脱敏系统状态、内存/磁盘、隧道与最近报错，唤起本地 CLI 在独立小窗中为你分析根因（绝不自动改动代码）
+                  </div>
+                  {triageMsg && <div className="mt-1 text-[11.5px] text-emerald-700">{triageMsg}</div>}
+                </div>
+                <button
+                  type="button"
+                  disabled={triageRunning}
+                  onClick={async () => {
+                    setTriageRunning(true);
+                    setTriageMsg('');
+                    try {
+                      const res = await window.fmc.runAiTriage();
+                      setTriageMsg(res.ok ? '已弹出独立诊断窗口，本地 CLI 正在分析状态...' : res.message || '启动失败');
+                    } finally {
+                      setTriageRunning(false);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#18181b] px-3.5 py-1.5 text-[12px] font-medium text-white hover:bg-[#27272a] disabled:opacity-50"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+                  {triageRunning ? '启动诊断中...' : '一键 AI 排障自检'}
                 </button>
               </div>
 

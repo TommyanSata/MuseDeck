@@ -6,9 +6,12 @@ import { app, session } from 'electron';
 import { URL } from 'url';
 import { BenchmarkManager } from './benchmarkManager';
 import { detectMuseChromeExtension, LocalBrowserController } from './browserAutoPilot';
+import { CheckpointManager } from './checkpointManager';
 import { CliRunner } from './cliRunner';
 import { DetectedCli, scanCliModels, scanLocalClis } from './cliScanner';
 import { GroupOrgManager } from './groupOrgManager';
+import { GuestShareManager } from './guestShareManager';
+import { handleMcpRequest } from './mcpEndpoint';
 import { MobileBridgeHooks, MobileHub, sendCompressed } from './mobileHub';
 import { QuotaManager } from './quotaManager';
 import { formatPresetCliSummary, matchCustomPresetByTask } from './roleRecommender';
@@ -387,9 +390,15 @@ export class ControlServer {
   }
 
   private groupOrg?: GroupOrgManager;
+  private checkpoints?: CheckpointManager;
+  public readonly guestShare = new GuestShareManager();
 
   setGroupOrg(org: GroupOrgManager): void {
     this.groupOrg = org;
+  }
+
+  setCheckpoints(cp: CheckpointManager): void {
+    this.checkpoints = cp;
   }
 
   setMobileHooks(hooks: MobileBridgeHooks): void {
@@ -902,6 +911,32 @@ export class ControlServer {
       return;
     }
 
+    // Guest Read-Only Share Links (/g/:token & /api/guest/:token — 24h revocable single-group viewer)
+    if (req.method === 'GET' && pathname.startsWith('/g/')) {
+      const tok = decodeURIComponent(pathname.slice(3).split('/')[0] || '');
+      const html = tok ? this.guestShare.renderGuestHtml(this.store, tok) : null;
+      if (!html) {
+        res.writeHead(404, { 'Content-Type': 'text/html; charset=utf-8' });
+        res.end('<div style="font-family:sans-serif;padding:40px;text-align:center">该访客只读分享链接已失效或已被撤销。</div>');
+        return;
+      }
+      sendCompressed(req, res, 200, 'text/html; charset=utf-8', Buffer.from(html, 'utf-8'), {
+        'Cache-Control': 'no-store'
+      });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname.startsWith('/api/guest/')) {
+      const tok = decodeURIComponent(pathname.slice('/api/guest/'.length).split('/')[0] || '');
+      const snap = tok ? this.guestShare.buildSnapshot(this.store, tok) : null;
+      if (!snap) {
+        this.sendJson(res, 404, { error: 'Guest link expired or revoked' });
+        return;
+      }
+      this.sendJson(res, 200, snap);
+      return;
+    }
+
     // Bearer Token verification
     const authHeader = req.headers.authorization || '';
     if (authHeader !== `Bearer ${expectedToken}`) {
@@ -915,6 +950,17 @@ export class ControlServer {
         s.muse.tunnelVerified = true;
       });
       this.onStateChanged();
+    }
+
+    // Standard Streamable HTTP MCP Server endpoint (POST /mcp) for external agents (Claude Code / Codex / ChatGPT)
+    if (req.method === 'POST' && pathname === '/mcp') {
+      const body = await this.readBody(req);
+      await handleMcpRequest(body, res, {
+        store: this.store,
+        groupOrg: this.groupOrg,
+        checkpoints: this.checkpoints
+      });
+      return;
     }
 
     if (req.method === 'GET' && pathname === '/api/v1/spaces') {

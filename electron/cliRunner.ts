@@ -3,6 +3,8 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { promisify } from 'util';
+import { runAcpPrompt } from './acpAdapter';
+import { CheckpointManager } from './checkpointManager';
 import { CLI_REGISTRY, defaultProtocolForCli, locateCommand, resolveProtocolEndpoints } from './cliScanner';
 import { AggregatedMessage, FmcStore } from './store';
 
@@ -95,10 +97,23 @@ export class CliRunner {
   private onUiUpdate: (event: string, payload: unknown) => void;
   private tasks = new Map<string, RunningTaskInfo>();
   private procs = new Map<string, ChildProcess>();
+  private checkpoints?: CheckpointManager;
 
   constructor(store: FmcStore, onUiUpdate: (event: string, payload: unknown) => void) {
     this.store = store;
     this.onUiUpdate = onUiUpdate;
+  }
+
+  setCheckpointManager(cp: CheckpointManager): void {
+    this.checkpoints = cp;
+  }
+
+  getActiveTaskCount(): number {
+    let n = 0;
+    for (const t of this.tasks.values()) {
+      if (t.status === 'running') n += 1;
+    }
+    return n;
   }
 
   getTask(taskId: string): RunningTaskInfo | undefined {
@@ -385,6 +400,13 @@ export class CliRunner {
       case 'opencode': {
         return { cmd: baseCmd, args: ['run', prompt, ...extras] };
       }
+      case 'muse-code': {
+        const args = ['exec'];
+        if (model && model !== 'muse-default') args.push('--model', model);
+        if (effort) args.push('--reasoning-effort', effort);
+        args.push(prompt);
+        return { cmd: baseCmd, args: [...args, ...extras] };
+      }
       default: {
         return { cmd: baseCmd, args: ['-p', prompt, ...extras] };
       }
@@ -486,20 +508,23 @@ export class CliRunner {
       }
     }
 
-    const { cmd, args } = this.buildCommand(
-      req.agentId,
-      req.prompt,
-      model,
-      cliCfg?.extraArgs || '',
-      cliCfg,
-      state.permissionLevel || 'auto',
-      req.reasoningEffort,
-      externalSessionId
-    );
+    const customAcp = (state.customAcpAgents || []).find((a) => a.id === req.agentId);
+    const { cmd, args } = customAcp
+      ? { cmd: customAcp.command, args: customAcp.args || [] }
+      : this.buildCommand(
+          req.agentId,
+          req.prompt,
+          model,
+          cliCfg?.extraArgs || '',
+          cliCfg,
+          state.permissionLevel || 'auto',
+          req.reasoningEffort,
+          externalSessionId
+        );
 
     const resolvedExec = await locateCommand(cmd);
     if (!resolvedExec) {
-      const msg = `未在系统 PATH 检测到命令 "${cmd}"（${def?.name || req.agentId} 尚未安装）。\n请先前往左侧「应用 / CLI 雷达」点击「一键安装」，安装完成后即可直接调度。`;
+      const msg = `未在系统 PATH 检测到命令 "${cmd}"（${customAcp?.name || def?.name || req.agentId} 尚未安装）。\n请先前往左侧「应用 / CLI 雷达」安装或检查自定义 ACP 命令路径。`;
       taskInfo.status = 'error';
       taskInfo.output = msg;
       taskInfo.finishedAt = new Date().toISOString();
@@ -512,29 +537,109 @@ export class CliRunner {
       return taskInfo;
     }
 
+    // Capture pre-turn hidden Git ref checkpoint (non-blocking if not a Git repo)
+    const effectiveCwd = fs.existsSync(cwd) ? cwd : process.cwd();
+    await this.checkpoints?.capturePreTurn({
+      taskId,
+      projectId: project.id,
+      agentId: req.agentId,
+      model,
+      cwd: effectiveCwd,
+      promptSummary: req.prompt
+    });
+
     const taskStartedAtMs = Date.now();
+    this.onUiUpdate('task:started', taskInfo);
+
+    let lastPush = 0;
+    let lastDiskFlush = Date.now();
+    const appendOutput = (chunk: string) => {
+      taskInfo.output += chunk;
+      const now = Date.now();
+      if (now - lastPush > 80) {
+        lastPush = now;
+        const sliced = taskInfo.output.slice(-24000);
+        const shouldPersistDisk = now - lastDiskFlush > 5000;
+        if (shouldPersistDisk) lastDiskFlush = now;
+        this.store.updateMessage(
+          outputMsg.id,
+          { content: sliced, status: 'running' },
+          !shouldPersistDisk
+        );
+        // Delta streaming event: bypasses full state.json serialization!
+        this.onUiUpdate('cli:chunk', {
+          taskId,
+          messageId: outputMsg.id,
+          projectId: project.id,
+          agentId: req.agentId,
+          sessionId: effectiveSessionId,
+          content: sliced,
+          status: 'running'
+        });
+      }
+    };
+
+    const finalizeTask = async (code: number | null) => {
+      this.procs.delete(taskId);
+      if (taskInfo.status === 'cancelled') return;
+      taskInfo.exitCode = code;
+      const quotaCheck = detectQuotaExhaustion(taskInfo.output, code);
+      if (quotaCheck.exhausted) {
+        taskInfo.status = 'error';
+        taskInfo.quotaExhausted = true;
+        taskInfo.quotaReason = quotaCheck.reason;
+        taskInfo.quotaRetryAfterMs = quotaCheck.retryAfterMs;
+      } else {
+        taskInfo.status = code === 0 ? 'done' : 'error';
+      }
+      taskInfo.finishedAt = new Date().toISOString();
+      await this.checkpoints?.capturePostTurn(taskId);
+      const diffStat = await this.collectDiffStat(effectiveCwd);
+      taskInfo.diffStat = diffStat || undefined;
+      const changedFiles = this.collectChangedFiles(effectiveCwd, taskStartedAtMs);
+      taskInfo.changedFiles = changedFiles.length > 0 ? changedFiles : undefined;
+
+      const finalText = taskInfo.output.trim() || `(进程已退出，exit code = ${code})`;
+      taskInfo.reportPath = this.writeHandoffReport(effectiveCwd, taskInfo, finalText);
+      const updated = this.store.updateMessage(outputMsg.id, {
+        content: finalText.slice(-32000),
+        status: taskInfo.status,
+        role: taskInfo.status === 'error' ? 'error' : 'output',
+        diffStat: taskInfo.diffStat
+      });
+      if (updated) this.onUiUpdate('message:updated', updated);
+      this.onUiUpdate('task:finished', taskInfo);
+    };
+
+    // Universal ACP runner branch (for any user-registered ACP agent)
+    if (customAcp) {
+      const acpEnv = { ...env, ...(customAcp.env || {}) };
+      void runAcpPrompt({
+        command: resolvedExec,
+        args,
+        cwd: effectiveCwd,
+        env: acpEnv,
+        prompt: req.prompt,
+        permissionLevel: state.permissionLevel || 'auto',
+        onDelta: (delta) => appendOutput(delta),
+        onProcess: (proc) => this.procs.set(taskId, proc)
+      }).then((res) => {
+        if (!taskInfo.output.trim() && res.output) {
+          taskInfo.output = res.output;
+        }
+        void finalizeTask(res.exitCode);
+      });
+      return taskInfo;
+    }
+
     const child = spawn(resolvedExec, args, {
-      cwd: fs.existsSync(cwd) ? cwd : process.cwd(),
+      cwd: effectiveCwd,
       env: { ...env, PYTHONUTF8: '1', FORCE_COLOR: '0' },
       shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(resolvedExec),
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true
     });
     this.procs.set(taskId, child);
-
-    let lastPush = 0;
-    const appendOutput = (chunk: string) => {
-      taskInfo.output += chunk;
-      const now = Date.now();
-      if (now - lastPush > 200) {
-        lastPush = now;
-        const updated = this.store.updateMessage(outputMsg.id, {
-          content: taskInfo.output.slice(-24000),
-          status: 'running'
-        });
-        if (updated) this.onUiUpdate('message:updated', updated);
-      }
-    };
 
     child.stdout?.on('data', (buf: Buffer) => appendOutput(buf.toString('utf-8')));
     child.stderr?.on('data', (buf: Buffer) => appendOutput(buf.toString('utf-8')));
@@ -553,35 +658,8 @@ export class CliRunner {
       this.procs.delete(taskId);
     });
 
-    child.on('close', async (code) => {
-      this.procs.delete(taskId);
-      if (taskInfo.status === 'cancelled') return;
-      taskInfo.exitCode = code;
-      const quotaCheck = detectQuotaExhaustion(taskInfo.output, code);
-      if (quotaCheck.exhausted) {
-        taskInfo.status = 'error';
-        taskInfo.quotaExhausted = true;
-        taskInfo.quotaReason = quotaCheck.reason;
-        taskInfo.quotaRetryAfterMs = quotaCheck.retryAfterMs;
-      } else {
-        taskInfo.status = code === 0 ? 'done' : 'error';
-      }
-      taskInfo.finishedAt = new Date().toISOString();
-      const diffStat = await this.collectDiffStat(cwd);
-      taskInfo.diffStat = diffStat || undefined;
-      const changedFiles = this.collectChangedFiles(cwd, taskStartedAtMs);
-      taskInfo.changedFiles = changedFiles.length > 0 ? changedFiles : undefined;
-
-      const finalText = taskInfo.output.trim() || `(进程已退出，exit code = ${code})`;
-      taskInfo.reportPath = this.writeHandoffReport(cwd, taskInfo, finalText);
-      const updated = this.store.updateMessage(outputMsg.id, {
-        content: finalText.slice(-32000),
-        status: taskInfo.status,
-        role: taskInfo.status === 'error' ? 'error' : 'output',
-        diffStat: taskInfo.diffStat
-      });
-      if (updated) this.onUiUpdate('message:updated', updated);
-      this.onUiUpdate('task:finished', taskInfo);
+    child.on('close', (code) => {
+      void finalizeTask(code);
     });
 
     return taskInfo;

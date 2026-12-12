@@ -210,6 +210,28 @@ contextBridge.exposeInMainWorld('fmc', {
     title?: string;
   }) => ipcRenderer.invoke('window:openPopout', req),
 
+  // T3 Code inspired: System Health & KeepAwake, AI Triage, Git Checkpoints & Diff, Custom ACP, Guest Links
+  getSystemHealth: () => ipcRenderer.invoke('system:getHealth'),
+  runAiTriage: (opts?: { agentId?: string; symptom?: string }) =>
+    ipcRenderer.invoke('system:runTriage', opts),
+  listCheckpoints: (filter?: { projectId?: string; agentId?: string }) =>
+    ipcRenderer.invoke('checkpoint:list', filter),
+  getCheckpointDiff: (params: { cwd?: string; mode: 'turn' | 'uncommitted' | 'branch'; taskId?: string }) =>
+    ipcRenderer.invoke('checkpoint:diff', params),
+  revertCheckpoint: (taskId: string) => ipcRenderer.invoke('checkpoint:revert', taskId),
+  saveAcpAgent: (input: {
+    id?: string;
+    name: string;
+    command: string;
+    args: string[];
+    env?: Record<string, string>;
+    badgeColor?: string;
+  }) => ipcRenderer.invoke('acp:saveAgent', input),
+  deleteAcpAgent: (id: string) => ipcRenderer.invoke('acp:deleteAgent', id),
+  createGuestLink: (groupId: string) => ipcRenderer.invoke('guest:createLink', groupId),
+  getGuestLink: (groupId: string) => ipcRenderer.invoke('guest:getLink', groupId),
+  revokeGuestLink: (groupId: string) => ipcRenderer.invoke('guest:revokeLink', groupId),
+
   // Event subscriptions from Main Process
   onEvent: (channel: string, cb: (payload: unknown) => void) => {
     const listener = (_ev: Electron.IpcRendererEvent, payload: unknown) => cb(payload);

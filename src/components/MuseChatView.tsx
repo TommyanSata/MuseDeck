@@ -836,15 +836,21 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
   }
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-white">
-      {/* Slim Codex-style Top Header */}
-      <header className="flex h-11 shrink-0 items-center justify-between border-b border-[#eaecef] bg-white px-5">
+    <div className="flex h-full flex-col overflow-hidden bg-[#f8f9fb]">
+      {/* Slim Unified Top Header */}
+      <header className="flex h-12 shrink-0 items-center justify-between border-b border-[#e5e7ee] bg-white/95 px-5 backdrop-blur-md">
         <div className="flex min-w-0 items-center gap-2.5">
-          <h2 className="truncate text-[13.5px] font-semibold text-[#111827]">Muse 总管</h2>
-          <span className="inline-flex items-center gap-1 rounded-md bg-[#f4f4f5] px-2 py-0.5 text-[11px] font-medium text-[#52525b]">
+          <h2 className="truncate text-[14px] font-bold tracking-tight text-[#0f172a]">Muse 总管</h2>
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+              tunnelStatus.state === 'running'
+                ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/70'
+                : 'bg-[#f1f5f9] text-[#475569]'
+            }`}
+          >
             <span
               className={`h-1.5 w-1.5 rounded-full ${
-                tunnelStatus.state === 'running' ? 'bg-emerald-500' : 'bg-[#a1a1aa]'
+                tunnelStatus.state === 'running' ? 'bg-emerald-500' : 'bg-[#94a3b8]'
               }`}
             />
             {tunnelStatus.state === 'running' ? 'Tailscale 443' : '原生对话'}
@@ -866,7 +872,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
               }
             }}
             disabled={syncingBrief}
-            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] font-medium text-[#52525b] transition-colors hover:bg-[#f4f4f5] hover:text-[#111827] disabled:opacity-60"
+            className="inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-[12px] font-medium text-[#475569] transition-colors hover:bg-[#f1f5f9] hover:text-[#0f172a] disabled:opacity-60"
             title="立即将带版本号的最新协议发给 Muse（覆盖旧记忆）"
           >
             {syncingBrief ? (
@@ -879,7 +885,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
 
           <button
             onClick={() => void onCopyBrief()}
-            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] font-medium text-[#52525b] transition-colors hover:bg-[#f4f4f5] hover:text-[#111827]"
+            className="inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-[12px] font-medium text-[#475569] transition-colors hover:bg-[#f1f5f9] hover:text-[#0f172a]"
           >
             {copiedBrief ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
             {copiedBrief ? '已复制协议' : '复制协议'}
@@ -887,7 +893,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
 
           <button
             onClick={() => setShowMobilePairModal(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] font-medium text-[#52525b] transition-colors hover:bg-[#f4f4f5] hover:text-[#111827]"
+            className="inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-[12px] font-medium text-[#475569] transition-colors hover:bg-[#f1f5f9] hover:text-[#0f172a]"
             title="手机免 VPN 扫码直连 MuseDeck (/m 随身工作台)"
           >
             <Smartphone className="h-3.5 w-3.5" />
@@ -898,7 +904,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
             <>
               <button
                 onClick={() => setViewMode('web')}
-                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] font-medium text-[#52525b] transition-colors hover:bg-[#f4f4f5] hover:text-[#111827]"
+                className="inline-flex h-8 items-center gap-1.5 rounded-xl px-2.5 text-[12px] font-medium text-[#475569] transition-colors hover:bg-[#f1f5f9] hover:text-[#0f172a]"
               >
                 <Globe className="h-3.5 w-3.5" />
                 网页视图
@@ -911,7 +917,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                     title: 'Muse 总管 — MuseDeck'
                   })
                 }
-                className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] font-medium text-[#52525b] transition-colors hover:bg-[#f4f4f5] hover:text-[#111827]"
+                className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-[#e2e5ec] bg-white px-2.5 text-[12px] font-medium text-[#475569] shadow-2xs transition-colors hover:border-[#cbd5e1] hover:bg-[#f8fafc] hover:text-[#0f172a]"
                 title="在独立窗口打开 Muse 总管（可与多个群聊并排联动）"
               >
                 <ExternalLink className="h-3.5 w-3.5" />
@@ -920,14 +926,14 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
             </>
           )}
 
-          <div className="mx-1 h-4 w-[1px] bg-[#eaecef]" />
+          <div className="mx-1 h-4 w-[1px] bg-[#e5e7ee]" />
 
           <button
             onClick={() => setShowInspector((v) => !v)}
-            className={`rounded-lg p-1.5 transition-colors ${
+            className={`flex h-8 w-8 items-center justify-center rounded-xl border transition-colors ${
               showInspector
-                ? 'bg-[#f4f4f5] text-[#111827]'
-                : 'text-[#71717a] hover:bg-[#f4f4f5] hover:text-[#111827]'
+                ? 'border-[#e2e5ec] bg-[#f4f5f7] text-[#0f172a]'
+                : 'border-transparent text-[#64748b] hover:bg-[#f1f5f9] hover:text-[#0f172a]'
             }`}
             title={showInspector ? '收起右侧概览栏' : '展开右侧概览栏'}
           >
@@ -939,7 +945,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
       {/* Main Split: Center Chat + Optional Right Overview Inspector */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Center Conversation Stream */}
-        <div className="flex min-w-0 flex-1 flex-col bg-white">
+        <div className="flex min-w-0 flex-1 flex-col bg-[#f8f9fb]">
           {hasPendingPermission && (
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-200/80 bg-amber-50/80 px-5 py-2 text-[12px] text-amber-900">
               <span className="inline-flex items-center gap-2 font-medium">
@@ -1731,12 +1737,12 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                               </>
                             )}
                           </div>
-                          <div className="rounded-2xl rounded-tr-sm bg-[#f4f4f5] px-4 py-2.5 text-[13.5px] leading-[1.68] text-[#111827] ring-1 ring-[#e4e4e7]/80">
+                          <div className="rounded-2xl rounded-tr-sm bg-gradient-to-br from-[#0f172a] to-[#1e293b] px-4 py-2.5 text-[13.5px] leading-[1.68] text-white shadow-bubble">
                             {displayUserText && <ChatRichBody text={displayUserText} isUser={true} />}
                             {renderRichMedia()}
                           </div>
                         </div>
-                        <div className="mt-5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#18181b] text-[11px] font-semibold text-white shadow-2xs">
+                        <div className="mt-5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-[#0f172a] to-[#334155] text-[11px] font-semibold text-white ring-2 ring-white shadow-2xs">
                           你
                         </div>
                       </div>
@@ -1810,7 +1816,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                           {m.podcastCard && !m.text ? (
                             <div className="max-w-[90%]">{renderRichMedia()}</div>
                           ) : (
-                            <div className="max-w-[90%] rounded-2xl rounded-tl-sm border border-[#eaecef] bg-white px-4 py-3 text-[13.5px] leading-[1.72] text-[#111827] shadow-2xs transition-shadow hover:shadow-xs">
+                            <div className="max-w-[90%] rounded-2xl rounded-tl-sm border border-[#e5e7ee] bg-white px-4 py-3 text-[13.5px] leading-[1.72] text-[#0f172a] shadow-bubble transition-shadow hover:shadow-card">
                               {m.text && (
                                 <ChatRichBody
                                   text={m.text}
@@ -2169,7 +2175,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
           </div>
 
           {/* Floating Codex-style Composer with Perched Pixel Stage */}
-          <div className="shrink-0 bg-gradient-to-t from-white via-white to-white/80 px-5 pt-0 pb-4">
+          <div className="shrink-0 bg-gradient-to-t from-[#f8f9fb] via-[#f8f9fb] to-[#f8f9fb]/80 px-5 pt-0 pb-4">
             <form onSubmit={(e) => void handleSend(e)} className="mx-auto max-w-[760px]">
               <MusePixelStage
                 museAvatarUrl={state.muse.avatarUrl}
@@ -2178,7 +2184,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                 hasUnreadProactive={unreadProactive > 0}
                 openQuestionCount={openQuestions.length}
               />
-              <div className="relative z-10 rounded-2xl border border-[#e4e4e7] bg-white px-3.5 pt-3 pb-2 shadow-composer transition-all focus-within:border-[#a1a1aa] focus-within:shadow-composer-focus">
+              <div className="relative z-10 rounded-2xl border border-[#dfe3ec] bg-white px-3.5 pt-3 pb-2 shadow-composer transition-all focus-within:border-[#94a3b8] focus-within:shadow-composer-focus">
                 {replyingTo && (
                   <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-[#e4e4e7] bg-[#fafafa] px-3 py-1.5 text-[11.5px] text-[#52525b]">
                     <span className="truncate">
@@ -2353,7 +2359,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
         {showInspector && (
           <aside
             style={{ width: `${rightWidth}px` }}
-            className="relative flex shrink-0 flex-col overflow-y-auto border-l border-[#eaecef] bg-[#fafafa] p-3 text-[12px]"
+            className="relative flex shrink-0 flex-col overflow-y-auto border-l border-[#e5e7ee] bg-[#f6f7fa] p-3 text-[12px]"
           >
             {/* Left-edge Drag-Resize Handle */}
             <div
@@ -2367,14 +2373,14 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                 }
               }}
               className={`absolute top-0 -left-[3px] z-30 h-full w-[6px] cursor-col-resize transition-colors ${
-                draggingRight ? 'bg-[#18181b]/20' : 'hover:bg-[#18181b]/15'
+                draggingRight ? 'bg-[#0f172a]/20' : 'hover:bg-[#0f172a]/15'
               }`}
               title="左右拖拽调整右侧栏宽度（双击恢复默认）"
             />
 
             <div className="space-y-3">
               {/* Unified Segmented Overview + Background Tasks + Files/Spaces + Task Progress Card */}
-              <div className="overflow-hidden rounded-2xl border border-[#eaecef] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.02)] divide-y divide-[#f1f1f3]">
+              <div className="overflow-hidden rounded-2xl border border-[#e5e7ee] bg-white shadow-card divide-y divide-[#eef0f4]">
                 {/* 1. 概览 (Status & Quick Jumps) */}
                 <div className="p-3.5">
                   <div className="mb-2 text-[11px] font-medium text-[#8a8f98]">概览</div>
@@ -2825,7 +2831,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
               </div>
 
               {/* Separate Clean Card: 未决议题池 (记悬念) */}
-              <div className="rounded-2xl border border-[#eaecef] bg-white p-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
+              <div className="rounded-2xl border border-[#e5e7ee] bg-white p-3.5 shadow-card">
                 <div className="mb-2 flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <span className="text-[11.5px] font-medium text-[#71717a]">未决议题池</span>
