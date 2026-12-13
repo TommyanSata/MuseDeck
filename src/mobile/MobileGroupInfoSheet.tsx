@@ -295,30 +295,30 @@ export const MobileGroupInfoSheet: React.FC<MobileGroupInfoSheetProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-40 flex flex-col bg-[#f2f3f6] text-[#0f172a]">
-      {/* WeChat/QQ Style Top Header */}
+    <div className="fixed inset-0 z-40 flex flex-col bg-[#EDEDED] text-[#191919]">
+      {/* Authentic WeChat Top Header (#EDEDED) */}
       <header
-        className="flex shrink-0 items-center justify-between border-b border-[#e5e7ee] bg-white/95 px-3 pb-2.5 backdrop-blur-md"
+        className="flex shrink-0 items-center justify-between border-b border-[#DCDCDC] bg-[#EDEDED] px-2 pb-2"
         style={{ paddingTop: 'max(10px, env(safe-area-inset-top))' }}
       >
         <button
           type="button"
           onClick={onClose}
-          className="flex h-9 w-9 items-center justify-center rounded-xl text-[#0f172a] active:bg-[#f1f5f9]"
+          className="flex h-9 w-9 items-center justify-center rounded-lg text-[#191919] active:bg-black/5"
           aria-label="返回群聊"
         >
-          <ChevronLeft className="h-5 w-5" />
+          <ChevronLeft className="h-6 w-6" />
         </button>
-        <h2 className="text-[15.5px] font-bold tracking-[-0.01em] text-[#0f172a]">
+        <h2 className="text-[16.5px] font-semibold text-[#191919]">
           聊天信息({groupMembers.length})
         </h2>
         <button
           type="button"
           onClick={() => setShowSearchModal(true)}
-          className="flex h-9 w-9 items-center justify-center rounded-xl text-[#0f172a] active:bg-[#f1f5f9]"
+          className="flex h-9 w-9 items-center justify-center rounded-lg text-[#191919] active:bg-black/5"
           aria-label="查找聊天记录"
         >
-          <Search className="h-4.5 w-4.5" />
+          <Search className="h-5 w-5" />
         </button>
       </header>
 
@@ -529,7 +529,7 @@ export const MobileGroupInfoSheet: React.FC<MobileGroupInfoSheetProps> = ({
               aria-checked={showMemberStrip}
               onClick={() => onToggleMemberStrip(!showMemberStrip)}
               className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${
-                showMemberStrip ? 'bg-emerald-500' : 'bg-[#d4d8e1]'
+                showMemberStrip ? 'bg-[#07C160]' : 'bg-[#D9D9D9]'
               }`}
             >
               <span
@@ -557,10 +557,10 @@ export const MobileGroupInfoSheet: React.FC<MobileGroupInfoSheetProps> = ({
                   key={opt.id}
                   type="button"
                   onClick={() => void handleSwitchDecisionMode(opt.id)}
-                  className={`rounded-xl border py-2 text-[12px] font-semibold transition-colors ${
+                  className={`rounded-[6px] py-2 text-[12.5px] font-medium transition-colors ${
                     orgDecisionMode === opt.id
-                      ? 'border-[#0f172a] bg-[#0f172a] text-white'
-                      : 'border-[#e2e5ec] bg-[#f8f9fb] text-[#475569]'
+                      ? 'bg-[#07C160] text-white'
+                      : 'bg-[#F2F2F2] text-[#555555] active:bg-[#E5E5E5]'
                   }`}
                 >
                   {opt.label}
@@ -570,17 +570,17 @@ export const MobileGroupInfoSheet: React.FC<MobileGroupInfoSheetProps> = ({
           </div>
         </section>
 
-        {/* Block 5: Danger Zone (Delete / Dissolve Group) */}
+        {/* Block 5: WeChat Red Danger Row */}
         {!isHq && (
-          <section className="bg-white">
+          <section className="border-y border-[#E5E5E5] bg-white">
             <button
               type="button"
               disabled={deletingGroup}
               onClick={() => void handleDeleteGroup()}
-              className="flex w-full items-center justify-center gap-1.5 py-3.5 text-[14.5px] font-semibold text-red-600 active:bg-red-50 disabled:opacity-50"
+              className="flex w-full items-center justify-center gap-1.5 py-3.5 text-[15.5px] font-medium text-[#FA5151] active:bg-[#ECECEC] disabled:opacity-50"
             >
               <Trash2 className="h-4 w-4" />
-              {deletingGroup ? '处理中...' : isDm ? '关闭此私聊会话' : '删除并解散群聊'}
+              {deletingGroup ? '处理中...' : isDm ? '关闭此私聊会话' : '删除并退出'}
             </button>
           </section>
         )}

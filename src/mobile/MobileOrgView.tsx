@@ -1,22 +1,22 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft,
-  ArrowUp,
   AtSign,
   Building2,
   Check,
-  ChevronRight,
+  ChevronLeft,
   Clock,
   Copy,
   FileText,
-  FolderKanban,
+  FolderPlus,
   Loader2,
-  MessageSquare,
   MoreHorizontal,
   Play,
-  Plus,
+  PlusCircle,
   Reply,
+  Search,
+  Settings2,
   Sparkles,
+  Users,
   X
 } from 'lucide-react';
 import {
@@ -31,15 +31,17 @@ import {
   OrgPendingQuotaResume,
   OrgSharedFile
 } from '../types';
-import {
-  OrgGroupMosaicAvatar,
-  OrgMemberAvatar
-} from '../components/OrgAvatar';
+import { OrgGroupMosaicAvatar, OrgMemberAvatar } from '../components/OrgAvatar';
 import { formatShortResetCountdown } from '../components/QuotaMeterPills';
 import { MobileGroupInfoSheet } from './MobileGroupInfoSheet';
 import { MobileMemberSheet } from './MobileMemberSheet';
 import { MobileRosterCard } from './MobileRosterCard';
 import { MobileApiFetchFn, MobileCliOption, MobileOrgPatch } from './types';
+
+export interface MobileOrgExternalActions {
+  openNewGroup: () => void;
+  openNewDept: () => void;
+}
 
 interface MobileOrgViewProps {
   orgGroups: OrgChatGroup[];
@@ -58,14 +60,44 @@ interface MobileOrgViewProps {
   apiFetch: MobileApiFetchFn;
   onOrgPatch: (patch: MobileOrgPatch) => void;
   backHandlerRef?: React.MutableRefObject<(() => boolean) | null>;
+  externalActionRef?: React.MutableRefObject<MobileOrgExternalActions | null>;
   onSubDepthChange?: (hasSubView: boolean) => void;
+  onDetailOpenChange?: (inChat: boolean) => void;
   showToast: (msg: string) => void;
 }
 
-function formatShortTime(iso?: string): string {
+function formatListTime(iso?: string): string {
   if (!iso) return '';
   try {
-    return new Date(iso).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+    const dt = new Date(iso);
+    if (Number.isNaN(dt.getTime())) return '';
+    const now = new Date();
+    const sameDay =
+      dt.getFullYear() === now.getFullYear() &&
+      dt.getMonth() === now.getMonth() &&
+      dt.getDate() === now.getDate();
+    if (sameDay) {
+      return dt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+    }
+    return `${dt.getMonth() + 1}/${dt.getDate()}`;
+  } catch {
+    return '';
+  }
+}
+
+function formatDividerTime(iso?: string): string {
+  if (!iso) return '';
+  try {
+    const dt = new Date(iso);
+    if (Number.isNaN(dt.getTime())) return '';
+    const now = new Date();
+    const hhmm = dt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+    const sameDay =
+      dt.getFullYear() === now.getFullYear() &&
+      dt.getMonth() === now.getMonth() &&
+      dt.getDate() === now.getDate();
+    if (sameDay) return hhmm;
+    return `${dt.getMonth() + 1}月${dt.getDate()}日 ${hhmm}`;
   } catch {
     return '';
   }
@@ -88,16 +120,23 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
   apiFetch,
   onOrgPatch,
   backHandlerRef,
+  externalActionRef,
   onSubDepthChange,
+  onDetailOpenChange,
   showToast
 }) => {
   const [mobileShowDetail, setMobileShowDetail] = useState(false);
+  const [listFilter, setListFilter] = useState<'all' | 'project' | 'department' | 'dm'>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+
   const [composerText, setComposerText] = useState('');
   const [sending, setSending] = useState(false);
   const [replyingMsg, setReplyingMsg] = useState<OrgChatMessage | null>(null);
   const [showMentionBar, setShowMentionBar] = useState(false);
+  const [showPlusTray, setShowPlusTray] = useState(false);
+  const [activeBubbleMenuId, setActiveBubbleMenuId] = useState('');
 
-  // WeChat/QQ Style Group Info Sheet & Member Process Sheet
+  // WeChat Group Info Sheet & Member Process Sheet
   const [showGroupInfo, setShowGroupInfo] = useState(false);
   const [showMemberStrip, setShowMemberStrip] = useState(true);
   const [busyResumeId, setBusyResumeId] = useState('');
@@ -122,6 +161,21 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
   const msgEndRef = useRef<HTMLDivElement | null>(null);
   const groupInfoBackRef = useRef<(() => boolean) | null>(null);
 
+  useEffect(() => {
+    if (!externalActionRef) return;
+    externalActionRef.current = {
+      openNewGroup: () => setShowNewGroup(true),
+      openNewDept: () => setShowNewDept(true)
+    };
+    return () => {
+      externalActionRef.current = null;
+    };
+  }, [externalActionRef]);
+
+  useEffect(() => {
+    onDetailOpenChange?.(mobileShowDetail);
+  }, [mobileShowDetail, onDetailOpenChange]);
+
   const hasSubView = Boolean(
     readingFile ||
       inspectMember ||
@@ -129,6 +183,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
       showNewGroup ||
       showNewDept ||
       showMentionBar ||
+      showPlusTray ||
       mobileShowDetail
   );
 
@@ -160,6 +215,10 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
         setShowNewDept(false);
         return true;
       }
+      if (showPlusTray) {
+        setShowPlusTray(false);
+        return true;
+      }
       if (showMentionBar) {
         setShowMentionBar(false);
         return true;
@@ -180,6 +239,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
     showGroupInfo,
     showNewGroup,
     showNewDept,
+    showPlusTray,
     showMentionBar,
     mobileShowDetail
   ]);
@@ -192,23 +252,33 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
     [museAvatarUrl, museAvatarKind]
   );
 
-  // Categorize groups identically to Desktop v1.1 (Project Groups with HQ pinned / Department Groups / DMs)
   const { projectGroups, deptGroups, dmGroups } = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const matches = (g: OrgChatGroup) => {
+      if (!q) return true;
+      if (g.name.toLowerCase().includes(q)) return true;
+      if ((g.lastMessagePreview || '').toLowerCase().includes(q)) return true;
+      return g.memberIds.some((mid) => {
+        const m = orgMembers.find((x) => x.id === mid);
+        return m ? m.nickname.toLowerCase().includes(q) : false;
+      });
+    };
+
     const projs = orgGroups
-      .filter((g) => g.kind === 'project')
+      .filter((g) => g.kind === 'project' && matches(g))
       .sort((a, b) => {
         if (a.projectId === 'proj-default') return -1;
         if (b.projectId === 'proj-default') return 1;
         return new Date(b.lastMessageAt || b.updatedAt).getTime() - new Date(a.lastMessageAt || a.updatedAt).getTime();
       });
     const depts = orgGroups
-      .filter((g) => g.kind === 'department')
+      .filter((g) => g.kind === 'department' && matches(g))
       .sort((a, b) => new Date(b.lastMessageAt || b.updatedAt).getTime() - new Date(a.lastMessageAt || a.updatedAt).getTime());
     const dms = orgGroups
-      .filter((g) => g.kind === 'member_dm')
+      .filter((g) => g.kind === 'member_dm' && matches(g))
       .sort((a, b) => new Date(b.lastMessageAt || b.updatedAt).getTime() - new Date(a.lastMessageAt || a.updatedAt).getTime());
     return { projectGroups: projs, deptGroups: depts, dmGroups: dms };
-  }, [orgGroups]);
+  }, [orgGroups, orgMembers, searchQuery]);
 
   const activeGroup = useMemo(() => {
     return orgGroups.find((g) => g.id === selectedGroupId) || projectGroups[0] || orgGroups[0] || null;
@@ -241,7 +311,6 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
     msgEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [activeMessages.length, activeGroup?.id, mobileShowDetail]);
 
-  // Keep inspected member fresh when SSE updates member status
   const liveInspectMember = useMemo(() => {
     if (!inspectMember) return null;
     return orgMembers.find((m) => m.id === inspectMember.id) || inspectMember;
@@ -251,7 +320,10 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
     onSelectGroupId(grp.id);
     setMobileShowDetail(true);
     setShowGroupInfo(false);
+    setShowPlusTray(false);
+    setShowMentionBar(false);
     setReplyingMsg(null);
+    setActiveBubbleMenuId('');
   };
 
   const handleSendGroupMsg = async (e?: React.FormEvent) => {
@@ -260,6 +332,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
     if (!text || !activeGroup || sending) return;
     setComposerText('');
     setShowMentionBar(false);
+    setShowPlusTray(false);
     const replyId = replyingMsg?.id;
     setReplyingMsg(null);
     setSending(true);
@@ -362,213 +435,267 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
 
   const insertMention = (m: OrgMember) => {
     const tag = `@${m.nickname} `;
-    setComposerText((prev) => (prev.endsWith('@') ? prev.slice(0, -1) + tag : `${prev}${prev && !prev.endsWith(' ') ? ' ' : ''}${tag}`));
+    setComposerText((prev) =>
+      prev.endsWith('@') ? prev.slice(0, -1) + tag : `${prev}${prev && !prev.endsWith(' ') ? ' ' : ''}${tag}`
+    );
     setShowMentionBar(false);
   };
 
-  const renderGroupRow = (grp: OrgChatGroup, accent: 'project' | 'department' | 'dm') => {
+  // Authentic WeChat Chat List Row (68px height, 48px squircle mosaic avatar, 76px inset hairline divider)
+  const renderWeChatRow = (grp: OrgChatGroup, isLastInBlock: boolean) => {
     const members = grp.memberIds
       .map((id) => orgMembers.find((m) => m.id === id))
       .filter((m): m is OrgMember => Boolean(m));
     const busyCount = members.filter((m) => m.kind === 'cli' && m.status === 'busy').length;
+    const waitingResume = orgPendingQuotaResumes.some((r) => r.groupId === grp.id && r.status === 'waiting');
     const isHq = grp.projectId === 'proj-default';
     const isSelected = activeGroup?.id === grp.id;
-    const accentBar =
-      accent === 'department' ? 'bg-violet-600' : accent === 'dm' ? 'bg-emerald-600' : 'bg-[#0f172a]';
 
     return (
       <button
         key={grp.id}
         type="button"
         onClick={() => handleOpenGroup(grp)}
-        className={`relative flex w-full items-center gap-2.5 rounded-2xl px-3 py-2.5 text-left transition-all ${
-          isSelected
-            ? 'bg-white shadow-row ring-1 ring-[#e2e5ec]'
-            : 'bg-white/60 hover:bg-white active:bg-white'
+        className={`relative flex w-full items-center gap-3 px-4 py-3 text-left transition-colors active:bg-[#ECECEC] ${
+          isSelected ? 'lg:bg-[#ECECEC] bg-white' : 'bg-white'
         }`}
       >
-        {isSelected && (
-          <span className={`absolute left-0 top-2.5 bottom-2.5 w-[3px] rounded-r-full ${accentBar}`} />
-        )}
-        <OrgGroupMosaicAvatar members={members} muse={museConfig} size="md" />
+        {/* 48x48 WeChat Squircle Group Avatar + Crimson Busy Badge */}
+        <div className="relative shrink-0">
+          <div className="overflow-hidden rounded-[6px] bg-[#E5E5E5] p-0.5">
+            <OrgGroupMosaicAvatar members={members} muse={museConfig} size="md" />
+          </div>
+          {busyCount > 0 && (
+            <span className="absolute -right-1.5 -top-1.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#FA5151] px-1 text-[10px] font-bold leading-none text-white ring-2 ring-white tabular-nums">
+              {busyCount}
+            </span>
+          )}
+        </div>
+
+        {/* Title + Preview */}
         <div className="min-w-0 flex-1">
-          <div className="flex items-center justify-between gap-1.5">
+          <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate text-[13.5px] font-semibold text-[#0f172a]">{grp.name}</span>
+              <span className="truncate text-[16px] font-medium leading-snug text-[#191919]">{grp.name}</span>
               {isHq && (
-                <span className="shrink-0 rounded-md bg-gradient-to-r from-[#0f172a] to-[#334155] px-1.5 py-0.2 text-[9.5px] font-semibold text-amber-200">
-                  公司大群
+                <span className="shrink-0 rounded-[4px] bg-[#07C160]/12 px-1.5 py-0.5 text-[10px] font-semibold text-[#07C160]">
+                  大群
+                </span>
+              )}
+              {grp.kind === 'department' && (
+                <span className="shrink-0 rounded-[4px] bg-[#576B95]/12 px-1.5 py-0.5 text-[10px] font-semibold text-[#576B95]">
+                  部门
                 </span>
               )}
             </div>
-            <span className="shrink-0 font-mono text-[10px] text-[#94a3b8]">
-              {formatShortTime(grp.lastMessageAt || grp.updatedAt)}
+            <span className="shrink-0 text-[11.5px] text-[#B2B2B2] tabular-nums">
+              {formatListTime(grp.lastMessageAt || grp.updatedAt)}
             </span>
           </div>
-          <div className="mt-0.5 flex items-center justify-between gap-2">
-            <span className="truncate text-[11.5px] text-[#64748b]">
-              {grp.lastMessagePreview || grp.description || `${members.length} 人`}
-            </span>
-            {busyCount > 0 && (
-              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-red-50 px-1.5 py-0.2 text-[10px] font-semibold text-red-600">
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-red-500" />
-                {busyCount} 忙
-              </span>
-            )}
+
+          <div className="mt-1 flex items-center justify-between gap-2">
+            <p className="truncate text-[13px] leading-snug text-[#888888]">
+              {busyCount > 0 && <span className="mr-1 font-medium text-[#07C160]">[执行中]</span>}
+              {!busyCount && waitingResume && (
+                <span className="mr-1 font-medium text-[#FA9D3B]">[待自动续跑]</span>
+              )}
+              {grp.lastMessagePreview || grp.description || `${members.length} 位成员`}
+            </p>
           </div>
         </div>
-        <ChevronRight className="h-4 w-4 shrink-0 text-[#cbd5e1] lg:hidden" />
+
+        {/* Iconic WeChat 76px Inset Bottom Hairline Divider */}
+        {!isLastInBlock && (
+          <span className="pointer-events-none absolute bottom-0 left-[76px] right-0 h-[0.5px] bg-[#E5E5E5]" />
+        )}
       </button>
     );
   };
 
   const activeBusyCount = activeGroupMembers.filter((m) => m.kind === 'cli' && m.status === 'busy').length;
+  const activeGroupResumes = activeGroup
+    ? orgPendingQuotaResumes.filter((r) => r.groupId === activeGroup.id && r.status === 'waiting')
+    : [];
 
   return (
-    <div className="flex min-h-0 w-full min-w-0 flex-1 overflow-hidden bg-[#f8f9fb] lg:grid lg:grid-cols-[320px_minmax(0,1fr)]">
-      {/* ================= LEFT / LIST PANE (Always shown on Tablet/Desktop, toggled on Phone) ================= */}
+    <div className="flex min-h-0 w-full min-w-0 flex-1 overflow-hidden bg-[#EDEDED] lg:grid lg:grid-cols-[336px_minmax(0,1fr)]">
+      {/* ================= LEFT / WECHAT CHAT LIST PANE ================= */}
       <aside
         className={`${
           mobileShowDetail ? 'hidden lg:flex' : 'flex'
-        } min-h-0 min-w-0 w-full flex-1 flex-col overflow-y-auto overflow-x-hidden border-r border-[#e5e7ee] bg-[#f4f5f7] px-3 py-3 space-y-4`}
+        } min-h-0 min-w-0 w-full flex-1 flex-col overflow-hidden border-r border-[#DCDCDC] bg-[#EDEDED]`}
       >
-        {/* Section 1: Project Groups (Company HQ pinned) */}
-        <section className="space-y-1.5">
-          <div className="flex items-center justify-between px-1">
-            <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#64748b]">
-              <FolderKanban className="h-3.5 w-3.5 text-indigo-600" />
-              <span>项目群</span>
-              <span className="rounded-full bg-white px-1.5 py-0.2 font-mono text-[10px] text-[#475569] tabular-nums shadow-2xs">
-                {projectGroups.length}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowNewGroup(true)}
-              className="inline-flex items-center gap-0.5 rounded-lg bg-white px-2 py-1 text-[11px] font-semibold text-[#0f172a] shadow-2xs ring-1 ring-[#e2e5ec] active:bg-[#f1f5f9]"
-            >
-              <Plus className="h-3 w-3" /> 新建群
-            </button>
+        {/* WeChat Search Bar + Quick Category Filter */}
+        <div className="shrink-0 bg-[#EDEDED] px-3 pt-2 pb-2 space-y-2">
+          <div className="flex items-center gap-2 rounded-[6px] bg-white px-3 py-1.5">
+            <Search className="h-4 w-4 shrink-0 text-[#B2B2B2]" />
+            <input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="搜索项目群、部门、成员"
+              className="w-full bg-transparent text-[14px] text-[#191919] placeholder-[#B2B2B2] outline-none"
+            />
+            {searchQuery && (
+              <button type="button" onClick={() => setSearchQuery('')} className="text-[#B2B2B2]">
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
-          <div className="space-y-1.5">
-            {projectGroups.map((g) => renderGroupRow(g, 'project'))}
-          </div>
-        </section>
 
-        {/* Section 2: Department Groups */}
-        <section className="space-y-1.5">
-          <div className="flex items-center justify-between px-1">
-            <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#64748b]">
-              <Building2 className="h-3.5 w-3.5 text-violet-600" />
-              <span>部门群</span>
-              <span className="rounded-full bg-white px-1.5 py-0.2 font-mono text-[10px] text-[#475569] tabular-nums shadow-2xs">
-                {deptGroups.length}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowNewDept(true)}
-              className="inline-flex items-center gap-0.5 rounded-lg bg-white px-2 py-1 text-[11px] font-semibold text-violet-700 shadow-2xs ring-1 ring-violet-200/80 active:bg-violet-50"
-            >
-              <Plus className="h-3 w-3" /> 建部门
-            </button>
+          <div className="flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+            {(
+              [
+                { id: 'all', label: `全部 (${projectGroups.length + deptGroups.length + dmGroups.length})` },
+                { id: 'project', label: `项目群 (${projectGroups.length})` },
+                { id: 'department', label: `部门 (${deptGroups.length})` },
+                { id: 'dm', label: `私聊 (${dmGroups.length})` }
+              ] as const
+            ).map((f) => {
+              const active = listFilter === f.id;
+              return (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setListFilter(f.id)}
+                  className={`shrink-0 rounded-full px-3 py-1 text-[12px] font-medium transition-colors ${
+                    active
+                      ? 'bg-[#07C160] text-white'
+                      : 'bg-white text-[#555555] active:bg-[#E5E5E5]'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              );
+            })}
           </div>
-          {deptGroups.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-[#dfe3ec] bg-white/60 px-3 py-3 text-[11.5px] text-[#64748b]">
-              可按职能创建「研发部 / 调研部」并指定 CLI 主管带队并行派活
-            </div>
-          ) : (
-            <div className="space-y-1.5">{deptGroups.map((g) => renderGroupRow(g, 'department'))}</div>
-          )}
-        </section>
+        </div>
 
-        {/* Section 3: Active Employee DMs */}
-        <section className="space-y-1.5">
-          <div className="flex items-center gap-1.5 px-1 text-[11px] font-bold uppercase tracking-wider text-[#64748b]">
-            <MessageSquare className="h-3.5 w-3.5 text-emerald-600" />
-            <span>私聊</span>
-            <span className="rounded-full bg-white px-1.5 py-0.2 font-mono text-[10px] text-[#475569] tabular-nums shadow-2xs">
-              {dmGroups.length}
-            </span>
-          </div>
-          {dmGroups.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-[#dfe3ec] bg-white/60 px-3 py-3 text-[11.5px] text-[#64748b]">
-              点击群内成员查看分析过程并发消息后，会自动沉淀到此处
-            </div>
-          ) : (
-            <div className="space-y-1.5">{dmGroups.map((g) => renderGroupRow(g, 'dm'))}</div>
+        {/* Edge-to-edge WeChat Chat Rows */}
+        <div className="flex-1 overflow-y-auto overflow-x-hidden bg-[#EDEDED] pb-4">
+          {(listFilter === 'all' || listFilter === 'project') && projectGroups.length > 0 && (
+            <section>
+              {listFilter === 'all' && (
+                <div className="flex items-center justify-between px-4 py-1.5 text-[12px] text-[#888888]">
+                  <span>项目群</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowNewGroup(true)}
+                    className="font-medium text-[#576B95] active:opacity-70"
+                  >
+                    + 新建群
+                  </button>
+                </div>
+              )}
+              <div className="border-y border-[#E5E5E5] bg-white">
+                {projectGroups.map((g, idx) => renderWeChatRow(g, idx === projectGroups.length - 1))}
+              </div>
+            </section>
           )}
-        </section>
+
+          {(listFilter === 'all' || listFilter === 'department') && (
+            <section className={listFilter === 'all' ? 'mt-2' : ''}>
+              <div className="flex items-center justify-between px-4 py-1.5 text-[12px] text-[#888888]">
+                <span>部门群</span>
+                <button
+                  type="button"
+                  onClick={() => setShowNewDept(true)}
+                  className="font-medium text-[#576B95] active:opacity-70"
+                >
+                  + 建部门
+                </button>
+              </div>
+              {deptGroups.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setShowNewDept(true)}
+                  className="flex w-full items-center gap-3 border-y border-[#E5E5E5] bg-white px-4 py-3.5 text-left active:bg-[#ECECEC]"
+                >
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[6px] bg-[#576B95]/10 text-[#576B95]">
+                    <Building2 className="h-5 w-5" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[15px] font-medium text-[#191919]">创建部门组织</div>
+                    <div className="mt-0.5 truncate text-[12.5px] text-[#888888]">
+                      建立研发部 / 调研部，指定 CLI 主管带队并行派活
+                    </div>
+                  </div>
+                </button>
+              ) : (
+                <div className="border-y border-[#E5E5E5] bg-white">
+                  {deptGroups.map((g, idx) => renderWeChatRow(g, idx === deptGroups.length - 1))}
+                </div>
+              )}
+            </section>
+          )}
+
+          {(listFilter === 'all' || listFilter === 'dm') && (
+            <section className={listFilter === 'all' ? 'mt-2' : ''}>
+              <div className="px-4 py-1.5 text-[12px] text-[#888888]">员工私聊</div>
+              {dmGroups.length === 0 ? (
+                <div className="border-y border-[#E5E5E5] bg-white px-4 py-3.5 text-[13px] text-[#888888]">
+                  点进群聊成员查看分析过程并发消息后，私聊会话会自动沉淀于此
+                </div>
+              ) : (
+                <div className="border-y border-[#E5E5E5] bg-white">
+                  {dmGroups.map((g, idx) => renderWeChatRow(g, idx === dmGroups.length - 1))}
+                </div>
+              )}
+            </section>
+          )}
+        </div>
       </aside>
 
-      {/* ================= RIGHT / ACTIVE GROUP CHAT ROOM ================= */}
+      {/* ================= RIGHT / WECHAT IMMERSIVE CHAT ROOM ================= */}
       <div
         className={`${
           mobileShowDetail ? 'flex' : 'hidden lg:flex'
-        } min-h-0 min-w-0 w-full flex-1 flex-col overflow-x-hidden bg-[#f8f9fb]`}
+        } min-h-0 min-w-0 w-full flex-1 flex-col overflow-x-hidden bg-[#EDEDED]`}
       >
         {!activeGroup ? (
-          <div className="my-auto p-6 text-center text-[13px] text-[#64748b]">请选择或新建一个群聊</div>
+          <div className="my-auto p-6 text-center text-[14px] text-[#888888]">请选择或新建一个群聊</div>
         ) : (
           <>
-            {/* WeChat / QQ Style Group Header (Back + Title + Single '...' Menu Button) */}
-            <div className="flex w-full min-w-0 shrink-0 items-center justify-between gap-2 border-b border-[#e5e7ee] bg-white/95 px-3 py-2 backdrop-blur-md">
-              <div className="flex min-w-0 flex-1 items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setMobileShowDetail(false)}
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#e2e5ec] bg-white text-[#475569] active:bg-[#f1f5f9] lg:hidden"
-                  aria-label="返回群聊列表"
-                >
-                  <ArrowLeft className="h-4 w-4" />
-                </button>
-                <OrgGroupMosaicAvatar members={activeGroupMembers} muse={museConfig} size="sm" />
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
-                    <span className="truncate text-[14px] font-bold text-[#0f172a]">{activeGroup.name}</span>
-                    <span
-                      className={`shrink-0 rounded-full px-1.5 py-0.2 text-[9.5px] font-semibold ${
-                        activeGroup.projectId === 'proj-default'
-                          ? 'bg-[#0f172a] text-amber-200'
-                          : activeGroup.kind === 'department'
-                            ? 'bg-violet-50 text-violet-700'
-                            : activeGroup.kind === 'member_dm'
-                              ? 'bg-emerald-50 text-emerald-700'
-                              : 'bg-indigo-50 text-indigo-700'
-                      }`}
-                    >
-                      {activeGroup.projectId === 'proj-default'
-                        ? '公司大群'
-                        : activeGroup.kind === 'department'
-                          ? '部门群'
-                          : activeGroup.kind === 'member_dm'
-                            ? '私聊'
-                            : '项目群'}
-                    </span>
-                  </div>
-                  <div className="truncate text-[10.5px] text-[#64748b]">
-                    {activeGroupMembers.length} 人
-                    {activeBusyCount > 0 ? ` · 🔴 ${activeBusyCount} 位执行中` : ' · 🟢 全员待命'}
-                    {activeFiles.length > 0 ? ` · ${activeFiles.length} 份群文件` : ''}
-                  </div>
+            {/* Authentic WeChat Chat Top Bar (#EDEDED + hairline) */}
+            <div
+              className="flex w-full min-w-0 shrink-0 items-center justify-between gap-2 border-b border-[#DCDCDC] bg-[#EDEDED] px-2 pb-2"
+              style={{ paddingTop: 'max(10px, env(safe-area-inset-top))' }}
+            >
+              <button
+                type="button"
+                onClick={() => setMobileShowDetail(false)}
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#191919] active:bg-black/5 lg:hidden"
+                aria-label="返回消息列表"
+              >
+                <ChevronLeft className="h-6 w-6" />
+              </button>
+
+              <div className="min-w-0 flex-1 text-center lg:pl-2 lg:text-left">
+                <div className="truncate text-[16.5px] font-semibold leading-tight text-[#191919]">
+                  {activeGroup.name}
+                  {activeGroup.kind !== 'member_dm' ? ` (${activeGroupMembers.length})` : ''}
                 </div>
+                {activeBusyCount > 0 && (
+                  <div className="mt-0.5 truncate text-[11px] font-medium text-[#07C160]">
+                    {activeBusyCount} 位 CLI 成员正在执行中...
+                  </div>
+                )}
               </div>
 
               <button
                 type="button"
                 onClick={() => setShowGroupInfo(true)}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[#0f172a] transition-colors hover:bg-[#f1f5f9] active:bg-[#e2e8f0]"
-                title="群聊信息与功能设置"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#191919] active:bg-black/5"
+                title="聊天信息"
                 aria-label="聊天信息"
               >
-                <MoreHorizontal className="h-5 w-5" />
+                <MoreHorizontal className="h-6 w-6" />
               </button>
             </div>
 
-            {/* Smooth Touch-Scrollable Quick Member Status Strip (Viewport-locked, never overflows screen!) */}
-            {showMemberStrip && activeGroupMembers.some((m) => m.kind === 'cli') && (
-              <div className="w-full min-w-0 shrink-0 overflow-x-auto overscroll-x-contain touch-pan-x border-b border-[#eef0f4] bg-white/80 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                <div className="flex w-max items-center gap-2 px-3 py-1.5">
+            {/* Optional Compact Member Quick-Access Strip (toggled from '•••' Chat Info) */}
+            {showMemberStrip && activeGroupMembers.filter((m) => m.kind === 'cli').length > 0 && (
+              <div className="w-full min-w-0 shrink-0 overflow-x-auto overscroll-x-contain touch-pan-x border-b border-[#E2E2E2] bg-[#F7F7F7] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                <div className="flex w-max items-center gap-1.5 px-3 py-1.5">
                   {activeGroupMembers
                     .filter((m) => m.kind === 'cli')
                     .map((m) => (
@@ -576,133 +703,244 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
                         key={m.id}
                         type="button"
                         onClick={() => setInspectMember(m)}
-                        className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[#e5e7ee] bg-white py-0.5 pl-1 pr-2.5 text-[11.5px] font-medium text-[#334155] shadow-2xs active:bg-[#f1f5f9]"
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-[6px] border border-[#E5E5E5] bg-white px-2 py-1 text-[11.5px] font-medium text-[#191919] active:bg-[#ECECEC]"
                       >
                         <OrgMemberAvatar member={m} muse={museConfig} size="xs" />
-                        <span className="max-w-[116px] truncate">{m.nickname}</span>
+                        <span className="max-w-[96px] truncate">{m.nickname}</span>
                       </button>
                     ))}
                 </div>
               </div>
             )}
 
-            {/* Message Stream */}
-            <div className="flex-1 space-y-3 overflow-y-auto px-3.5 py-3.5">
+            {/* Authentic WeChat Message Stream (#EDEDED Canvas) */}
+            <div
+              className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-3 py-3 space-y-3.5"
+              onClick={() => {
+                if (activeBubbleMenuId) setActiveBubbleMenuId('');
+                if (showPlusTray) setShowPlusTray(false);
+              }}
+            >
               {activeMessages.length === 0 ? (
-                <div className="mx-auto mt-8 max-w-xs rounded-2xl border border-[#e5e7ee] bg-white p-5 text-center shadow-card">
-                  <div className="mx-auto mb-2.5 flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-[#0f172a] to-[#334155] text-amber-200">
+                <div className="mx-auto mt-10 max-w-[290px] rounded-[8px] bg-white/85 px-5 py-6 text-center">
+                  <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-[10px] bg-[#07C160]/12 text-[#07C160]">
                     <Sparkles className="h-5 w-5" />
                   </div>
-                  <div className="text-[14px] font-bold text-[#0f172a]">欢迎来到「{activeGroup.name}」</div>
-                  <p className="mt-1 text-[12px] leading-relaxed text-[#64748b]">
-                    直接发任务将由 Muse总管 评估并弹出成员确认卡；点击下方「@」可直接点名任意 CLI 成员或部门主管执行。
+                  <div className="mt-3 text-[15px] font-semibold text-[#191919]">
+                    已进入「{activeGroup.name}」
+                  </div>
+                  <p className="mt-1.5 text-[12.5px] leading-relaxed text-[#7F7F7F]">
+                    直接发任务将由 Muse总管 评估并弹出成员确认卡；点左下角 @ 可直接点名任意 CLI 成员干活。
                   </p>
                 </div>
               ) : (
-                activeMessages.map((msg) => {
-                  const senderMember = orgMembers.find((m) => m.id === msg.senderId);
+                activeMessages.map((msg, idx) => {
+                  const prev = idx > 0 ? activeMessages[idx - 1] : null;
+                  const showTimeDivider =
+                    !prev ||
+                    new Date(msg.createdAt).getTime() - new Date(prev.createdAt).getTime() > 5 * 60 * 1000;
+
                   if (msg.kind === 'system') {
                     return (
-                      <div key={msg.id} className="flex justify-center">
-                        <span className="rounded-full border border-[#e5e7ee] bg-white/85 px-3 py-1 text-[11px] text-[#64748b]">
-                          {msg.content}
-                        </span>
-                      </div>
+                      <React.Fragment key={msg.id}>
+                        {showTimeDivider && (
+                          <div className="flex justify-center py-0.5">
+                            <span className="text-[11.5px] text-[#999999] tabular-nums">
+                              {formatDividerTime(msg.createdAt)}
+                            </span>
+                          </div>
+                        )}
+                        <div className="flex justify-center px-6">
+                          <span className="rounded-[4px] bg-black/[0.06] px-2.5 py-0.5 text-center text-[11.5px] text-[#7F7F7F]">
+                            {msg.content}
+                          </span>
+                        </div>
+                      </React.Fragment>
                     );
                   }
 
                   const isBoss = msg.senderKind === 'user';
+                  const sender = orgMembers.find((m) => m.id === msg.senderId);
                   const replied = msg.replyToMessageId
-                    ? activeMessages.find((x) => x.id === msg.replyToMessageId)
-                    : undefined;
+                    ? activeMessages.find((m) => m.id === msg.replyToMessageId)
+                    : null;
                   const attachedFiles = (msg.sharedFileIds || [])
-                    .map((fid) => orgSharedFiles.find((f) => f.id === fid))
-                    .filter((f): f is OrgSharedFile => Boolean(f));
+                    .map((fid) => activeFiles.find((f) => f.id === fid))
+                    .filter((x): x is OrgSharedFile => Boolean(x));
+                  const showActions = activeBubbleMenuId === msg.id;
 
                   return (
-                    <div
-                      key={msg.id}
-                      className={`flex items-start gap-2 ${isBoss ? 'flex-row-reverse' : 'flex-row'}`}
-                    >
-                      <OrgMemberAvatar
-                        member={senderMember}
-                        muse={museConfig}
-                        size="sm"
-                        onClick={() => {
-                          if (senderMember && senderMember.kind !== 'user') {
-                            setInspectMember(senderMember);
-                          }
-                        }}
-                      />
+                    <React.Fragment key={msg.id}>
+                      {showTimeDivider && (
+                        <div className="flex justify-center py-0.5">
+                          <span className="text-[11.5px] text-[#999999] tabular-nums">
+                            {formatDividerTime(msg.createdAt)}
+                          </span>
+                        </div>
+                      )}
 
-                      <div className={`flex min-w-0 max-w-[84%] flex-col ${isBoss ? 'items-end' : 'items-start'}`}>
-                        <div className="mb-1 flex items-center gap-1.5 px-0.5 text-[10.5px] text-[#64748b]">
-                          <span className="font-semibold text-[#334155]">{msg.senderName}</span>
-                          <span className="font-mono">{formatShortTime(msg.createdAt)}</span>
-                          <button
-                            type="button"
-                            onClick={() => setReplyingMsg(msg)}
-                            className="rounded px-1 text-[#94a3b8] active:bg-[#eef0f5] active:text-[#0f172a]"
-                          >
-                            <Reply className="h-3 w-3" />
-                          </button>
+                      <div className={`flex items-start gap-2.5 ${isBoss ? 'flex-row-reverse' : 'flex-row'}`}>
+                        {/* 40x40 WeChat Squircle Avatar */}
+                        <div
+                          className="shrink-0 overflow-hidden rounded-[6px]"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (sender && sender.kind === 'cli') setInspectMember(sender);
+                          }}
+                        >
+                          <OrgMemberAvatar member={sender} muse={museConfig} size="md" />
                         </div>
 
-                        {replied && (
-                          <div className="mb-1 max-w-full truncate rounded-lg border border-[#e5e7ee] bg-white/80 px-2 py-0.5 text-[10.5px] text-[#64748b]">
-                            回复 {replied.senderName}：{replied.content.slice(0, 48)}
-                          </div>
-                        )}
+                        {/* Bubble Column */}
+                        <div className={`flex min-w-0 max-w-[78%] flex-col ${isBoss ? 'items-end' : 'items-start'}`}>
+                          {!isBoss && (
+                            <div className="mb-1 flex items-center gap-1.5 px-0.5 text-[11.5px] text-[#7F7F7F]">
+                              <span className="truncate">{msg.senderName}</span>
+                              {msg.kind === 'dispatch' && (
+                                <span className="rounded-[3px] bg-[#576B95]/12 px-1 py-0.2 text-[10px] font-medium text-[#576B95]">
+                                  派单
+                                </span>
+                              )}
+                              {msg.kind === 'report' && (
+                                <span className="rounded-[3px] bg-[#07C160]/12 px-1 py-0.2 text-[10px] font-medium text-[#07C160]">
+                                  汇报
+                                </span>
+                              )}
+                            </div>
+                          )}
 
-                        <div
-                          className={`rounded-2xl px-3.5 py-2.5 text-[13.5px] leading-[1.62] shadow-bubble whitespace-pre-wrap break-words ${
-                            isBoss
-                              ? 'rounded-tr-sm bg-gradient-to-br from-[#0f172a] to-[#1e293b] text-white'
-                              : msg.kind === 'dispatch'
-                                ? 'rounded-tl-sm border border-indigo-200/80 bg-indigo-50/75 text-indigo-950'
-                                : msg.kind === 'report'
-                                  ? 'rounded-tl-sm border border-emerald-200/80 bg-white text-[#0f172a]'
-                                  : 'rounded-tl-sm border border-[#e5e7ee] bg-white text-[#0f172a]'
-                          }`}
-                        >
-                          {msg.content}
+                          {/* WeChat Bubble with Crisp Speech Triangle Tail */}
+                          <div className="relative max-w-full">
+                            {/* Speech bubble triangle */}
+                            <span
+                              className={`pointer-events-none absolute top-[12px] h-2.5 w-2.5 rotate-45 ${
+                                isBoss
+                                  ? '-right-[4px] bg-[#95EC69]'
+                                  : '-left-[4px] bg-white'
+                              }`}
+                            />
+                            <div
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setActiveBubbleMenuId((cur) => (cur === msg.id ? '' : msg.id));
+                              }}
+                              className={`relative rounded-[6px] px-3 py-2.5 text-[15px] leading-[1.52] text-[#191919] whitespace-pre-wrap break-words ${
+                                isBoss ? 'bg-[#95EC69]' : 'bg-white'
+                              }`}
+                            >
+                              {msg.content}
 
-                          {attachedFiles.length > 0 && (
-                            <div className="mt-2 flex flex-wrap gap-1.5 border-t border-black/5 pt-2">
-                              {attachedFiles.map((f) => (
+                              {/* WeChat-style Shared File Cards */}
+                              {attachedFiles.length > 0 && (
+                                <div className="mt-2.5 space-y-1.5">
+                                  {attachedFiles.map((f) => (
+                                    <button
+                                      key={f.id}
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleOpenSharedFile(f);
+                                      }}
+                                      className="block w-full overflow-hidden rounded-[6px] border border-[#E5E5E5] bg-white text-left active:bg-[#F7F7F7]"
+                                    >
+                                      <div className="flex items-center gap-2.5 px-2.5 py-2">
+                                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[4px] bg-[#07C160]/12 text-[#07C160]">
+                                          <FileText className="h-4 w-4" />
+                                        </div>
+                                        <div className="min-w-0 flex-1">
+                                          <div className="truncate text-[13px] font-medium text-[#191919]">
+                                            {f.title}
+                                          </div>
+                                          <div className="text-[10.5px] text-[#888888]">点击查看完整文件</div>
+                                        </div>
+                                      </div>
+                                      <div className="border-t border-[#F0F0F0] px-2.5 py-1 text-[10px] text-[#B2B2B2]">
+                                        MuseDeck 群共享文件
+                                      </div>
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Tap Floating WeChat Dark Action Pill (引用 / 复制) */}
+                            {showActions && (
+                              <div
+                                onClick={(e) => e.stopPropagation()}
+                                className={`mt-1.5 inline-flex items-center overflow-hidden rounded-[6px] bg-[#4C4C4C] text-[12px] text-white shadow-md ${
+                                  isBoss ? 'float-right' : 'float-left'
+                                }`}
+                              >
                                 <button
-                                  key={f.id}
                                   type="button"
-                                  onClick={() => void handleOpenSharedFile(f)}
-                                  className="inline-flex max-w-full items-center gap-1 rounded-lg border border-indigo-200/80 bg-indigo-50/80 px-2 py-1 text-[11px] font-medium text-indigo-900"
+                                  onClick={() => {
+                                    setReplyingMsg(msg);
+                                    setActiveBubbleMenuId('');
+                                  }}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 active:bg-white/15"
                                 >
-                                  <FileText className="h-3 w-3 shrink-0" />
-                                  <span className="truncate">{f.title}</span>
+                                  <Reply className="h-3.5 w-3.5" />
+                                  引用
                                 </button>
-                              ))}
+                                <span className="h-3.5 w-[0.5px] bg-white/20" />
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void navigator.clipboard?.writeText(msg.content);
+                                    setActiveBubbleMenuId('');
+                                    showToast('已复制');
+                                  }}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 active:bg-white/15"
+                                >
+                                  <Copy className="h-3.5 w-3.5" />
+                                  复制
+                                </button>
+                                {sender && sender.kind === 'cli' && (
+                                  <>
+                                    <span className="h-3.5 w-[0.5px] bg-white/20" />
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setActiveBubbleMenuId('');
+                                        setInspectMember(sender);
+                                      }}
+                                      className="inline-flex items-center gap-1 px-3 py-1.5 active:bg-white/15"
+                                    >
+                                      详情
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Authentic WeChat Quoted Reply Pill BELOW Bubble */}
+                          {replied && (
+                            <div className="mt-1 max-w-full truncate rounded-[4px] bg-[#E1E1E1] px-2 py-1 text-[11.5px] text-[#666666]">
+                              {replied.senderName}：{replied.content.slice(0, 56)}
+                            </div>
+                          )}
+
+                          {msg.rosterProposal && (
+                            <div className="mt-2 w-full">
+                              <MobileRosterCard
+                                proposal={msg.rosterProposal}
+                                orgGroups={orgGroups}
+                                orgMembers={orgMembers}
+                                orgDepartments={orgDepartments}
+                                availableClis={availableClis}
+                                sourceGroupId={activeGroup.id}
+                                messageId={msg.id}
+                                apiFetch={apiFetch}
+                                onOrgPatch={onOrgPatch}
+                                onConfirmed={(grp) => handleOpenGroup(grp)}
+                                showToast={showToast}
+                              />
                             </div>
                           )}
                         </div>
-
-                        {msg.rosterProposal && (
-                          <div className="mt-2 w-full">
-                            <MobileRosterCard
-                              proposal={msg.rosterProposal}
-                              orgGroups={orgGroups}
-                              orgMembers={orgMembers}
-                              orgDepartments={orgDepartments}
-                              availableClis={availableClis}
-                              sourceGroupId={activeGroup.id}
-                              messageId={msg.id}
-                              apiFetch={apiFetch}
-                              onOrgPatch={onOrgPatch}
-                              onConfirmed={(grp) => handleOpenGroup(grp)}
-                              showToast={showToast}
-                            />
-                          </div>
-                        )}
                       </div>
-                    </div>
+                    </React.Fragment>
                   );
                 })
               )}
@@ -711,7 +949,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
 
             {/* @Mention Quick Picker Strip */}
             {showMentionBar && (
-              <div className="w-full min-w-0 shrink-0 overflow-x-auto overscroll-x-contain touch-pan-x border-t border-[#e5e7ee] bg-white [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              <div className="w-full min-w-0 shrink-0 overflow-x-auto overscroll-x-contain touch-pan-x border-t border-[#E2E2E2] bg-[#F7F7F7] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
                 <div className="flex w-max items-center gap-1.5 px-3 py-2">
                   {activeGroupMembers
                     .filter((m) => m.kind !== 'user')
@@ -720,7 +958,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
                         key={m.id}
                         type="button"
                         onClick={() => insertMention(m)}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[#e2e5ec] bg-[#f8f9fb] px-2.5 py-1 text-[11.5px] font-medium text-[#0f172a] active:bg-[#0f172a] active:text-white"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-[#E5E5E5] bg-white px-2.5 py-1 text-[12px] font-medium text-[#191919] active:bg-[#07C160] active:text-white"
                       >
                         <span>@{m.nickname}</span>
                       </button>
@@ -730,109 +968,112 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
             )}
 
             {/* Scheduled Quota Auto-Resume Banner */}
-            {(() => {
-              const groupResumes = orgPendingQuotaResumes.filter(
-                (r) => r.groupId === activeGroup.id && r.status === 'waiting'
-              );
-              if (groupResumes.length === 0) return null;
-              return (
-                <div className="w-full min-w-0 shrink-0 space-y-1.5 border-t border-amber-200/80 bg-amber-50/95 px-3 py-2">
-                  {groupResumes.map((rec) => {
-                    const cd = formatShortResetCountdown(rec.resumeAt);
-                    const clockStr = new Date(rec.resumeAt).toLocaleTimeString('zh-CN', {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                      hour12: false
-                    });
-                    const isBusy = busyResumeId === rec.id;
-                    return (
-                      <div key={rec.id} className="flex items-center justify-between gap-2 text-[11.5px] text-amber-950">
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <Clock className="h-3.5 w-3.5 shrink-0 text-amber-600" />
-                          <span className="truncate">
-                            <b>{rec.memberName}</b> · {clockStr}
-                            {cd ? ` (${cd})` : ''} 自动续跑
-                          </span>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1">
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={async () => {
-                              setBusyResumeId(rec.id);
-                              try {
-                                const res = await apiFetch<MobileOrgPatch & { message?: string }>(
-                                  '/api/mobile/org/quota-resumes/run-now',
-                                  { method: 'POST', body: JSON.stringify({ id: rec.id }) }
-                                );
-                                onOrgPatch(res);
-                                showToast(res.message || '已触发续跑');
-                              } finally {
-                                setBusyResumeId('');
-                              }
-                            }}
-                            className="inline-flex items-center gap-0.5 rounded-lg bg-[#0f172a] px-2 py-1 text-[10.5px] font-semibold text-white disabled:opacity-50"
-                          >
-                            <Play className="h-2.5 w-2.5" />
-                            续跑
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={async () => {
-                              setBusyResumeId(rec.id);
-                              try {
-                                const res = await apiFetch<MobileOrgPatch & { message?: string }>(
-                                  '/api/mobile/org/quota-resumes/cancel',
-                                  { method: 'POST', body: JSON.stringify({ id: rec.id }) }
-                                );
-                                onOrgPatch(res);
-                                showToast(res.message || '已取消自动续跑');
-                              } finally {
-                                setBusyResumeId('');
-                              }
-                            }}
-                            className="rounded-lg border border-amber-300 bg-white px-2 py-1 text-[10.5px] font-medium text-amber-900 disabled:opacity-50"
-                          >
-                            取消
-                          </button>
-                        </div>
+            {activeGroupResumes.length > 0 && (
+              <div className="w-full min-w-0 shrink-0 space-y-1.5 border-t border-amber-200/90 bg-[#FFFBE6] px-3 py-2">
+                {activeGroupResumes.map((rec) => {
+                  const cd = formatShortResetCountdown(rec.resumeAt);
+                  const clockStr = new Date(rec.resumeAt).toLocaleTimeString('zh-CN', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    hour12: false
+                  });
+                  const isBusy = busyResumeId === rec.id;
+                  return (
+                    <div key={rec.id} className="flex items-center justify-between gap-2 text-[12px] text-[#7A5200]">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <Clock className="h-3.5 w-3.5 shrink-0 text-[#FA9D3B]" />
+                        <span className="truncate">
+                          <b>{rec.memberName}</b> · {clockStr}
+                          {cd ? ` (${cd})` : ''} 自动续跑
+                        </span>
                       </div>
-                    );
-                  })}
-                </div>
-              );
-            })()}
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={async () => {
+                            setBusyResumeId(rec.id);
+                            try {
+                              const res = await apiFetch<MobileOrgPatch & { message?: string }>(
+                                '/api/mobile/org/quota-resumes/run-now',
+                                { method: 'POST', body: JSON.stringify({ id: rec.id }) }
+                              );
+                              onOrgPatch(res);
+                              showToast(res.message || '已触发续跑');
+                            } finally {
+                              setBusyResumeId('');
+                            }
+                          }}
+                          className="inline-flex items-center gap-0.5 rounded-[5px] bg-[#07C160] px-2.5 py-1 text-[11px] font-semibold text-white active:bg-[#06AD56] disabled:opacity-50"
+                        >
+                          <Play className="h-2.5 w-2.5" />
+                          续跑
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={async () => {
+                            setBusyResumeId(rec.id);
+                            try {
+                              const res = await apiFetch<MobileOrgPatch & { message?: string }>(
+                                '/api/mobile/org/quota-resumes/cancel',
+                                { method: 'POST', body: JSON.stringify({ id: rec.id }) }
+                              );
+                              onOrgPatch(res);
+                              showToast(res.message || '已取消自动续跑');
+                            } finally {
+                              setBusyResumeId('');
+                            }
+                          }}
+                          className="rounded-[5px] border border-[#E5D5A6] bg-white px-2 py-1 text-[11px] font-medium text-[#7A5200] disabled:opacity-50"
+                        >
+                          取消
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
 
-            {/* Floating Group Composer */}
+            {/* Authentic WeChat Bottom Input Bar (#F7F7F7 + white input + #07C160 Send / + Tray) */}
             <form
               onSubmit={(e) => void handleSendGroupMsg(e)}
-              className="w-full min-w-0 shrink-0 border-t border-[#e5e7ee] bg-white/95 px-3 py-2 backdrop-blur-md"
+              className="w-full min-w-0 shrink-0 border-t border-[#E5E5E5] bg-[#F7F7F7] px-2.5 pt-2"
+              style={{ paddingBottom: showPlusTray ? '8px' : 'max(8px, env(safe-area-inset-bottom))' }}
             >
               {replyingMsg && (
-                <div className="mb-1.5 flex items-center justify-between gap-2 rounded-xl border border-[#e5e7ee] bg-[#f8f9fb] px-2.5 py-1 text-[11px] text-[#475569]">
+                <div className="mb-1.5 flex items-center justify-between gap-2 rounded-[5px] bg-[#EAEAEA] px-2.5 py-1 text-[11.5px] text-[#555555]">
                   <span className="truncate">
-                    回复 <strong>{replyingMsg.senderName}</strong>：{replyingMsg.content.slice(0, 60)}
+                    {replyingMsg.senderName}：{replyingMsg.content.slice(0, 60)}
                   </span>
-                  <button type="button" onClick={() => setReplyingMsg(null)}>
+                  <button type="button" onClick={() => setReplyingMsg(null)} className="text-[#888888]">
                     <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
               )}
-              <div className="flex items-end gap-1.5 rounded-2xl border border-[#dfe3ec] bg-[#fafbfc] p-1.5 shadow-composer focus-within:border-[#94a3b8] focus-within:bg-white">
+
+              <div className="flex items-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setShowMentionBar((v) => !v)}
-                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition-colors ${
-                    showMentionBar ? 'bg-[#0f172a] text-white' : 'text-[#64748b] active:bg-[#eef0f5]'
+                  onClick={() => {
+                    setShowPlusTray(false);
+                    setShowMentionBar((v) => !v);
+                  }}
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border transition-colors ${
+                    showMentionBar
+                      ? 'border-[#07C160] bg-[#07C160] text-white'
+                      : 'border-[#191919]/75 text-[#191919] active:bg-black/5'
                   }`}
-                  title="@点名群成员"
+                  title="@点名成员"
                 >
-                  <AtSign className="h-4 w-4" />
+                  <AtSign className="h-4.5 w-4.5" />
                 </button>
+
                 <textarea
                   rows={1}
                   value={composerText}
+                  onFocus={() => setShowPlusTray(false)}
                   onChange={(e) => {
                     const val = e.target.value;
                     setComposerText(val);
@@ -844,28 +1085,99 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
                       void handleSendGroupMsg();
                     }
                   }}
-                  placeholder={
-                    activeGroup.kind === 'member_dm'
-                      ? `私聊 ${activeGroup.name}...`
-                      : '发任务或点左侧 @ 直接指派成员...'
-                  }
-                  className="max-h-24 flex-1 resize-none bg-transparent py-1.5 text-[14px] text-[#0f172a] placeholder-[#94a3b8] outline-none"
+                  placeholder={activeGroup.kind === 'member_dm' ? `发给 ${activeGroup.name}...` : ''}
+                  className="max-h-28 min-h-[38px] flex-1 resize-none rounded-[6px] bg-white px-3 py-2 text-[15px] leading-snug text-[#191919] placeholder-[#B2B2B2] outline-none"
                 />
-                <button
-                  type="submit"
-                  disabled={!composerText.trim() || sending}
-                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#0f172a] text-white active:bg-[#1e293b] disabled:bg-[#cbd5e1]"
-                  aria-label="发送群消息"
-                >
-                  {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4 w-4" />}
-                </button>
+
+                {composerText.trim() ? (
+                  <button
+                    type="submit"
+                    disabled={sending}
+                    className="flex h-[38px] shrink-0 items-center justify-center rounded-[6px] bg-[#07C160] px-3.5 text-[14.5px] font-medium text-white active:bg-[#06AD56] disabled:opacity-50"
+                  >
+                    {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : '发送'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMentionBar(false);
+                      setShowPlusTray((v) => !v);
+                    }}
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#191919] active:bg-black/5"
+                    aria-label="更多功能"
+                  >
+                    <PlusCircle className="h-7 w-7 stroke-[1.6]" />
+                  </button>
+                )}
               </div>
             </form>
+
+            {/* Authentic WeChat '+' 4-Tile Action Tray */}
+            {showPlusTray && (
+              <div
+                className="grid shrink-0 grid-cols-4 gap-4 border-t border-[#E5E5E5] bg-[#F7F7F7] px-6 pt-5"
+                style={{ paddingBottom: 'max(20px, env(safe-area-inset-bottom))' }}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPlusTray(false);
+                    setShowMemberStrip((v) => !v);
+                  }}
+                  className="flex flex-col items-center gap-1.5"
+                >
+                  <span className="flex h-14 w-14 items-center justify-center rounded-[14px] bg-white text-[#191919] active:bg-[#ECECEC]">
+                    <Users className="h-6 w-6" />
+                  </span>
+                  <span className="text-[11.5px] text-[#666666]">{showMemberStrip ? '隐藏成员条' : '成员快捷条'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPlusTray(false);
+                    setShowGroupInfo(true);
+                  }}
+                  className="flex flex-col items-center gap-1.5"
+                >
+                  <span className="flex h-14 w-14 items-center justify-center rounded-[14px] bg-white text-[#191919] active:bg-[#ECECEC]">
+                    <FileText className="h-6 w-6" />
+                  </span>
+                  <span className="text-[11.5px] text-[#666666]">群文件 ({activeFiles.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPlusTray(false);
+                    setShowGroupInfo(true);
+                  }}
+                  className="flex flex-col items-center gap-1.5"
+                >
+                  <span className="flex h-14 w-14 items-center justify-center rounded-[14px] bg-white text-[#191919] active:bg-[#ECECEC]">
+                    <Settings2 className="h-6 w-6" />
+                  </span>
+                  <span className="text-[11.5px] text-[#666666]">聊天信息</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPlusTray(false);
+                    setShowNewGroup(true);
+                  }}
+                  className="flex flex-col items-center gap-1.5"
+                >
+                  <span className="flex h-14 w-14 items-center justify-center rounded-[14px] bg-white text-[#191919] active:bg-[#ECECEC]">
+                    <FolderPlus className="h-6 w-6" />
+                  </span>
+                  <span className="text-[11.5px] text-[#666666]">发起新群</span>
+                </button>
+              </div>
+            )}
           </>
         )}
       </div>
 
-      {/* WeChat / QQ Style Group Info & Settings Fullscreen Sheet */}
+      {/* WeChat Group Info & Settings Fullscreen Sheet */}
       {showGroupInfo && activeGroup && (
         <MobileGroupInfoSheet
           group={activeGroup}
@@ -913,17 +1225,17 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
       {readingFile && (
         <div className="fixed inset-0 z-50 flex flex-col bg-white">
           <div
-            className="flex shrink-0 items-center justify-between gap-2 border-b border-[#e5e7ee] bg-white px-3 pb-2.5"
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-[#DCDCDC] bg-[#EDEDED] px-2 pb-2"
             style={{ paddingTop: 'max(10px, env(safe-area-inset-top))' }}
           >
             <button
               type="button"
               onClick={() => setReadingFile(null)}
-              className="flex h-8 w-8 items-center justify-center rounded-xl bg-[#f1f5f9] text-[#0f172a]"
+              className="flex h-9 w-9 items-center justify-center rounded-lg text-[#191919] active:bg-black/5"
             >
-              <X className="h-4 w-4" />
+              <ChevronLeft className="h-6 w-6" />
             </button>
-            <div className="min-w-0 flex-1 truncate text-center text-[13.5px] font-bold text-[#0f172a]">
+            <div className="min-w-0 flex-1 truncate text-center text-[15px] font-semibold text-[#191919]">
               {readingFile.file.title}
             </div>
             <button
@@ -933,7 +1245,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
                 setCopiedFile(true);
                 setTimeout(() => setCopiedFile(false), 1600);
               }}
-              className="inline-flex h-8 items-center gap-1 rounded-xl bg-[#0f172a] px-2.5 text-[11.5px] font-semibold text-white"
+              className="inline-flex h-8 items-center gap-1 rounded-[6px] bg-[#07C160] px-2.5 text-[12px] font-medium text-white"
             >
               {copiedFile ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
               {copiedFile ? '已复制' : '复制'}
@@ -944,11 +1256,11 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
             style={{ paddingBottom: 'max(24px, env(safe-area-inset-bottom))' }}
           >
             {readingFile.loading ? (
-              <div className="flex items-center justify-center gap-2 py-12 text-[13px] text-[#64748b]">
-                <Loader2 className="h-4 w-4 animate-spin" /> 正在读取共享文件...
+              <div className="flex items-center justify-center gap-2 py-12 text-[13px] text-[#888888]">
+                <Loader2 className="h-4 w-4 animate-spin text-[#07C160]" /> 正在读取共享文件...
               </div>
             ) : (
-              <pre className="whitespace-pre-wrap break-words font-sans text-[13.5px] leading-[1.72] text-[#1e293b]">
+              <pre className="whitespace-pre-wrap break-words font-sans text-[14px] leading-[1.72] text-[#191919]">
                 {readingFile.content}
               </pre>
             )}
@@ -959,18 +1271,18 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
       {/* New Project Group Modal */}
       {showNewGroup && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/35 p-3 backdrop-blur-[2px] sm:items-center"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-3 sm:items-center"
           onClick={() => setShowNewGroup(false)}
         >
           <form
             onSubmit={(e) => void handleCreateProjectGroup(e)}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-3xl border border-[#dfe3ec] bg-white p-5 shadow-popover space-y-3"
+            className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-3"
           >
             <div className="flex items-center justify-between">
-              <div className="text-[15px] font-bold text-[#0f172a]">新建项目群</div>
-              <button type="button" onClick={() => setShowNewGroup(false)} className="p-1 text-[#64748b]">
-                <X className="h-4 w-4" />
+              <div className="text-[16px] font-semibold text-[#191919]">发起项目群</div>
+              <button type="button" onClick={() => setShowNewGroup(false)} className="p-1 text-[#888888]">
+                <X className="h-5 w-5" />
               </button>
             </div>
             <input
@@ -978,18 +1290,18 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
               value={newGroupName}
               onChange={(e) => setNewGroupName(e.target.value)}
               placeholder="项目群名称（如：论文精读 / 移动端改造）"
-              className="w-full rounded-xl border border-[#e2e5ec] bg-[#fafbfc] px-3 py-2.5 text-[13.5px] outline-none focus:border-[#0f172a] focus:bg-white"
+              className="w-full rounded-[6px] border border-[#E5E5E5] bg-[#F7F7F7] px-3 py-2.5 text-[14px] text-[#191919] outline-none focus:border-[#07C160] focus:bg-white"
             />
             <input
               value={newGroupDesc}
               onChange={(e) => setNewGroupDesc(e.target.value)}
               placeholder="项目简介（可选）"
-              className="w-full rounded-xl border border-[#e2e5ec] bg-[#fafbfc] px-3 py-2.5 text-[13px] outline-none focus:border-[#0f172a] focus:bg-white"
+              className="w-full rounded-[6px] border border-[#E5E5E5] bg-[#F7F7F7] px-3 py-2.5 text-[13.5px] text-[#191919] outline-none focus:border-[#07C160] focus:bg-white"
             />
             <button
               type="submit"
               disabled={!newGroupName.trim() || creatingGroup}
-              className="w-full rounded-xl bg-[#0f172a] py-2.5 text-[13.5px] font-semibold text-white disabled:opacity-50"
+              className="w-full rounded-[6px] bg-[#07C160] py-2.5 text-[15px] font-medium text-white active:bg-[#06AD56] disabled:opacity-45"
             >
               {creatingGroup ? '创建中...' : '创建项目群'}
             </button>
@@ -1000,18 +1312,18 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
       {/* New Department Modal */}
       {showNewDept && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/35 p-3 backdrop-blur-[2px] sm:items-center"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-3 sm:items-center"
           onClick={() => setShowNewDept(false)}
         >
           <form
             onSubmit={(e) => void handleCreateDepartment(e)}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-3xl border border-[#dfe3ec] bg-white p-5 shadow-popover space-y-3"
+            className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-3"
           >
             <div className="flex items-center justify-between">
-              <div className="text-[15px] font-bold text-[#0f172a]">创建企业部门</div>
-              <button type="button" onClick={() => setShowNewDept(false)} className="p-1 text-[#64748b]">
-                <X className="h-4 w-4" />
+              <div className="text-[16px] font-semibold text-[#191919]">创建部门群</div>
+              <button type="button" onClick={() => setShowNewDept(false)} className="p-1 text-[#888888]">
+                <X className="h-5 w-5" />
               </button>
             </div>
             <input
@@ -1019,22 +1331,22 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
               value={deptName}
               onChange={(e) => setDeptName(e.target.value)}
               placeholder="部门名称（如：研发部 / 调研部）"
-              className="w-full rounded-xl border border-[#e2e5ec] bg-[#fafbfc] px-3 py-2.5 text-[13.5px] outline-none focus:border-[#0f172a] focus:bg-white"
+              className="w-full rounded-[6px] border border-[#E5E5E5] bg-[#F7F7F7] px-3 py-2.5 text-[14px] text-[#191919] outline-none focus:border-[#07C160] focus:bg-white"
             />
             <input
               value={deptDesc}
               onChange={(e) => setDeptDesc(e.target.value)}
               placeholder="职责简介（可选）"
-              className="w-full rounded-xl border border-[#e2e5ec] bg-[#fafbfc] px-3 py-2.5 text-[13px] outline-none focus:border-[#0f172a] focus:bg-white"
+              className="w-full rounded-[6px] border border-[#E5E5E5] bg-[#F7F7F7] px-3 py-2.5 text-[13.5px] text-[#191919] outline-none focus:border-[#07C160] focus:bg-white"
             />
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={() => setDeptLeadMode('cli_lead')}
-                className={`rounded-xl border p-2.5 text-left text-[12px] font-semibold ${
+                className={`rounded-[6px] border p-2.5 text-left text-[12.5px] font-medium ${
                   deptLeadMode === 'cli_lead'
-                    ? 'border-[#0f172a] bg-[#0f172a] text-white'
-                    : 'border-[#e2e5ec] bg-white text-[#334155]'
+                    ? 'border-[#07C160] bg-[#07C160] text-white'
+                    : 'border-[#E5E5E5] bg-white text-[#191919]'
                 }`}
               >
                 CLI 主管并行带队
@@ -1042,10 +1354,10 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
               <button
                 type="button"
                 onClick={() => setDeptLeadMode('muse_direct')}
-                className={`rounded-xl border p-2.5 text-left text-[12px] font-semibold ${
+                className={`rounded-[6px] border p-2.5 text-left text-[12.5px] font-medium ${
                   deptLeadMode === 'muse_direct'
-                    ? 'border-[#0f172a] bg-[#0f172a] text-white'
-                    : 'border-[#e2e5ec] bg-white text-[#334155]'
+                    ? 'border-[#07C160] bg-[#07C160] text-white'
+                    : 'border-[#E5E5E5] bg-white text-[#191919]'
                 }`}
               >
                 Muse 秘书直管
@@ -1055,7 +1367,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
               <select
                 value={deptLeadCli}
                 onChange={(e) => setDeptLeadCli(e.target.value)}
-                className="w-full rounded-xl border border-[#e2e5ec] bg-white px-3 py-2 text-[12.5px]"
+                className="w-full rounded-[6px] border border-[#E5E5E5] bg-white px-3 py-2 text-[13px] text-[#191919]"
               >
                 {availableClis.map((c) => (
                   <option key={c.id} value={c.id}>
@@ -1067,7 +1379,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
             <button
               type="submit"
               disabled={!deptName.trim() || creatingDept}
-              className="w-full rounded-xl bg-[#0f172a] py-2.5 text-[13.5px] font-semibold text-white disabled:opacity-50"
+              className="w-full rounded-[6px] bg-[#07C160] py-2.5 text-[15px] font-medium text-white active:bg-[#06AD56] disabled:opacity-45"
             >
               {creatingDept ? '创建中...' : '创建部门与部门群'}
             </button>

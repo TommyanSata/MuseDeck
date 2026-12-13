@@ -4,9 +4,11 @@ import { Capacitor } from '@capacitor/core';
 import {
   AlertCircle,
   ArrowUp,
+  Building2,
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Copy,
   Download,
@@ -23,6 +25,7 @@ import {
   MessageSquare,
   Mic,
   Plus,
+  PlusCircle,
   QrCode,
   RefreshCw,
   Shield,
@@ -33,6 +36,7 @@ import {
   Square,
   StopCircle,
   Terminal,
+  User,
   Users,
   Wifi,
   X
@@ -49,7 +53,7 @@ import {
 import { parseInlineAndMultilineOptions } from '../components/OrgAvatar';
 import { PodcastPlayerCard } from '../components/PodcastPlayerCard';
 import { QuotaMeterPills } from '../components/QuotaMeterPills';
-import { MobileOrgView } from './MobileOrgView';
+import { MobileOrgExternalActions, MobileOrgView } from './MobileOrgView';
 import { MobileQrScannerModal } from './MobileQrScannerModal';
 import { MobileRosterCard } from './MobileRosterCard';
 import { SwipeBackIndicator, useSwipeBack } from './useSwipeBack';
@@ -364,8 +368,11 @@ export const MobileApp: React.FC = () => {
   const [expandedCliIds, setExpandedCliIds] = useState<Record<string, boolean>>({});
   const [showPwaGuide, setShowPwaGuide] = useState(false);
   const [showQrScanner, setShowQrScanner] = useState(false);
+  const [showTopPlusMenu, setShowTopPlusMenu] = useState(false);
   const [orgHasSubView, setOrgHasSubView] = useState(false);
+  const [orgInDetail, setOrgInDetail] = useState(false);
   const orgBackHandlerRef = useRef<(() => boolean) | null>(null);
+  const orgExternalActionRef = useRef<MobileOrgExternalActions | null>(null);
   const lastBackPressRef = useRef<number>(0);
   const historySentinelPushedRef = useRef<boolean>(false);
   const [activityExpanded, setActivityExpanded] = useState(true);
@@ -1229,6 +1236,10 @@ export const MobileApp: React.FC = () => {
       setShowQrScanner(false);
       return true;
     }
+    if (showTopPlusMenu) {
+      setShowTopPlusMenu(false);
+      return true;
+    }
     if (!token) return false;
     if (showPwaGuide) {
       setShowPwaGuide(false);
@@ -1250,7 +1261,7 @@ export const MobileApp: React.FC = () => {
       return true;
     }
     return false;
-  }, [showQrScanner, token, showPwaGuide, activeSpace, activeDoc, tab]);
+  }, [showQrScanner, showTopPlusMenu, token, showPwaGuide, activeSpace, activeDoc, tab]);
 
   const handleBackRef = useRef(handleBackNavigation);
   handleBackRef.current = handleBackNavigation;
@@ -1322,84 +1333,82 @@ export const MobileApp: React.FC = () => {
     return () => window.removeEventListener('popstate', onPopState);
   }, [isNativeShell]);
 
-  // ================= UNPAIRED SCREEN =================
+  // ================= UNPAIRED SCREEN (WECHAT MINIMALIST LOGIN) =================
   if (!token) {
     return (
       <div
-        className="flex min-h-[100dvh] flex-col items-center justify-center bg-[#f8f9fb] px-5"
+        className="flex min-h-[100dvh] flex-col items-center justify-center bg-white px-6"
         style={{
-          paddingTop: 'max(24px, env(safe-area-inset-top))',
-          paddingBottom: 'max(24px, env(safe-area-inset-bottom))'
+          paddingTop: 'max(28px, env(safe-area-inset-top))',
+          paddingBottom: 'max(28px, env(safe-area-inset-bottom))'
         }}
       >
         {toast && (
-          <div className="pointer-events-none fixed left-1/2 top-14 z-[85] -translate-x-1/2 rounded-full bg-[#0f172a]/95 px-4 py-2 text-[12.5px] font-medium text-white shadow-popover">
+          <div className="pointer-events-none fixed left-1/2 top-14 z-[85] -translate-x-1/2 rounded-[6px] bg-[#4C4C4C]/95 px-4 py-2 text-[13px] font-medium text-white shadow-lg">
             {toast}
           </div>
         )}
 
-        <div className="w-full max-w-sm rounded-3xl border border-[#dfe3ec] bg-white p-6 shadow-popover">
-          <div className="flex items-center gap-3">
+        <div className="w-full max-w-sm">
+          <div className="flex flex-col items-center text-center">
             <img
               src={isNativeShell ? './icon.png' : '/m/icon.png'}
               alt="MuseDeck"
-              className="h-11 w-11 rounded-2xl border border-[#e5e7ee] bg-[#0f172a] object-cover shadow-2xs"
+              className="h-16 w-16 rounded-[14px] border border-[#E5E5E5] bg-[#191919] object-cover shadow-sm"
               onError={(e) => {
                 (e.currentTarget as HTMLImageElement).style.display = 'none';
               }}
             />
-            <div>
-              <h1 className="text-[18px] font-bold tracking-tight text-[#0f172a]">
-                MuseDeck 随身工作台
-              </h1>
-              <p className="text-[12px] text-[#64748b]">免 VPN 直连电脑端 · 群聊协作与全屏空间</p>
-            </div>
+            <h1 className="mt-4 text-[21px] font-semibold tracking-tight text-[#191919]">
+              MuseDeck
+            </h1>
+            <p className="mt-1 text-[13px] text-[#888888]">免 VPN 直连电脑端 · 多智能体群聊工作台</p>
           </div>
 
           {pairingBusy ? (
-            <div className="mt-6 flex flex-col items-center gap-2 py-6 text-[13px] text-[#52525b]">
-              <Loader2 className="h-6 w-6 animate-spin text-[#18181b]" />
-              <span>正在验证设备配对凭证...</span>
+            <div className="mt-10 flex flex-col items-center gap-2.5 py-6 text-[13.5px] text-[#7F7F7F]">
+              <Loader2 className="h-6 w-6 animate-spin text-[#07C160]" />
+              <span>正在安全验证配对凭证...</span>
             </div>
           ) : (
-            <form onSubmit={(e) => void handlePinPair(e)} className="mt-5 space-y-4">
-              {/* Primary 1-Tap QR Camera Scan Button */}
+            <form onSubmit={(e) => void handlePinPair(e)} className="mt-8 space-y-4">
+              {/* WeChat Signature Green Primary CTA */}
               <button
                 type="button"
                 onClick={() => {
                   setPairError('');
                   setShowQrScanner(true);
                 }}
-                className="flex w-full items-center justify-center gap-2.5 rounded-2xl bg-gradient-to-r from-[#0f172a] to-[#1e293b] py-3.5 text-[14.5px] font-semibold text-white shadow-card active:scale-[0.99]"
+                className="flex w-full items-center justify-center gap-2 rounded-[8px] bg-[#07C160] py-3.5 text-[16px] font-medium text-white active:bg-[#06AD56]"
               >
-                <QrCode className="h-5 w-5 text-emerald-400" />
-                <span>扫码一键直连电脑端</span>
+                <QrCode className="h-5 w-5" />
+                <span>扫一扫连接电脑端</span>
               </button>
 
-              <div className="flex items-center gap-2 text-[11px] text-[#94a3b8]">
-                <span className="h-px flex-1 bg-[#e5e7ee]" />
-                <span>或手动填写地址与配对码</span>
-                <span className="h-px flex-1 bg-[#e5e7ee]" />
+              <div className="flex items-center gap-2.5 pt-2 text-[12px] text-[#B2B2B2]">
+                <span className="h-[0.5px] flex-1 bg-[#E5E5E5]" />
+                <span>或输入地址与配对码</span>
+                <span className="h-[0.5px] flex-1 bg-[#E5E5E5]" />
               </div>
 
               {isNativeShell && (
                 <div>
-                  <label className="mb-1.5 block text-[12px] font-medium text-[#3f3f46]">
-                    电脑端 MuseDeck 地址（公网域名 / 局域网 IP / 完整配对链接）
+                  <label className="mb-1 block text-[12px] text-[#7F7F7F]">
+                    电脑端地址（公网域名 / 局域网 IP / 配对链接）
                   </label>
                   <input
                     type="url"
                     value={serverInput}
                     onChange={(e) => setServerInput(e.target.value)}
                     placeholder="https://fmc-hub.xxxx.ts.net 或 http://192.168.1.5:18787"
-                    className="w-full rounded-xl border border-[#e4e4e7] bg-white px-3.5 py-2.5 font-mono text-[12.5px] text-[#0f172a] outline-none focus:border-[#0f172a]"
+                    className="w-full border-b border-[#E5E5E5] bg-transparent py-2.5 font-mono text-[13px] text-[#191919] placeholder-[#B2B2B2] outline-none focus:border-[#07C160]"
                   />
                 </div>
               )}
 
               <div>
-                <label className="mb-1.5 block text-[12px] font-medium text-[#3f3f46]">
-                  临时 6 位配对码 / 自定义固定配对码
+                <label className="mb-1 block text-[12px] text-[#7F7F7F]">
+                  6 位临时配对码 / 自定义固定码
                 </label>
                 <input
                   type="text"
@@ -1407,25 +1416,23 @@ export const MobileApp: React.FC = () => {
                   maxLength={32}
                   value={pinInput}
                   onChange={(e) => setPinInput(e.target.value.slice(0, 32))}
-                  placeholder="输入 6 位临时码或自定义固定码"
-                  className="w-full rounded-xl border border-[#e4e4e7] bg-white px-4 py-3 text-center font-mono text-[18px] font-bold tracking-[0.12em] text-[#111827] outline-none focus:border-[#18181b]"
+                  placeholder="输入配对码"
+                  className="w-full border-b border-[#E5E5E5] bg-transparent py-2.5 font-mono text-[18px] font-semibold tracking-[0.14em] text-[#191919] placeholder-[#B2B2B2] outline-none focus:border-[#07C160]"
                 />
               </div>
 
               <div>
-                <label className="mb-1 block text-[12px] font-medium text-[#3f3f46]">
-                  设备备注（可选）
-                </label>
+                <label className="mb-1 block text-[12px] text-[#7F7F7F]">设备备注（可选）</label>
                 <input
                   value={deviceNickname}
                   onChange={(e) => setDeviceNickname(e.target.value)}
-                  placeholder="例如 我的手机 / 实验室平板"
-                  className="w-full rounded-xl border border-[#e4e4e7] bg-white px-3.5 py-2.5 text-[13.5px] text-[#111827] outline-none focus:border-[#18181b]"
+                  placeholder="例如 我的手机 / 平板"
+                  className="w-full border-b border-[#E5E5E5] bg-transparent py-2.5 text-[14px] text-[#191919] placeholder-[#B2B2B2] outline-none focus:border-[#07C160]"
                 />
               </div>
 
               {pairError && (
-                <div className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[12px] text-red-700">
+                <div className="flex items-start gap-2 rounded-[6px] bg-[#FA5151]/10 px-3 py-2 text-[12.5px] text-[#FA5151]">
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                   <span>{pairError}</span>
                 </div>
@@ -1434,10 +1441,10 @@ export const MobileApp: React.FC = () => {
               <button
                 type="submit"
                 disabled={pinInput.trim().length < 4 && !serverInput.includes('#pair=')}
-                className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#0f172a] bg-white py-2.5 text-[13.5px] font-semibold text-[#0f172a] active:bg-[#f1f5f9] disabled:opacity-40"
+                className="flex w-full items-center justify-center gap-2 rounded-[8px] bg-[#F2F2F2] py-3 text-[15px] font-medium text-[#191919] active:bg-[#E5E5E5] disabled:opacity-40"
               >
-                <KeyRound className="h-4 w-4" />
-                验证配对码连接
+                <KeyRound className="h-4 w-4 text-[#07C160]" />
+                验证配对码登录
               </button>
             </form>
           )}
@@ -1462,79 +1469,143 @@ export const MobileApp: React.FC = () => {
     return -1;
   })();
 
+  const hideOuterChromeOnPhone = tab === 'groups' && orgInDetail;
+  const tabHeaderTitle =
+    tab === 'groups'
+      ? `MuseDeck${busyOrgMembersCount > 0 ? ` (${busyOrgMembersCount})` : ''}`
+      : tab === 'chat'
+        ? data.museLive.isBusy
+          ? 'Muse 总管 (输入中...)'
+          : 'Muse 总管'
+        : tab === 'spaces'
+          ? '交互空间'
+          : tab === 'docs'
+            ? '文档与播客'
+            : '我';
+
   return (
-    <div className="flex h-[100dvh] w-full max-w-[100vw] flex-col overflow-hidden bg-[#f8f9fb] text-[#0f172a]">
-      {/* Toast Notification */}
+    <div className="flex h-[100dvh] w-full max-w-[100vw] flex-col overflow-hidden bg-[#EDEDED] text-[#191919]">
+      {/* WeChat Dark Toast Notification */}
       {toast && (
-        <div className="pointer-events-none fixed left-1/2 top-14 z-50 -translate-x-1/2 rounded-full bg-[#0f172a]/95 px-4 py-2 text-[12.5px] font-medium text-white shadow-popover">
+        <div className="pointer-events-none fixed left-1/2 top-14 z-[85] -translate-x-1/2 rounded-[6px] bg-[#4C4C4C]/95 px-4 py-2 text-[13px] font-medium text-white shadow-lg">
           {toast}
         </div>
       )}
 
-      {/* Top Safe-Area Header */}
-      <header
-        className="flex shrink-0 items-center justify-between border-b border-[#e5e7ee] bg-white/95 px-4 pb-2.5 backdrop-blur-md"
-        style={{ paddingTop: 'max(10px, env(safe-area-inset-top))' }}
-      >
-        <div className="flex items-center gap-2.5">
-          <img
-            src={isNativeShell ? './icon.png' : '/m/icon.png'}
-            alt="Muse"
-            className="h-8 w-8 rounded-xl border border-[#e5e7ee] bg-[#0f172a] object-cover shadow-2xs"
-            onError={(e) => {
-              (e.currentTarget as HTMLImageElement).style.display = 'none';
-            }}
-          />
-          <div>
-            <div className="flex items-center gap-1.5 text-[15px] font-bold tracking-[-0.01em] leading-tight text-[#0f172a]">
-              <span>MuseDeck</span>
+      {/* Authentic WeChat Top Bar (#EDEDED, hidden on phone when inside immersive Group Chat room!) */}
+      {tab !== 'console' && (
+        <header
+          className={`${
+            hideOuterChromeOnPhone ? 'hidden lg:flex' : 'flex'
+          } relative shrink-0 items-center justify-between border-b border-[#DCDCDC] bg-[#EDEDED] px-4 pb-2.5`}
+          style={{ paddingTop: 'max(10px, env(safe-area-inset-top))' }}
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="truncate text-[17px] font-semibold tracking-tight text-[#191919]">
+              {tabHeaderTitle}
+            </span>
+            <span
+              className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                connState === 'online'
+                  ? 'bg-[#07C160]/12 text-[#07C160]'
+                  : 'bg-[#FA9D3B]/15 text-[#B45309]'
+              }`}
+            >
               <span
-                className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
-                  connState === 'online'
-                    ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/70'
-                    : 'bg-amber-50 text-amber-700 ring-1 ring-amber-200/70'
+                className={`h-1.5 w-1.5 rounded-full ${
+                  connState === 'online' ? 'bg-[#07C160]' : 'animate-pulse bg-[#FA9D3B]'
                 }`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    connState === 'online' ? 'bg-emerald-500' : 'animate-pulse bg-amber-500'
-                  }`}
-                />
-                {connState === 'online' ? (isLanNow ? '局域网' : '公网实时') : '重连中'}
-              </span>
-            </div>
-            <div className="text-[11px] text-[#64748b]">
-              {data.museLive.isBusy
-                ? data.museLive.statusText || 'Muse 正在深度思考中...'
-                : busyOrgMembersCount > 0
-                  ? `${busyOrgMembersCount} 位 CLI 员工正在执行任务`
-                  : data.endpoints.desktopHost
-                    ? `${data.endpoints.desktopHost} · ${data.activePresetName}`
-                    : data.activePresetName}
-            </div>
+              />
+              {connState === 'online' ? (isLanNow ? '局域网' : '公网') : '重连'}
+            </span>
           </div>
-        </div>
 
-        <div className="flex items-center gap-1.5">
-          {!isStandalonePwa && (
+          <div className="flex items-center gap-1">
             <button
               type="button"
-              onClick={() => setShowPwaGuide(true)}
-              className="rounded-xl border border-[#e2e5ec] bg-[#f8f9fb] px-2.5 py-1 text-[11px] font-semibold text-[#334155] active:bg-[#eef0f5]"
+              onClick={() => void loadBootstrap(true)}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-[#191919] active:bg-black/5"
+              aria-label="刷新同步"
             >
-              加桌面
+              <RefreshCw className={`h-[18px] w-[18px] ${syncing ? 'animate-spin text-[#07C160]' : ''}`} />
             </button>
+            <button
+              type="button"
+              onClick={() => setShowTopPlusMenu((v) => !v)}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-[#191919] active:bg-black/5"
+              aria-label="快捷操作"
+            >
+              <PlusCircle className="h-[21px] w-[21px] stroke-[1.8]" />
+            </button>
+          </div>
+
+          {/* Iconic WeChat Top-Right Dark Floating '+' Menu (#4C4C4C) */}
+          {showTopPlusMenu && (
+            <>
+              <div
+                className="fixed inset-0 z-40"
+                onClick={() => setShowTopPlusMenu(false)}
+              />
+              <div className="absolute right-3 top-full z-50 mt-1 w-44 rounded-[6px] bg-[#4C4C4C] py-1 text-[14.5px] text-white shadow-xl">
+                <span className="pointer-events-none absolute -top-1.5 right-3 h-3 w-3 rotate-45 bg-[#4C4C4C]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowTopPlusMenu(false);
+                    setTab('groups');
+                    setTimeout(() => orgExternalActionRef.current?.openNewGroup(), 50);
+                  }}
+                  className="flex w-full items-center gap-3 px-4 py-2.5 text-left active:bg-white/10"
+                >
+                  <Users className="h-4.5 w-4.5 shrink-0" />
+                  <span>发起项目群</span>
+                </button>
+                <div className="mx-3 h-[0.5px] bg-white/15" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowTopPlusMenu(false);
+                    setTab('groups');
+                    setTimeout(() => orgExternalActionRef.current?.openNewDept(), 50);
+                  }}
+                  className="flex w-full items-center gap-3 px-4 py-2.5 text-left active:bg-white/10"
+                >
+                  <Building2 className="h-4.5 w-4.5 shrink-0" />
+                  <span>创建部门群</span>
+                </button>
+                <div className="mx-3 h-[0.5px] bg-white/15" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowTopPlusMenu(false);
+                    setShowQrScanner(true);
+                  }}
+                  className="flex w-full items-center gap-3 px-4 py-2.5 text-left active:bg-white/10"
+                >
+                  <QrCode className="h-4.5 w-4.5 shrink-0" />
+                  <span>扫一扫直连</span>
+                </button>
+                {!isStandalonePwa && !isNativeShell && (
+                  <>
+                    <div className="mx-3 h-[0.5px] bg-white/15" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowTopPlusMenu(false);
+                        setShowPwaGuide(true);
+                      }}
+                      className="flex w-full items-center gap-3 px-4 py-2.5 text-left active:bg-white/10"
+                    >
+                      <Download className="h-4.5 w-4.5 shrink-0" />
+                      <span>添加到桌面</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </>
           )}
-          <button
-            type="button"
-            onClick={() => void loadBootstrap(true)}
-            className="flex h-8 w-8 items-center justify-center rounded-xl border border-[#e2e5ec] bg-white text-[#475569] shadow-2xs active:bg-[#f1f5f9]"
-            aria-label="刷新同步"
-          >
-            <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />
-          </button>
-        </div>
-      </header>
+        </header>
+      )}
 
       {/* ================= TAB 0: ORG GROUPS & DEPARTMENTS & DMs ================= */}
       {tab === 'groups' && (
@@ -1555,23 +1626,27 @@ export const MobileApp: React.FC = () => {
           apiFetch={apiFetch}
           onOrgPatch={applyOrgPatch}
           backHandlerRef={orgBackHandlerRef}
+          externalActionRef={orgExternalActionRef}
           onSubDepthChange={setOrgHasSubView}
+          onDetailOpenChange={setOrgInDetail}
           showToast={showToast}
         />
       )}
 
-      {/* ================= TAB 1: CHAT ================= */}
+      {/* ================= TAB 1: WECHAT-STYLE MUSE 1V1 CHAT ================= */}
       {tab === 'chat' && (
-        <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex-1 space-y-3 overflow-y-auto px-3.5 py-4">
+        <div className="flex min-h-0 flex-1 flex-col bg-[#EDEDED]">
+          <div className="flex-1 space-y-3.5 overflow-y-auto px-3 py-3">
             {data.messages.length === 0 ? (
-              <div className="mx-auto mt-10 max-w-xs rounded-2xl border border-[#eaecef] bg-white p-5 text-center">
-                <Sparkles className="mx-auto h-7 w-7 text-[#18181b]" />
-                <div className="mt-2.5 text-[14.5px] font-semibold text-[#111827]">
-                  已直连桌面 Muse 总管
+              <div className="mx-auto mt-10 max-w-xs rounded-[8px] bg-white/90 p-5 text-center">
+                <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-[10px] bg-[#07C160]/12 text-[#07C160]">
+                  <Sparkles className="h-5 w-5" />
                 </div>
-                <p className="mt-1 text-[12.5px] leading-relaxed text-[#71717a]">
-                  直接发消息即可让云端 Muse 调研或调度你电脑上的 Codex / Claude / Antigravity 干活，无需 VPN。
+                <div className="mt-2.5 text-[15px] font-semibold text-[#191919]">
+                  已直连 Muse 总管秘书
+                </div>
+                <p className="mt-1 text-[12.5px] leading-relaxed text-[#7F7F7F]">
+                  发消息或语音即可让云端 Muse 调研、建群组队或调度电脑上的 Codex / Claude / Antigravity。
                 </p>
               </div>
             ) : (
@@ -1593,7 +1668,7 @@ export const MobileApp: React.FC = () => {
                   const expanded = Boolean(expandedProtocols[idx]);
                   return (
                     <div key={idx} className="flex justify-center">
-                      <div className="w-full max-w-[92%] rounded-xl border border-[#eaecef] bg-white px-3 py-1.5 text-[11.5px] text-[#71717a]">
+                      <div className="w-full max-w-[92%] rounded-[6px] bg-black/[0.05] px-3 py-1.5 text-[11.5px] text-[#7F7F7F]">
                         <button
                           type="button"
                           onClick={() =>
@@ -1602,7 +1677,7 @@ export const MobileApp: React.FC = () => {
                           className="flex w-full items-center justify-between gap-2 text-left"
                         >
                           <span className="truncate font-medium">
-                            ⚡ 系统同步 / 执行回执（已折叠）
+                            系统同步 / 执行回执（点击展开）
                           </span>
                           {expanded ? (
                             <ChevronDown className="h-3.5 w-3.5 shrink-0" />
@@ -1611,7 +1686,7 @@ export const MobileApp: React.FC = () => {
                           )}
                         </button>
                         {expanded && (
-                          <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap border-t border-[#f1f1f3] pt-2 font-mono text-[11px] text-[#52525b]">
+                          <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap border-t border-black/10 pt-2 font-mono text-[11px] text-[#555555]">
                             {m.text}
                           </pre>
                         )}
@@ -1647,18 +1722,42 @@ export const MobileApp: React.FC = () => {
                   : null;
 
                 return (
-                  <div
-                    key={idx}
-                    className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
-                  >
-                    <div
-                      className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 shadow-bubble ${
-                        isUser
-                          ? 'rounded-br-sm bg-gradient-to-br from-[#0f172a] to-[#1e293b] text-white'
-                          : 'rounded-bl-sm border border-[#e5e7ee] bg-white text-[#0f172a]'
-                      }`}
-                    >
-                      {displayText && <MobileRichText text={displayText} dark={isUser} />}
+                  <div key={idx} className="space-y-1">
+                    {m.time && (
+                      <div className="flex justify-center py-0.5">
+                        <span className="text-[11px] text-[#999999] tabular-nums">{m.time}</span>
+                      </div>
+                    )}
+                    <div className={`flex items-start gap-2.5 ${isUser ? 'flex-row-reverse' : 'flex-row'}`}>
+                      {/* 40x40 WeChat Squircle Avatar */}
+                      {isUser ? (
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[6px] bg-[#191919] text-[13px] font-semibold text-white">
+                          你
+                        </div>
+                      ) : (
+                        <img
+                          src={data.museAvatarUrl || (isNativeShell ? './icon.png' : '/m/icon.png')}
+                          alt="Muse"
+                          className="h-10 w-10 shrink-0 rounded-[6px] border border-[#DCDCDC] bg-[#191919] object-cover"
+                          onError={(e) => {
+                            (e.currentTarget as HTMLImageElement).src = isNativeShell ? './icon.png' : '/m/icon.png';
+                          }}
+                        />
+                      )}
+
+                      <div className={`relative max-w-[78%] ${isUser ? 'items-end' : 'items-start'}`}>
+                        {/* Bubble Tail */}
+                        <span
+                          className={`pointer-events-none absolute top-[12px] h-2.5 w-2.5 rotate-45 ${
+                            isUser ? '-right-[4px] bg-[#95EC69]' : '-left-[4px] bg-white'
+                          }`}
+                        />
+                        <div
+                          className={`relative rounded-[6px] px-3 py-2.5 text-[#191919] ${
+                            isUser ? 'bg-[#95EC69]' : 'bg-white'
+                          }`}
+                        >
+                          {displayText && <MobileRichText text={displayText} dark={false} />}
 
                       {/* Inline Images */}
                       {m.images && m.images.length > 0 && (
@@ -1836,23 +1935,22 @@ export const MobileApp: React.FC = () => {
 
                       {/* Quick A/B/C/D Reply Chips */}
                       {options.length > 0 && (
-                        <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-[#f1f1f3] pt-2.5">
+                        <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-[#EFEFEF] pt-2.5">
                           {options.map((opt) => (
                             <button
                               key={opt.letter}
                               type="button"
                               onClick={() => void handleSend(opt.letter, false)}
-                              className="inline-flex items-center gap-1 rounded-xl border border-[#18181b] bg-[#fafafa] px-3 py-1.5 text-[12px] font-semibold text-[#111827] active:bg-[#18181b] active:text-white"
+                              className="inline-flex items-center gap-1 rounded-[6px] border border-[#07C160] bg-[#07C160]/10 px-3 py-1.5 text-[12.5px] font-semibold text-[#07C160] active:bg-[#07C160] active:text-white"
                             >
                               选 {opt.letter}
                             </button>
                           ))}
                         </div>
                       )}
+                        </div>
+                      </div>
                     </div>
-                    {m.time && (
-                      <span className="mt-1 px-1 text-[10.5px] text-[#a1a1aa]">{m.time}</span>
-                    )}
                   </div>
                 );
               })
@@ -2050,16 +2148,16 @@ export const MobileApp: React.FC = () => {
             <div ref={chatEndRef} />
           </div>
 
-          {/* Sticky Composer */}
-          <div className="shrink-0 border-t border-[#e5e7ee] bg-white/95 px-3 py-2 backdrop-blur-md">
-            <div className="mb-1.5 flex items-center justify-between gap-2">
+          {/* WeChat-Style Muse Composer Bar (#F7F7F7) */}
+          <div className="shrink-0 border-t border-[#E5E5E5] bg-[#F7F7F7] px-2.5 py-2">
+            <div className="mb-1.5 flex items-center justify-between gap-2 px-0.5">
               <button
                 type="button"
                 onClick={() => void handleToggleAutonomous()}
-                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
                   data.autonomousThinkingEnabled !== false
-                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                    : 'border-[#e2e5ec] bg-[#f8f9fb] text-[#64748b]'
+                    ? 'bg-[#07C160]/12 text-[#07C160]'
+                    : 'bg-[#E5E5E5] text-[#666666]'
                 }`}
               >
                 <Lightbulb className="h-3 w-3" />
@@ -2069,28 +2167,40 @@ export const MobileApp: React.FC = () => {
                 type="button"
                 disabled={!draft.trim() || proposingGroup}
                 onClick={() => void handleLaunchGroupProposal(draft)}
-                className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50/80 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 active:bg-indigo-100 disabled:opacity-40"
+                className="inline-flex items-center gap-1 rounded-full bg-[#576B95]/12 px-2.5 py-0.5 text-[11px] font-medium text-[#576B95] active:bg-[#576B95]/20 disabled:opacity-40"
               >
                 {proposingGroup ? <Loader2 className="h-3 w-3 animate-spin" /> : <Users className="h-3 w-3" />}
-                建群组队
+                一键建群组队
               </button>
             </div>
             {listeningVoice && (
-              <div className="mb-1.5 flex items-center justify-between rounded-xl bg-red-50 px-3 py-1.5 text-[11.5px] text-red-700">
+              <div className="mb-1.5 flex items-center justify-between rounded-[6px] bg-[#FA5151]/10 px-3 py-1.5 text-[12px] text-[#FA5151]">
                 <span className="inline-flex items-center gap-1.5 font-medium">
-                  <span className="h-2 w-2 animate-pulse rounded-full bg-red-600" />
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-[#FA5151]" />
                   正在听你说话并实时转文字...
                 </span>
                 <button
                   type="button"
                   onClick={handleToggleMobileVoice}
-                  className="rounded-md bg-red-600 px-2 py-0.5 text-[11px] font-medium text-white"
+                  className="rounded-[4px] bg-[#FA5151] px-2 py-0.5 text-[11px] font-medium text-white"
                 >
                   停止
                 </button>
               </div>
             )}
             <div className="flex items-end gap-2">
+              <button
+                type="button"
+                onClick={handleToggleMobileVoice}
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border transition-colors ${
+                  listeningVoice
+                    ? 'border-[#FA5151] bg-[#FA5151] text-white'
+                    : 'border-[#191919]/75 text-[#191919] active:bg-black/5'
+                }`}
+                aria-label="语音输入"
+              >
+                {listeningVoice ? <Square className="h-3.5 w-3.5 fill-current" /> : <Mic className="h-4.5 w-4.5" />}
+              </button>
               <textarea
                 rows={1}
                 value={draft}
@@ -2101,29 +2211,17 @@ export const MobileApp: React.FC = () => {
                     void handleSend();
                   }
                 }}
-                placeholder="给 Muse 总管发指令（免 VPN 直连电脑）..."
-                className="max-h-28 min-h-[40px] flex-1 resize-none rounded-2xl border border-[#dfe3ec] bg-[#fafbfc] px-3.5 py-2.5 text-[14.5px] leading-snug text-[#0f172a] shadow-composer outline-none focus:border-[#0f172a] focus:bg-white"
+                placeholder="给 Muse 总管发消息..."
+                className="max-h-28 min-h-[38px] flex-1 resize-none rounded-[6px] bg-white px-3 py-2 text-[15px] leading-snug text-[#191919] placeholder-[#B2B2B2] outline-none"
               />
-              <button
-                type="button"
-                onClick={handleToggleMobileVoice}
-                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border active:scale-95 ${
-                  listeningVoice
-                    ? 'border-red-500 bg-red-600 text-white'
-                    : 'border-[#e2e5ec] bg-white text-[#475569] shadow-2xs'
-                }`}
-                aria-label="语音输入"
-              >
-                {listeningVoice ? <Square className="h-4 w-4 fill-current" /> : <Mic className="h-5 w-5" />}
-              </button>
               <button
                 type="button"
                 disabled={!draft.trim() || sending}
                 onClick={() => void handleSend()}
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#0f172a] text-white shadow-2xs active:scale-95 disabled:opacity-35"
+                className="flex h-[38px] shrink-0 items-center justify-center rounded-[6px] bg-[#07C160] px-3.5 text-[14.5px] font-medium text-white active:bg-[#06AD56] disabled:bg-[#C8EBD7] disabled:text-white/90"
                 aria-label="发送"
               >
-                {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-5 w-5" />}
+                {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : '发送'}
               </button>
             </div>
           </div>
@@ -2142,7 +2240,7 @@ export const MobileApp: React.FC = () => {
               type="button"
               disabled={capturingSpace}
               onClick={() => void handleCaptureSpace()}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[#18181b] px-3 py-2 text-[12px] font-medium text-white active:bg-[#27272a] disabled:opacity-50"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-[6px] bg-[#07C160] px-3 py-2 text-[12.5px] font-medium text-white active:bg-[#06AD56] disabled:opacity-50"
             >
               {capturingSpace ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -2202,34 +2300,37 @@ export const MobileApp: React.FC = () => {
       {/* ================= TAB 3: MD DOCS & OPEN QUESTIONS ================= */}
       {tab === 'docs' && (
         <div className="flex min-h-0 flex-1 flex-col">
-          <div className="shrink-0 border-b border-[#eaecef] bg-white px-4 py-2.5">
-            <div className="grid grid-cols-3 rounded-xl bg-[#f4f4f5] p-1">
+          <div className="shrink-0 border-b border-[#E5E5E5] bg-white px-2">
+            <div className="grid grid-cols-3 text-[13px]">
               <button
                 type="button"
                 onClick={() => setDocsSubTab('md')}
-                className={`rounded-lg py-1.5 text-[12px] font-semibold transition-colors ${
-                  docsSubTab === 'md' ? 'bg-white text-[#111827] shadow-2xs' : 'text-[#71717a]'
+                className={`relative py-2.5 transition-colors ${
+                  docsSubTab === 'md' ? 'font-semibold text-[#07C160]' : 'text-[#7F7F7F]'
                 }`}
               >
-                📝 MD ({data.mdDocs.length})
+                文档 ({data.mdDocs.length})
+                {docsSubTab === 'md' && <span className="absolute bottom-0 left-7 right-7 h-[2.5px] rounded-full bg-[#07C160]" />}
               </button>
               <button
                 type="button"
                 onClick={() => setDocsSubTab('podcasts')}
-                className={`rounded-lg py-1.5 text-[12px] font-semibold transition-colors ${
-                  docsSubTab === 'podcasts' ? 'bg-white text-[#111827] shadow-2xs' : 'text-[#71717a]'
+                className={`relative py-2.5 transition-colors ${
+                  docsSubTab === 'podcasts' ? 'font-semibold text-[#07C160]' : 'text-[#7F7F7F]'
                 }`}
               >
-                🎧 播客 ({(data.podcasts || []).length})
+                播客 ({(data.podcasts || []).length})
+                {docsSubTab === 'podcasts' && <span className="absolute bottom-0 left-7 right-7 h-[2.5px] rounded-full bg-[#07C160]" />}
               </button>
               <button
                 type="button"
                 onClick={() => setDocsSubTab('questions')}
-                className={`rounded-lg py-1.5 text-[12px] font-semibold transition-colors ${
-                  docsSubTab === 'questions' ? 'bg-white text-[#111827] shadow-2xs' : 'text-[#71717a]'
+                className={`relative py-2.5 transition-colors ${
+                  docsSubTab === 'questions' ? 'font-semibold text-[#07C160]' : 'text-[#7F7F7F]'
                 }`}
               >
-                💡 议题 ({openQuestionsCount})
+                议题 ({openQuestionsCount})
+                {docsSubTab === 'questions' && <span className="absolute bottom-0 left-7 right-7 h-[2.5px] rounded-full bg-[#07C160]" />}
               </button>
             </div>
           </div>
@@ -2268,7 +2369,7 @@ export const MobileApp: React.FC = () => {
                         setCapturingPodcast(false);
                       }
                     }}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[#18181b] px-3 py-1.5 text-[11.5px] font-medium text-white active:bg-[#27272a] disabled:opacity-50"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-[#07C160] px-3 py-1.5 text-[12px] font-medium text-white active:bg-[#06AD56] disabled:opacity-50"
                   >
                     {capturingPodcast ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -2356,7 +2457,7 @@ export const MobileApp: React.FC = () => {
                     type="button"
                     disabled={!newQuestionText.trim() || addingQuestion}
                     onClick={() => void handleAddQuestion()}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[#18181b] px-3 py-2 text-[12.5px] font-medium text-white disabled:opacity-40"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-[#07C160] px-3.5 py-2 text-[13px] font-medium text-white active:bg-[#06AD56] disabled:opacity-40"
                   >
                     <Plus className="h-4 w-4" />
                     记下
@@ -2420,119 +2521,112 @@ export const MobileApp: React.FC = () => {
         </div>
       )}
 
-      {/* ================= TAB 4: CONSOLE & CONNECTION ================= */}
+      {/* ================= TAB 4: AUTHENTIC WECHAT "我" PROFILE & CONSOLE ================= */}
       {tab === 'console' && (
-        <div className="flex-1 space-y-4 overflow-y-auto px-4 py-4">
-          {/* Connection & Dual-Endpoint Switch Card */}
-          <section className="rounded-2xl border border-[#eaecef] bg-white p-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-[14px] font-semibold text-[#111827]">
-                {isLanNow ? (
-                  <Wifi className="h-4 w-4 text-emerald-600" />
-                ) : (
-                  <Globe className="h-4 w-4 text-indigo-600" />
-                )}
-                连接通道与提速切换
+        <div className="flex-1 overflow-y-auto bg-[#EDEDED] pb-6 space-y-2.5">
+          {/* WeChat Signature Pure-White Profile Hero */}
+          <section
+            className="flex items-center gap-4 border-b border-[#E5E5E5] bg-white px-5 pb-6"
+            style={{ paddingTop: 'max(28px, env(safe-area-inset-top))' }}
+          >
+            <img
+              src={isNativeShell ? './icon.png' : '/m/icon.png'}
+              alt="MuseDeck"
+              className="h-16 w-16 shrink-0 rounded-[10px] border border-[#E5E5E5] bg-[#191919] object-cover"
+              onError={(e) => {
+                (e.currentTarget as HTMLImageElement).style.display = 'none';
+              }}
+            />
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-[20px] font-semibold text-[#191919]">
+                {deviceName || 'MuseDeck 随身工作台'}
               </div>
-              <span className="rounded-full bg-[#f4f4f5] px-2 py-0.5 text-[11px] font-medium text-[#52525b]">
-                {deviceName || '已配对设备'}
-              </span>
-            </div>
-
-            <div className="mt-2.5 space-y-1.5 text-[12px] text-[#52525b]">
-              <div>
-                当前访问：<span className="font-mono text-[#111827]">{serverBase || window.location.origin}</span>
+              <div className="mt-1 flex items-center gap-1.5 text-[13px] text-[#7F7F7F]">
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    connState === 'online' ? 'bg-[#07C160]' : 'animate-pulse bg-[#FA9D3B]'
+                  }`}
+                />
+                <span className="truncate">
+                  {data.endpoints.desktopHost || '电脑主机'} · {isLanNow ? '局域网 5ms' : '公网 HTTPS'}
+                </span>
               </div>
             </div>
+            <button
+              type="button"
+              onClick={() => setShowQrScanner(true)}
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-[#7F7F7F] active:bg-[#ECECEC]"
+              aria-label="扫一扫切换电脑"
+            >
+              <QrCode className="h-5 w-5" />
+            </button>
+          </section>
 
-            <div className="mt-3 flex flex-wrap gap-2">
-              {!isLanNow && data.endpoints.lanUrl && (
-                <button
-                  type="button"
-                  onClick={() => handleSwitchEndpoint(data.endpoints.lanUrl)}
-                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-[12px] font-semibold text-white active:bg-emerald-700"
-                >
-                  <Wifi className="h-3.5 w-3.5" />
-                  在家切局域网（5ms 秒连）
-                </button>
-              )}
-              {isLanNow && data.endpoints.publicUrl && (
-                <button
-                  type="button"
-                  onClick={() => handleSwitchEndpoint(data.endpoints.publicUrl)}
-                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#18181b] px-3 py-2 text-[12px] font-semibold text-white"
-                >
-                  <Globe className="h-3.5 w-3.5" />
-                  外出切公网 HTTPS 通道
-                </button>
-              )}
+          {/* Block 1: Connection Channel & Quick Actions (WeChat Grouped List) */}
+          <section className="border-y border-[#E5E5E5] bg-white divide-y divide-[#EFEFEF]">
+            {!isLanNow && data.endpoints.lanUrl && (
               <button
                 type="button"
-                onClick={() => setShowQrScanner(true)}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#e4e4e7] bg-[#fafafa] px-3 py-2 text-[12px] font-medium text-[#111827] active:bg-[#eef0f5]"
+                onClick={() => handleSwitchEndpoint(data.endpoints.lanUrl)}
+                className="flex w-full items-center justify-between px-4 py-3.5 text-left active:bg-[#ECECEC]"
               >
-                <QrCode className="h-3.5 w-3.5" />
-                扫码切换电脑
+                <div className="flex items-center gap-3 text-[15px] text-[#191919]">
+                  <Wifi className="h-5 w-5 text-[#07C160]" />
+                  <span>在家切换局域网直连（5ms 秒连）</span>
+                </div>
+                <ChevronRight className="h-4 w-4 text-[#B2B2B2]" />
               </button>
-              {!isStandalonePwa && !isNativeShell && (
-                <button
-                  type="button"
-                  onClick={() => setShowPwaGuide(true)}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#e4e4e7] bg-[#fafafa] px-3 py-2 text-[12px] font-medium text-[#111827]"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  添加到手机桌面
-                </button>
-              )}
+            )}
+            {isLanNow && data.endpoints.publicUrl && (
+              <button
+                type="button"
+                onClick={() => handleSwitchEndpoint(data.endpoints.publicUrl)}
+                className="flex w-full items-center justify-between px-4 py-3.5 text-left active:bg-[#ECECEC]"
+              >
+                <div className="flex items-center gap-3 text-[15px] text-[#191919]">
+                  <Globe className="h-5 w-5 text-[#576B95]" />
+                  <span>外出切换公网 HTTPS 通道</span>
+                </div>
+                <ChevronRight className="h-4 w-4 text-[#B2B2B2]" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowQrScanner(true)}
+              className="flex w-full items-center justify-between px-4 py-3.5 text-left active:bg-[#ECECEC]"
+            >
+              <div className="flex items-center gap-3 text-[15px] text-[#191919]">
+                <QrCode className="h-5 w-5 text-[#07C160]" />
+                <span>扫一扫配对 / 切换电脑端</span>
+              </div>
+              <ChevronRight className="h-4 w-4 text-[#B2B2B2]" />
+            </button>
+            {!isStandalonePwa && !isNativeShell && (
+              <button
+                type="button"
+                onClick={() => setShowPwaGuide(true)}
+                className="flex w-full items-center justify-between px-4 py-3.5 text-left active:bg-[#ECECEC]"
+              >
+                <div className="flex items-center gap-3 text-[15px] text-[#191919]">
+                  <Download className="h-5 w-5 text-[#576B95]" />
+                  <span>添加到手机桌面（全屏 PWA）</span>
+                </div>
+                <ChevronRight className="h-4 w-4 text-[#B2B2B2]" />
+              </button>
+            )}
+            <div className="flex items-center justify-between px-4 py-2.5 text-[12px] text-[#888888]">
+              <span>当前地址</span>
+              <span className="max-w-[68%] truncate font-mono text-[#555555]">
+                {serverBase || window.location.origin}
+              </span>
             </div>
           </section>
 
-          {/* Host Keep-Awake & System Health + Org Decision Mode */}
-          {data.systemHealth && (
-            <section className="rounded-2xl border border-[#e5e7ee] bg-white p-4 shadow-card">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-[14px] font-semibold text-[#0f172a]">
-                  <ShieldCheck className={`h-4 w-4 ${data.systemHealth.keepAwakeActive ? 'text-emerald-600' : 'text-[#94a3b8]'}`} />
-                  电脑端健康与防休眠
-                </div>
-                <span
-                  className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
-                    data.systemHealth.keepAwakeActive
-                      ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80'
-                      : 'bg-[#f1f5f9] text-[#64748b]'
-                  }`}
-                >
-                  {data.systemHealth.keepAwakeActive ? '防休眠守护中' : '常规省电'}
-                </span>
-              </div>
-              <div className="mt-2.5 grid grid-cols-3 gap-2 text-center">
-                <div className="rounded-xl border border-[#eef0f4] bg-[#f8f9fb] p-2">
-                  <div className="font-mono text-[13px] font-bold text-[#0f172a] tabular-nums">
-                    {Math.round(data.systemHealth.freeMemMb / 1024 * 10) / 10} GB
-                  </div>
-                  <div className="text-[10.5px] text-[#64748b]">可用内存</div>
-                </div>
-                <div className="rounded-xl border border-[#eef0f4] bg-[#f8f9fb] p-2">
-                  <div className="font-mono text-[13px] font-bold text-[#0f172a] tabular-nums">
-                    {data.systemHealth.freeDiskGb ?? '—'} GB
-                  </div>
-                  <div className="text-[10.5px] text-[#64748b]">剩余磁盘</div>
-                </div>
-                <div className="rounded-xl border border-[#eef0f4] bg-[#f8f9fb] p-2">
-                  <div className="font-mono text-[13px] font-bold text-[#0f172a] tabular-nums">
-                    {data.systemHealth.activeTasks}
-                  </div>
-                  <div className="text-[10.5px] text-[#64748b]">运行任务</div>
-                </div>
-              </div>
-            </section>
-          )}
-
-          {/* Live CLI 5h & Weekly Quota Radar (Antigravity + Codex) */}
-          <section className="rounded-2xl border border-[#e5e7ee] bg-white p-4 shadow-card">
+          {/* Block 2: Live CLI 5h & Weekly Quota Radar (Antigravity + Codex) */}
+          <section className="border-y border-[#E5E5E5] bg-white px-4 py-3.5">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[14px] font-semibold text-[#0f172a]">
-                <Terminal className="h-4 w-4 text-emerald-600" />
+              <div className="flex items-center gap-2 text-[15px] font-medium text-[#191919]">
+                <Terminal className="h-4.5 w-4.5 text-[#07C160]" />
                 CLI 实时限额雷达 (5h / 周限)
               </div>
               <button
@@ -2558,7 +2652,7 @@ export const MobileApp: React.FC = () => {
                     setRefreshingQuotas(false);
                   }
                 }}
-                className="inline-flex items-center gap-1 rounded-xl border border-[#e2e5ec] bg-[#f8f9fb] px-2.5 py-1 text-[11.5px] font-medium text-[#334155] active:bg-[#eef0f5] disabled:opacity-50"
+                className="inline-flex items-center gap-1 rounded-[6px] bg-[#07C160]/12 px-2.5 py-1 text-[12px] font-medium text-[#07C160] active:bg-[#07C160]/20 disabled:opacity-50"
               >
                 <RefreshCw className={`h-3 w-3 ${refreshingQuotas ? 'animate-spin' : ''}`} />
                 {refreshingQuotas ? '读取中' : '刷新额度'}
@@ -2574,20 +2668,20 @@ export const MobileApp: React.FC = () => {
               );
               if (entries.length === 0) {
                 return (
-                  <p className="mt-2 text-[12px] text-[#64748b]">
-                    点击右上角「刷新额度」实时读取本机 Antigravity (`agy usage`) 与 Codex (`app-server`) 的 5h 与周限余量；群聊成员额度耗尽时 Muse 将自动排程恢复后续跑。
+                  <p className="mt-2 text-[12.5px] text-[#888888]">
+                    点击右上角「刷新额度」实时查看 Antigravity 与 Codex 的 5h 与周限余量；群聊限额耗尽时 Muse 自动排程到点续跑。
                   </p>
                 );
               }
               return (
-                <div className="mt-3 space-y-3">
+                <div className="mt-3 space-y-2.5">
                   {entries.map((q) => (
-                    <div key={q.cliId} className="rounded-xl border border-[#eef0f4] bg-[#fafbfc] p-2.5">
-                      <div className="flex items-center justify-between text-[12px]">
-                        <span className="font-semibold text-[#0f172a] capitalize">
+                    <div key={q.cliId} className="rounded-[8px] border border-[#EFEFEF] bg-[#F7F7F7] p-2.5">
+                      <div className="flex items-center justify-between text-[12.5px]">
+                        <span className="font-semibold text-[#191919]">
                           {q.cliId === 'antigravity' ? 'Antigravity CLI' : q.cliId === 'codex' ? 'Codex CLI' : q.cliId}
                         </span>
-                        <span className="text-[10.5px] text-[#64748b]">{q.source}</span>
+                        <span className="text-[11px] text-[#888888]">{q.source}</span>
                       </div>
                       <QuotaMeterPills quota={q} compact />
                     </div>
@@ -2597,122 +2691,159 @@ export const MobileApp: React.FC = () => {
             })()}
           </section>
 
-          {/* Team Decision Mode Switcher */}
-          <section className="rounded-2xl border border-[#e5e7ee] bg-white p-4 shadow-card">
-            <div className="flex items-center gap-2 text-[14px] font-semibold text-[#0f172a]">
-              <Sliders className="h-4 w-4 text-[#0f172a]" />
-              建群与成员选型策略
-            </div>
-            <div className="mt-2.5 grid grid-cols-3 gap-2">
-              {(
-                [
-                  { id: 'smart', label: '智能决策' },
-                  { id: 'habit', label: '用户习惯' },
-                  { id: 'custom', label: '自主决策' }
-                ] as Array<{ id: OrgDecisionMode; label: string }>
-              ).map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={async () => {
-                    const res = await apiFetch<MobileOrgPatch>('/api/mobile/org/decision-mode', {
-                      method: 'POST',
-                      body: JSON.stringify({ mode: m.id })
-                    });
-                    if (res.ok) {
-                      applyOrgPatch(res);
-                      showToast(`已切换为：${m.label}`);
-                    }
-                  }}
-                  className={`rounded-xl border py-2 text-[12px] font-semibold transition-all ${
-                    (data.orgDecisionMode || 'smart') === m.id
-                      ? 'border-[#0f172a] bg-[#0f172a] text-white shadow-2xs'
-                      : 'border-[#e2e5ec] bg-[#f8f9fb] text-[#475569]'
+          {/* Block 3: Host Keep-Awake & Health */}
+          {data.systemHealth && (
+            <section className="border-y border-[#E5E5E5] bg-white px-4 py-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-[15px] font-medium text-[#191919]">
+                  <ShieldCheck className={`h-4.5 w-4.5 ${data.systemHealth.keepAwakeActive ? 'text-[#07C160]' : 'text-[#B2B2B2]'}`} />
+                  电脑端健康与防休眠
+                </div>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                    data.systemHealth.keepAwakeActive
+                      ? 'bg-[#07C160]/12 text-[#07C160]'
+                      : 'bg-[#F2F2F2] text-[#7F7F7F]'
                   }`}
                 >
-                  {m.label}
-                </button>
-              ))}
-            </div>
-          </section>
+                  {data.systemHealth.keepAwakeActive ? '防休眠守护中' : '常规省电'}
+                </span>
+              </div>
+              <div className="mt-3 grid grid-cols-3 gap-2 text-center">
+                <div className="rounded-[6px] bg-[#F7F7F7] py-2">
+                  <div className="font-mono text-[14px] font-semibold text-[#191919] tabular-nums">
+                    {Math.round((data.systemHealth.freeMemMb / 1024) * 10) / 10} GB
+                  </div>
+                  <div className="text-[11px] text-[#888888]">可用内存</div>
+                </div>
+                <div className="rounded-[6px] bg-[#F7F7F7] py-2">
+                  <div className="font-mono text-[14px] font-semibold text-[#191919] tabular-nums">
+                    {data.systemHealth.freeDiskGb ?? '—'} GB
+                  </div>
+                  <div className="text-[11px] text-[#888888]">剩余磁盘</div>
+                </div>
+                <div className="rounded-[6px] bg-[#F7F7F7] py-2">
+                  <div className="font-mono text-[14px] font-semibold text-[#191919] tabular-nums">
+                    {data.systemHealth.activeTasks}
+                  </div>
+                  <div className="text-[11px] text-[#888888]">运行任务</div>
+                </div>
+              </div>
+            </section>
+          )}
 
-          {/* Local CLI Permission & Fleet */}
-          <section className="rounded-2xl border border-[#e5e7ee] bg-white p-4 shadow-card">
-            <div className="flex items-center gap-2 text-[14px] font-semibold text-[#111827]">
-              <Shield className="h-4 w-4 text-[#18181b]" />
-              本地 CLI 执行权限
-            </div>
-            <div className="mt-2.5 grid grid-cols-2 gap-2">
-              {(
-                [
-                  { id: 'auto', label: '自动编辑（推荐）' },
-                  { id: 'turbo', label: 'Turbo 全放行' },
-                  { id: 'default', label: '默认安全确认' },
-                  { id: 'ask_review', label: '只读规划' }
-                ] as const
-              ).map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={async () => {
-                    const res = await apiFetch<{ ok: boolean }>('/api/mobile/permission', {
-                      method: 'POST',
-                      body: JSON.stringify({ level: p.id })
-                    });
-                    if (res.ok) {
-                      setData((prev) => ({ ...prev, permissionLevel: p.id }));
-                      showToast(`已切换为：${p.label}`);
-                    }
-                  }}
-                  className={`rounded-xl border py-2 text-[12px] font-medium ${
-                    data.permissionLevel === p.id
-                      ? 'border-[#18181b] bg-[#18181b] text-white'
-                      : 'border-[#e4e4e7] bg-[#fafafa] text-[#3f3f46]'
-                  }`}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-
-            {data.enabledClis.length > 0 && (
-              <div className="mt-3 flex flex-wrap gap-1.5 border-t border-[#f1f1f3] pt-3">
-                {data.enabledClis.map((c) => (
-                  <span
-                    key={c.id}
-                    className="rounded-lg bg-[#f4f4f5] px-2 py-1 font-mono text-[11px] text-[#27272a]"
+          {/* Block 4: Team Strategy & Local Permission */}
+          <section className="border-y border-[#E5E5E5] bg-white px-4 py-3.5 space-y-4">
+            <div>
+              <div className="flex items-center gap-2 text-[15px] font-medium text-[#191919]">
+                <Sliders className="h-4.5 w-4.5 text-[#576B95]" />
+                建群与成员选型策略
+              </div>
+              <div className="mt-2.5 grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: 'smart', label: '智能决策' },
+                    { id: 'habit', label: '用户习惯' },
+                    { id: 'custom', label: '自主决策' }
+                  ] as Array<{ id: OrgDecisionMode; label: string }>
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={async () => {
+                      const res = await apiFetch<MobileOrgPatch>('/api/mobile/org/decision-mode', {
+                        method: 'POST',
+                        body: JSON.stringify({ mode: m.id })
+                      });
+                      if (res.ok) {
+                        applyOrgPatch(res);
+                        showToast(`已切换为：${m.label}`);
+                      }
+                    }}
+                    className={`rounded-[6px] py-2 text-[12.5px] font-medium transition-colors ${
+                      (data.orgDecisionMode || 'smart') === m.id
+                        ? 'bg-[#07C160] text-white'
+                        : 'bg-[#F2F2F2] text-[#555555] active:bg-[#E5E5E5]'
+                    }`}
                   >
-                    {c.id} · {c.defaultModel}
-                  </span>
+                    {m.label}
+                  </button>
                 ))}
               </div>
-            )}
+            </div>
+
+            <div className="border-t border-[#EFEFEF] pt-3.5">
+              <div className="flex items-center gap-2 text-[15px] font-medium text-[#191919]">
+                <Shield className="h-4.5 w-4.5 text-[#07C160]" />
+                本地 CLI 执行权限
+              </div>
+              <div className="mt-2.5 grid grid-cols-2 gap-2">
+                {(
+                  [
+                    { id: 'auto', label: '自动编辑（推荐）' },
+                    { id: 'turbo', label: 'Turbo 全放行' },
+                    { id: 'default', label: '默认安全确认' },
+                    { id: 'ask_review', label: '只读规划' }
+                  ] as const
+                ).map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={async () => {
+                      const res = await apiFetch<{ ok: boolean }>('/api/mobile/permission', {
+                        method: 'POST',
+                        body: JSON.stringify({ level: p.id })
+                      });
+                      if (res.ok) {
+                        setData((prev) => ({ ...prev, permissionLevel: p.id }));
+                        showToast(`已切换为：${p.label}`);
+                      }
+                    }}
+                    className={`rounded-[6px] py-2 text-[12.5px] font-medium transition-colors ${
+                      data.permissionLevel === p.id
+                        ? 'bg-[#07C160] text-white'
+                        : 'bg-[#F2F2F2] text-[#555555] active:bg-[#E5E5E5]'
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+
+              {data.enabledClis.length > 0 && (
+                <div className="mt-3 flex flex-wrap gap-1.5 border-t border-[#EFEFEF] pt-3">
+                  {data.enabledClis.map((c) => (
+                    <span
+                      key={c.id}
+                      className="rounded-[4px] bg-[#F2F2F2] px-2 py-1 font-mono text-[11px] text-[#555555]"
+                    >
+                      {c.id} · {c.defaultModel}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
           </section>
 
-          {/* Live CLI Execution Logs */}
-          <section className="rounded-2xl border border-[#eaecef] bg-white p-4">
+          {/* Block 5: Recent Local CLI Execution Logs */}
+          <section className="border-y border-[#E5E5E5] bg-white px-4 py-3.5">
             <div className="mb-2.5 flex items-center justify-between">
-              <div className="flex items-center gap-2 text-[14px] font-semibold text-[#111827]">
-                <Terminal className="h-4 w-4 text-[#18181b]" />
+              <div className="flex items-center gap-2 text-[15px] font-medium text-[#191919]">
+                <Terminal className="h-4.5 w-4.5 text-[#576B95]" />
                 最近本地 CLI 执行记录
               </div>
-              <span className="text-[11px] text-[#71717a]">{data.recentCliMessages.length} 条</span>
+              <span className="text-[12px] text-[#888888]">{data.recentCliMessages.length} 条</span>
             </div>
 
             {data.recentCliMessages.length === 0 ? (
-              <div className="py-5 text-center text-[12px] text-[#a1a1aa]">
-                暂无 CLI 调度记录
-              </div>
+              <div className="py-5 text-center text-[13px] text-[#B2B2B2]">暂无 CLI 调度记录</div>
             ) : (
-              <div className="space-y-2">
+              <div className="divide-y divide-[#EFEFEF]">
                 {data.recentCliMessages.map((msg) => {
                   const expanded = Boolean(expandedCliIds[msg.id]);
                   const isRunning = msg.status === 'running';
                   return (
-                    <div
-                      key={msg.id}
-                      className="rounded-xl border border-[#eaecef] bg-[#fafafa] p-3"
-                    >
+                    <div key={msg.id} className="py-2.5">
                       <div className="flex items-start justify-between gap-2">
                         <button
                           type="button"
@@ -2721,25 +2852,25 @@ export const MobileApp: React.FC = () => {
                           }
                           className="min-w-0 flex-1 text-left"
                         >
-                          <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[#111827]">
+                          <div className="flex items-center gap-1.5 text-[13px] font-medium text-[#191919]">
                             <span
                               className={`h-2 w-2 shrink-0 rounded-full ${
                                 isRunning
-                                  ? 'animate-pulse bg-amber-500'
+                                  ? 'animate-pulse bg-[#FA9D3B]'
                                   : msg.status === 'error'
-                                    ? 'bg-red-500'
-                                    : 'bg-emerald-500'
+                                    ? 'bg-[#FA5151]'
+                                    : 'bg-[#07C160]'
                               }`}
                             />
                             <span className="truncate">
                               {msg.agentId || msg.source}
                               {msg.model ? ` (${msg.model})` : ''}
                             </span>
-                            <span className="ml-auto shrink-0 font-normal text-[10.5px] text-[#a1a1aa]">
+                            <span className="ml-auto shrink-0 font-normal text-[11px] text-[#B2B2B2]">
                               {formatTimeShort(msg.createdAt)}
                             </span>
                           </div>
-                          <div className="mt-1 line-clamp-2 text-[12px] text-[#52525b]">
+                          <div className="mt-1 line-clamp-2 text-[12.5px] text-[#7F7F7F]">
                             {msg.title || msg.content.slice(0, 100)}
                           </div>
                         </button>
@@ -2753,7 +2884,7 @@ export const MobileApp: React.FC = () => {
                               });
                               showToast('已发送终止任务信号');
                             }}
-                            className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-red-600 px-2 py-1 text-[11px] font-medium text-white"
+                            className="inline-flex shrink-0 items-center gap-1 rounded-[5px] bg-[#FA5151] px-2.5 py-1 text-[11.5px] font-medium text-white"
                           >
                             <StopCircle className="h-3 w-3" />
                             终止
@@ -2761,7 +2892,7 @@ export const MobileApp: React.FC = () => {
                         )}
                       </div>
                       {expanded && (
-                        <pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap rounded-lg border border-[#eaecef] bg-white p-2.5 font-mono text-[11px] text-[#27272a]">
+                        <pre className="mt-2 max-h-60 overflow-auto whitespace-pre-wrap rounded-[6px] bg-[#F7F7F7] p-2.5 font-mono text-[11px] text-[#333333]">
                           {msg.content}
                         </pre>
                       )}
@@ -2772,35 +2903,37 @@ export const MobileApp: React.FC = () => {
             )}
           </section>
 
+          {/* Iconic WeChat Full-Width White Centered Red Logout Row */}
           <button
             type="button"
             onClick={handleLogout}
-            className="flex w-full items-center justify-center gap-1.5 rounded-2xl border border-red-200 bg-white py-3 text-[13px] font-medium text-red-600 active:bg-red-50"
+            className="flex w-full items-center justify-center gap-1.5 border-y border-[#E5E5E5] bg-white py-3.5 text-[15.5px] font-medium text-[#FA5151] active:bg-[#ECECEC]"
           >
             <LogOut className="h-4 w-4" />
-            退出当前设备登录（重新配对）
+            退出登录（重新配对）
           </button>
         </div>
       )}
 
-      {/* ================= BOTTOM TAB BAR (5 Flagship v1.1 Tabs) ================= */}
+      {/* ================= AUTHENTIC WECHAT BOTTOM TAB BAR (#F7F7F7, #07C160 Active) ================= */}
       <nav
-        className="grid shrink-0 grid-cols-5 border-t border-[#e5e7ee] bg-white/95 backdrop-blur-md"
+        className={`${
+          hideOuterChromeOnPhone ? 'hidden lg:grid' : 'grid'
+        } shrink-0 grid-cols-5 border-t border-[#E5E5E5] bg-[#F7F7F7]`}
         style={{ paddingBottom: 'max(6px, env(safe-area-inset-bottom))' }}
       >
         {(
           [
-            { id: 'groups', label: '群聊', icon: Users, badge: busyOrgMembersCount, badgeCls: 'bg-red-500' },
-            { id: 'chat', label: 'Muse', icon: MessageSquare, badge: data.pendingMuseProposal ? 1 : 0, badgeCls: 'bg-indigo-600' },
-            { id: 'spaces', label: '空间', icon: Sparkles, badge: data.spaces.length, badgeCls: 'bg-[#0f172a]' },
+            { id: 'groups', label: '群聊', icon: Users, badge: busyOrgMembersCount },
+            { id: 'chat', label: 'Muse', icon: MessageSquare, badge: data.pendingMuseProposal ? 1 : 0 },
+            { id: 'spaces', label: '空间', icon: Sparkles, badge: data.spaces.length },
             {
               id: 'docs',
               label: '文档',
               icon: FileText,
-              badge: data.mdDocs.length + (data.podcasts || []).length + openQuestionsCount,
-              badgeCls: 'bg-[#0f172a]'
+              badge: data.mdDocs.length + (data.podcasts || []).length + openQuestionsCount
             },
-            { id: 'console', label: '控制台', icon: Terminal, badge: runningTasksCount, badgeCls: 'bg-amber-500' }
+            { id: 'console', label: '我', icon: User, badge: runningTasksCount }
           ] as const
         ).map((it) => {
           const Icon = it.icon;
@@ -2811,23 +2944,18 @@ export const MobileApp: React.FC = () => {
               type="button"
               onClick={() => setTab(it.id)}
               className={`relative flex flex-col items-center justify-center gap-0.5 pt-2 pb-1 transition-colors ${
-                active ? 'text-[#0f172a]' : 'text-[#94a3b8]'
+                active ? 'text-[#07C160]' : 'text-[#191919]'
               }`}
             >
-              {active && (
-                <span className="absolute top-0 left-1/2 h-[2.5px] w-7 -translate-x-1/2 rounded-b-full bg-[#0f172a]" />
-              )}
               <div className="relative">
-                <Icon className="h-5 w-5" />
+                <Icon className={`h-[22px] w-[22px] ${active ? 'stroke-[2.2]' : 'stroke-[1.7]'}`} />
                 {it.badge > 0 && (
-                  <span
-                    className={`absolute -right-2.5 -top-1 rounded-full px-1 text-[9.5px] font-bold leading-tight text-white tabular-nums ${it.badgeCls}`}
-                  >
+                  <span className="absolute -right-2.5 -top-1 rounded-full bg-[#FA5151] px-1 text-[9.5px] font-bold leading-tight text-white tabular-nums">
                     {it.badge > 99 ? '99' : it.badge}
                   </span>
                 )}
               </div>
-              <span className={`text-[10.5px] ${active ? 'font-bold' : 'font-medium'}`}>
+              <span className={`text-[10.5px] ${active ? 'font-semibold text-[#07C160]' : 'text-[#555555]'}`}>
                 {it.label}
               </span>
             </button>
@@ -2839,27 +2967,27 @@ export const MobileApp: React.FC = () => {
       {activeSpace && (
         <div className="fixed inset-0 z-50 flex flex-col bg-white">
           <div
-            className="flex shrink-0 items-center justify-between gap-2 border-b border-[#eaecef] bg-white px-3 pb-2.5"
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-[#DCDCDC] bg-[#EDEDED] px-2 pb-2"
             style={{ paddingTop: 'max(10px, env(safe-area-inset-top))' }}
           >
             <button
               type="button"
               onClick={() => setActiveSpace(null)}
-              className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#f4f4f5] text-[#111827]"
+              className="flex h-9 w-9 items-center justify-center rounded-lg text-[#191919] active:bg-black/5"
             >
-              <X className="h-4 w-4" />
+              <ChevronLeft className="h-6 w-6" />
             </button>
-            <div className="min-w-0 flex-1 truncate text-center text-[13.5px] font-semibold text-[#111827]">
+            <div className="min-w-0 flex-1 truncate text-center text-[15px] font-semibold text-[#191919]">
               {activeSpace.title}
             </div>
             <a
               href={resolveUrl(activeSpace.relativeUrl)}
               target="_blank"
               rel="noopener noreferrer"
-              className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#e4e4e7] text-[#52525b]"
+              className="flex h-9 w-9 items-center justify-center rounded-lg text-[#191919] active:bg-black/5"
               aria-label="新标签打开"
             >
-              <ExternalLink className="h-4 w-4" />
+              <ExternalLink className="h-4.5 w-4.5" />
             </a>
           </div>
           <iframe
@@ -2875,17 +3003,17 @@ export const MobileApp: React.FC = () => {
       {activeDoc && (
         <div className="fixed inset-0 z-50 flex flex-col bg-white">
           <div
-            className="flex shrink-0 items-center justify-between gap-2 border-b border-[#eaecef] bg-white px-3 pb-2.5"
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-[#DCDCDC] bg-[#EDEDED] px-2 pb-2"
             style={{ paddingTop: 'max(10px, env(safe-area-inset-top))' }}
           >
             <button
               type="button"
               onClick={() => setActiveDoc(null)}
-              className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#f4f4f5] text-[#111827]"
+              className="flex h-9 w-9 items-center justify-center rounded-lg text-[#191919] active:bg-black/5"
             >
-              <X className="h-4 w-4" />
+              <ChevronLeft className="h-6 w-6" />
             </button>
-            <div className="min-w-0 flex-1 truncate text-center text-[13.5px] font-semibold text-[#111827]">
+            <div className="min-w-0 flex-1 truncate text-center text-[15px] font-semibold text-[#191919]">
               {activeDoc.doc.title}
             </div>
             <button
@@ -2895,7 +3023,7 @@ export const MobileApp: React.FC = () => {
                 setCopiedDoc(true);
                 setTimeout(() => setCopiedDoc(false), 1800);
               }}
-              className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#18181b] px-2.5 text-[11.5px] font-medium text-white"
+              className="inline-flex h-8 items-center gap-1 rounded-[6px] bg-[#07C160] px-2.5 text-[12px] font-medium text-white"
             >
               {copiedDoc ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
               {copiedDoc ? '已复制' : '复制'}

@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowUp,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   FileCode2,
   GitBranch,
@@ -271,37 +272,37 @@ export const MobileMemberSheet: React.FC<MobileMemberSheetProps> = ({
   const isBusy = member.status === 'busy';
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-[#f8f9fb] text-[#0f172a]">
-      {/* Header */}
+    <div className="fixed inset-0 z-50 flex flex-col bg-[#EDEDED] text-[#191919]">
+      {/* Authentic WeChat Top Bar */}
       <header
-        className="flex shrink-0 items-center justify-between gap-2 border-b border-[#e5e7ee] bg-white/95 px-3.5 pb-2.5 backdrop-blur-md"
+        className="flex shrink-0 items-center justify-between gap-2 border-b border-[#DCDCDC] bg-[#EDEDED] px-2 pb-2"
         style={{ paddingTop: 'max(10px, env(safe-area-inset-top))' }}
       >
-        <div className="flex min-w-0 items-center gap-2.5">
+        <div className="flex min-w-0 items-center gap-2">
           <button
             type="button"
             onClick={onClose}
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#e2e5ec] bg-white text-[#475569] active:bg-[#f1f5f9]"
-            aria-label="关闭成员面板"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[#191919] active:bg-black/5"
+            aria-label="返回"
           >
-            <X className="h-4 w-4" />
+            <ChevronLeft className="h-6 w-6" />
           </button>
           <OrgMemberAvatar member={member} muse={muse} size="sm" />
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
-              <span className="truncate text-[14px] font-bold text-[#0f172a]">
+              <span className="truncate text-[15px] font-semibold text-[#191919]">
                 {formatOrgMemberDisplay(member)}
               </span>
               <span
-                className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
-                  isBusy ? 'bg-red-50 text-red-600' : 'bg-emerald-50 text-emerald-700'
+                className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                  isBusy ? 'bg-[#FA5151]/12 text-[#FA5151]' : 'bg-[#07C160]/12 text-[#07C160]'
                 }`}
               >
-                <span className={`h-1.5 w-1.5 rounded-full ${isBusy ? 'animate-pulse bg-red-500' : 'bg-emerald-500'}`} />
-                {isBusy ? '繁忙' : '休闲'}
+                <span className={`h-1.5 w-1.5 rounded-full ${isBusy ? 'animate-pulse bg-[#FA5151]' : 'bg-[#07C160]'}`} />
+                {isBusy ? '繁忙' : '待命'}
               </span>
             </div>
-            <div className="truncate text-[11px] text-[#64748b]">
+            <div className="truncate text-[11px] text-[#7F7F7F]">
               {member.currentTaskSummary || group?.name || member.persona || '等待指派任务'}
             </div>
           </div>
@@ -311,7 +312,7 @@ export const MobileMemberSheet: React.FC<MobileMemberSheetProps> = ({
           <button
             type="button"
             onClick={() => void handleOpenDm()}
-            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-xl border border-emerald-200 bg-emerald-50 px-2.5 text-[11.5px] font-semibold text-emerald-700 active:bg-emerald-100"
+            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-[6px] bg-[#07C160] px-2.5 text-[12px] font-medium text-white active:bg-[#06AD56]"
           >
             <MessageSquare className="h-3.5 w-3.5" />
             私聊
@@ -319,9 +320,9 @@ export const MobileMemberSheet: React.FC<MobileMemberSheetProps> = ({
         )}
       </header>
 
-      {/* Segmented Sub-Tabs */}
-      <div className="shrink-0 border-b border-[#e5e7ee] bg-white px-3.5 py-2">
-        <div className="grid grid-cols-3 gap-1 rounded-xl border border-[#e5e7ee] bg-[#f1f4f8] p-0.5 text-[11.5px] font-medium">
+      {/* Clean WeChat Underline Sub-Tabs */}
+      <div className="shrink-0 border-b border-[#E5E5E5] bg-white px-2">
+        <div className="grid grid-cols-3 text-[13px]">
           {(
             [
               { id: 'process', label: '分析过程', icon: Terminal },
@@ -336,12 +337,15 @@ export const MobileMemberSheet: React.FC<MobileMemberSheetProps> = ({
                 key={t.id}
                 type="button"
                 onClick={() => setSubTab(t.id)}
-                className={`flex items-center justify-center gap-1 rounded-lg py-1.5 transition-all ${
-                  active ? 'bg-white font-semibold text-[#0f172a] shadow-row' : 'text-[#64748b]'
+                className={`relative flex items-center justify-center gap-1 py-2.5 transition-colors ${
+                  active ? 'font-semibold text-[#07C160]' : 'text-[#7F7F7F]'
                 }`}
               >
                 <Icon className="h-3.5 w-3.5" />
                 {t.label}
+                {active && (
+                  <span className="absolute bottom-0 left-6 right-6 h-[2.5px] rounded-full bg-[#07C160]" />
+                )}
               </button>
             );
           })}
