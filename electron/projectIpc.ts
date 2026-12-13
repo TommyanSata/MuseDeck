@@ -1,13 +1,42 @@
 import { ipcMain } from 'electron';
 import crypto from 'crypto';
 import path from 'path';
+import type { CliRunner } from './cliRunner';
 import type { CliId, FmcStore } from './store';
 import type { GroupOrgManager } from './groupOrgManager';
 import type { CheckpointManager } from './checkpointManager';
-import { readLocalCliSessionMessages, scanLocalCliSessions } from './sessionScanner';
+import type {
+  ProjectBrainDocKey,
+  ProjectBrainManager,
+  ProjectGovernance,
+  ProjectTakeoverMode
+} from './projectBrain';
+import {
+  inspectLocalProjectDirectory,
+  readLocalCliSessionMessages,
+  scanExternalProjectCandidates,
+  scanLocalCliSessions
+} from './sessionScanner';
 
-export function registerProjectIpc(store: FmcStore, groupOrg: GroupOrgManager,
-  checkpoints: CheckpointManager, broadcast: (channel: string, payload: unknown) => void) {
+export function registerProjectIpc(
+  store: FmcStore,
+  groupOrg: GroupOrgManager,
+  checkpoints: CheckpointManager,
+  broadcast: (channel: string, payload: unknown) => void,
+  projectBrain?: ProjectBrainManager,
+  runner?: CliRunner
+) {
+  const resolveProject = (projectId: string) => {
+    const st = store.getState();
+    const found = (st.projects || []).find((p) => p.id === projectId);
+    if (found) return found;
+    const grp = (st.orgGroups || []).find((g) => g.projectId === projectId || g.id === projectId);
+    if (grp) {
+      return { id: grp.projectId || projectId, name: grp.name, repoPath: grp.repoPath || '' };
+    }
+    return { id: projectId, name: '当前项目', repoPath: '' };
+  };
+
   ipcMain.handle(
     'project:create',
     (
@@ -53,6 +82,172 @@ export function registerProjectIpc(store: FmcStore, groupOrg: GroupOrgManager,
     return scanLocalCliSessions(repoPath);
   });
 
+  ipcMain.handle('project:scanExternalCandidates', () => {
+    return scanExternalProjectCandidates();
+  });
+
+  ipcMain.handle('project:inspectDirectory', (_ev, repoPath: string) => {
+    return inspectLocalProjectDirectory(repoPath);
+  });
+
+  ipcMain.handle(
+    'project:previewSession',
+    (_ev, params: { cliId: CliId; filePath: string; redact?: boolean }) => {
+      const read = readLocalCliSessionMessages(params.cliId, params.filePath, {
+        redact: params.redact !== false
+      });
+      const early = read.messages.slice(0, 4);
+      const recent = read.messages.length > 8 ? read.messages.slice(-4) : read.messages.slice(4);
+      return {
+        meta: read.meta,
+        totalMessages: read.totalMessages,
+        redactedCount: read.redactedCount,
+        earlyMessages: early,
+        recentMessages: recent
+      };
+    }
+  );
+
+  ipcMain.handle(
+    'project:onboardExternal',
+    async (
+      _ev,
+      input: {
+        projectName: string;
+        repoPath: string;
+        takeoverMode: ProjectTakeoverMode;
+        redactSecrets?: boolean;
+        notifyMuse?: boolean;
+        extraMemberIds?: string[];
+        departmentId?: string;
+        sessions: Array<{
+          cliId: string;
+          externalSessionId: string;
+          filePath: string;
+          cwd: string;
+          title: string;
+          purpose?: string;
+          isPrimary?: boolean;
+        }>;
+      }
+    ) => {
+      const res = await groupOrg.onboardExternalProject(input);
+      const st = store.getState();
+      broadcast('state:changed', st);
+      return { ...res, state: st };
+    }
+  );
+
+  ipcMain.handle('brain:get', (_ev, projectId: string) => {
+    if (!projectBrain) return null;
+    const proj = resolveProject(projectId);
+    const running = runner ? runner.listRunningTasksForRepo(proj.repoPath) : [];
+    return projectBrain.getSnapshot(proj, running);
+  });
+
+  ipcMain.handle('brain:updateDoc', (_ev, projectId: string, key: ProjectBrainDocKey, content: string) => {
+    if (!projectBrain) return null;
+    const proj = resolveProject(projectId);
+    return projectBrain.updateDoc(proj, key, content);
+  });
+
+  ipcMain.handle(
+    'brain:updateGovernance',
+    (
+      _ev,
+      projectId: string,
+      patch: Partial<
+        Pick<
+          ProjectGovernance,
+          | 'takeoverMode'
+          | 'leadMemberId'
+          | 'leadDepartmentId'
+          | 'redactSecretsOnImport'
+          | 'autoSyncExternal'
+          | 'requireWorktreeForParallel'
+          | 'permissions'
+        >
+      >
+    ) => {
+      if (!projectBrain) return null;
+      const proj = resolveProject(projectId);
+      return projectBrain.updateGovernance(proj, patch);
+    }
+  );
+
+  ipcMain.handle('brain:setPrimaryBinding', (_ev, projectId: string, bindingId: string, memberId?: string) => {
+    if (!projectBrain) return null;
+    projectBrain.setPrimaryBinding(projectId, bindingId, memberId);
+    const proj = resolveProject(projectId);
+    const running = runner ? runner.listRunningTasksForRepo(proj.repoPath) : [];
+    return projectBrain.getSnapshot(proj, running);
+  });
+
+  ipcMain.handle('brain:removeBinding', (_ev, projectId: string, bindingId: string) => {
+    if (!projectBrain) return null;
+    projectBrain.removeBinding(projectId, bindingId);
+    const proj = resolveProject(projectId);
+    const running = runner ? runner.listRunningTasksForRepo(proj.repoPath) : [];
+    return projectBrain.getSnapshot(proj, running);
+  });
+
+  ipcMain.handle('brain:detectExternalDelta', (_ev, projectId: string) => {
+    if (!projectBrain) return null;
+    const proj = resolveProject(projectId);
+    return projectBrain.detectExternalDelta(proj);
+  });
+
+  ipcMain.handle(
+    'brain:syncExternalDelta',
+    (_ev, projectId: string, options?: { includeNewSessions?: boolean }) => {
+      if (!projectBrain) return null;
+      const proj = resolveProject(projectId);
+      return projectBrain.syncExternalDelta(proj, options);
+    }
+  );
+
+  ipcMain.handle(
+    'brain:reviewTask',
+    (
+      _ev,
+      projectId: string,
+      reviewId: string,
+      decision: 'accepted' | 'rejected',
+      reviewedBy?: string,
+      note?: string
+    ) => {
+      if (!projectBrain) return null;
+      const proj = resolveProject(projectId);
+      return projectBrain.reviewTaskRecord(proj, reviewId, decision, reviewedBy || '老板', note);
+    }
+  );
+
+  ipcMain.handle(
+    'brain:transferResponsibility',
+    async (
+      _ev,
+      input: {
+        groupId: string;
+        fromMemberId: string;
+        toMemberId: string;
+        reason: string;
+        taskPrompt?: string;
+        autoDispatch?: boolean;
+      }
+    ) => {
+      const res = await groupOrg.transferProjectResponsibility(input);
+      const st = store.getState();
+      broadcast('state:changed', st);
+      return { ...res, state: st };
+    }
+  );
+
+  ipcMain.handle('brain:exportMarkdown', (_ev, projectId: string, targetDir?: string) => {
+    if (!projectBrain) return { ok: false, exportDir: '', fileCount: 0, error: '知识库未初始化' };
+    const proj = resolveProject(projectId);
+    return projectBrain.exportBrainToMarkdown(proj, targetDir);
+  });
+
   ipcMain.handle(
     'sessions:importLocal',
     (
@@ -68,7 +263,7 @@ export function registerProjectIpc(store: FmcStore, groupOrg: GroupOrgManager,
     ) => {
       let importedCount = 0;
       for (const item of items || []) {
-        const parsed = readLocalCliSessionMessages(item.cliId, item.filePath);
+        const parsed = readLocalCliSessionMessages(item.cliId, item.filePath, { redact: true });
         if (!parsed.meta || parsed.messages.length === 0) continue;
 
         let projId = targetProjectId;

@@ -34,6 +34,7 @@ import { CliBrandIcon } from './components/CliBrandIcon';
 import { CliManagerView } from './components/CliManagerView';
 import { CommandPalette } from './components/CommandPalette';
 import { DepartmentModal } from './components/DepartmentModal';
+import { ExternalProjectOnboardModal } from './components/ExternalProjectOnboardModal';
 import { GroupChatView } from './components/GroupChatView';
 import { MemberProcessWindow } from './components/MemberProcessWindow';
 import { MuseChatView } from './components/MuseChatView';
@@ -229,38 +230,13 @@ export const App: React.FC = () => {
     tip: ''
   });
 
+  const [onboardModal, setOnboardModal] = useState<{ open: boolean; initialRepoPath?: string }>({
+    open: false
+  });
+
   const openScanSessionsModal = async (proj?: ProjectGroup) => {
     setProjectMenu(null);
-    setImportModal({
-      open: true,
-      targetProjectId: proj?.id,
-      targetProjectName: proj?.name,
-      loading: true,
-      importing: false,
-      items: [],
-      selected: {},
-      tip: ''
-    });
-    try {
-      const items = await window.fmc.scanLocalSessions(proj?.repoPath || undefined);
-      const selected: Record<string, boolean> = {};
-      items.slice(0, 8).forEach((it) => {
-        selected[it.key] = true;
-      });
-      setImportModal((prev) => ({
-        ...prev,
-        loading: false,
-        items,
-        selected,
-        tip: items.length === 0 ? '未在该目录扫描到 Codex / Claude 本地历史会话' : ''
-      }));
-    } catch {
-      setImportModal((prev) => ({
-        ...prev,
-        loading: false,
-        tip: '扫描本地 CLI 会话失败'
-      }));
-    }
+    setOnboardModal({ open: true, initialRepoPath: proj?.repoPath || undefined });
   };
 
   const handleImportSelectedSessions = async () => {
@@ -1223,7 +1199,7 @@ export const App: React.FC = () => {
                       <button
                         onClick={() => void openScanSessionsModal(undefined)}
                         className="rounded-lg p-1 text-[#64748b] transition-colors hover:bg-[#e6eaf0] hover:text-[#0f172a]"
-                        title="扫描导入本地 CLI 历史会话并归入项目群"
+                        title="导入本地项目 / 外部 CLI·GUI 会话并构建完整项目知识库"
                       >
                         <History className="h-3.5 w-3.5" />
                       </button>
@@ -2015,6 +1991,19 @@ export const App: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Enterprise External Project Onboarding & Project Brain Builder Modal */}
+      <ExternalProjectOnboardModal
+        open={onboardModal.open}
+        state={state}
+        initialRepoPath={onboardModal.initialRepoPath}
+        onClose={() => setOnboardModal({ open: false })}
+        onOnboarded={(res) => {
+          setState(res.state);
+          setActiveOrgGroupId(res.groupId);
+          switchTab('group');
+        }}
+      />
 
       {/* Global Create Project Modal */}
       {showNewProj && (

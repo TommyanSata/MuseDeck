@@ -248,6 +248,37 @@ contextBridge.exposeInMainWorld('fmc', {
   getGuestLink: (groupId: string) => ipcRenderer.invoke('guest:getLink', groupId),
   revokeGuestLink: (groupId: string) => ipcRenderer.invoke('guest:revokeLink', groupId),
 
+  // External Project Onboarding & Full Project Brain (v1.4.0)
+  scanExternalProjectCandidates: () => ipcRenderer.invoke('project:scanExternalCandidates'),
+  inspectLocalProjectDirectory: (repoPath: string) => ipcRenderer.invoke('project:inspectDirectory', repoPath),
+  previewLocalSession: (params: { cliId: string; filePath: string; redact?: boolean }) =>
+    ipcRenderer.invoke('project:previewSession', params),
+  onboardExternalProject: (input: Record<string, unknown>) =>
+    ipcRenderer.invoke('project:onboardExternal', input),
+  getProjectBrain: (projectId: string) => ipcRenderer.invoke('brain:get', projectId),
+  updateProjectBrainDoc: (projectId: string, key: string, content: string) =>
+    ipcRenderer.invoke('brain:updateDoc', projectId, key, content),
+  updateProjectBrainGovernance: (projectId: string, patch: Record<string, unknown>) =>
+    ipcRenderer.invoke('brain:updateGovernance', projectId, patch),
+  setPrimarySessionBinding: (projectId: string, bindingId: string, memberId?: string) =>
+    ipcRenderer.invoke('brain:setPrimaryBinding', projectId, bindingId, memberId),
+  removeSessionBinding: (projectId: string, bindingId: string) =>
+    ipcRenderer.invoke('brain:removeBinding', projectId, bindingId),
+  detectProjectExternalDelta: (projectId: string) => ipcRenderer.invoke('brain:detectExternalDelta', projectId),
+  syncProjectExternalDelta: (projectId: string, options?: { includeNewSessions?: boolean }) =>
+    ipcRenderer.invoke('brain:syncExternalDelta', projectId, options),
+  reviewProjectBrainTask: (
+    projectId: string,
+    reviewId: string,
+    decision: 'accepted' | 'rejected',
+    reviewedBy?: string,
+    note?: string
+  ) => ipcRenderer.invoke('brain:reviewTask', projectId, reviewId, decision, reviewedBy, note),
+  transferProjectResponsibility: (input: Record<string, unknown>) =>
+    ipcRenderer.invoke('brain:transferResponsibility', input),
+  exportProjectBrainMarkdown: (projectId: string, targetDir?: string) =>
+    ipcRenderer.invoke('brain:exportMarkdown', projectId, targetDir),
+
   // Event subscriptions from Main Process
   onEvent: (channel: string, cb: (payload: unknown) => void) => {
     const listener = (_ev: Electron.IpcRendererEvent, payload: unknown) => cb(payload);

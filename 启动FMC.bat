@@ -1,4 +1,4 @@
 @echo off
-cd /d D:\FMC
+cd /d "%~dp0"
 set ELECTRON_RUN_AS_NODE=
-start "" "D:\FMC\node_modules\electron\dist\electron.exe" .
+start "" "%~dp0node_modules\electron\dist\electron.exe" .

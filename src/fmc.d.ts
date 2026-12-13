@@ -475,6 +475,98 @@ export interface FmcApi {
   getGuestLink: (groupId: string) => Promise<import('./types').GuestShareLinkInfo | null>;
   revokeGuestLink: (groupId: string) => Promise<boolean>;
 
+  scanExternalProjectCandidates: () => Promise<import('./types').ExternalProjectCandidate[]>;
+  inspectLocalProjectDirectory: (repoPath: string) => Promise<import('./types').LocalProjectInspection>;
+  previewLocalSession: (params: {
+    cliId: string;
+    filePath: string;
+    redact?: boolean;
+  }) => Promise<{
+    meta: import('./types').ScannedLocalSession | null;
+    totalMessages: number;
+    redactedCount: number;
+    earlyMessages: Array<{ role: 'user' | 'assistant'; content: string; timestamp: string }>;
+    recentMessages: Array<{ role: 'user' | 'assistant'; content: string; timestamp: string }>;
+  }>;
+  onboardExternalProject: (input: {
+    projectName: string;
+    repoPath: string;
+    takeoverMode: import('./types').ProjectTakeoverMode;
+    redactSecrets?: boolean;
+    notifyMuse?: boolean;
+    extraMemberIds?: string[];
+    departmentId?: string;
+    sessions: Array<{
+      cliId: string;
+      externalSessionId: string;
+      filePath: string;
+      cwd: string;
+      title: string;
+      purpose?: string;
+      isPrimary?: boolean;
+    }>;
+  }) => Promise<{
+    ok: boolean;
+    projectId: string;
+    groupId: string;
+    importedSessions: number;
+    importedMessages: number;
+    redactedCount: number;
+    onboardingBrief: string;
+    state: FmcState;
+  }>;
+  getProjectBrain: (projectId: string) => Promise<import('./types').ProjectBrainSnapshot | null>;
+  updateProjectBrainDoc: (
+    projectId: string,
+    key: import('./types').ProjectBrainDocKey,
+    content: string
+  ) => Promise<import('./types').ProjectBrainSnapshot | null>;
+  updateProjectBrainGovernance: (
+    projectId: string,
+    patch: Record<string, unknown>
+  ) => Promise<import('./types').ProjectBrainSnapshot | null>;
+  setPrimarySessionBinding: (
+    projectId: string,
+    bindingId: string,
+    memberId?: string
+  ) => Promise<import('./types').ProjectBrainSnapshot | null>;
+  removeSessionBinding: (
+    projectId: string,
+    bindingId: string
+  ) => Promise<import('./types').ProjectBrainSnapshot | null>;
+  detectProjectExternalDelta: (
+    projectId: string
+  ) => Promise<import('./types').ExternalProgressDelta | null>;
+  syncProjectExternalDelta: (
+    projectId: string,
+    options?: { includeNewSessions?: boolean }
+  ) => Promise<{
+    snapshot: import('./types').ProjectBrainSnapshot;
+    syncedMessages: number;
+    addedBindings: number;
+    gitCommitsCount: number;
+    summary: string;
+  } | null>;
+  reviewProjectBrainTask: (
+    projectId: string,
+    reviewId: string,
+    decision: 'accepted' | 'rejected',
+    reviewedBy?: string,
+    note?: string
+  ) => Promise<import('./types').ProjectBrainSnapshot | null>;
+  transferProjectResponsibility: (input: {
+    groupId: string;
+    fromMemberId: string;
+    toMemberId: string;
+    reason: string;
+    taskPrompt?: string;
+    autoDispatch?: boolean;
+  }) => Promise<{ ok: boolean; message: string; state: FmcState }>;
+  exportProjectBrainMarkdown: (
+    projectId: string,
+    targetDir?: string
+  ) => Promise<{ ok: boolean; exportDir: string; fileCount: number; error?: string }>;
+
   onEvent: (channel: string, cb: (payload: unknown) => void) => () => void;
 }
 

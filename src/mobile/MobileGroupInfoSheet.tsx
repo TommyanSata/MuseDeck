@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  BookOpen,
+  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Crown,
@@ -10,6 +12,7 @@ import {
   Minus,
   Plus,
   QrCode,
+  RefreshCw,
   Search,
   Sliders,
   Trash2,
@@ -21,7 +24,9 @@ import {
   OrgChatMessage,
   OrgDecisionMode,
   OrgMember,
-  OrgSharedFile
+  OrgSharedFile,
+  ProjectBrainDocKey,
+  ProjectBrainSnapshot
 } from '../types';
 import { formatOrgMemberDisplay, OrgMemberAvatar } from '../components/OrgAvatar';
 import { MobileApiFetchFn, MobileCliOption, MobileOrgPatch } from './types';
@@ -86,6 +91,11 @@ export const MobileGroupInfoSheet: React.FC<MobileGroupInfoSheetProps> = ({
 
   // Sub-views / Modals
   const [showInviteModal, setShowInviteModal] = useState(false);
+  const [showBrainModal, setShowBrainModal] = useState(false);
+  const [brainSnap, setBrainSnap] = useState<ProjectBrainSnapshot | null>(null);
+  const [brainLoading, setBrainLoading] = useState(false);
+  const [brainSyncing, setBrainSyncing] = useState(false);
+  const [brainDocKey, setBrainDocKey] = useState<ProjectBrainDocKey>('overview');
   const [inviteCliId, setInviteCliId] = useState(availableClis[0]?.id || 'codex');
   const [inviteNick, setInviteNick] = useState('');
   const [inviting, setInviting] = useState(false);
@@ -112,6 +122,10 @@ export const MobileGroupInfoSheet: React.FC<MobileGroupInfoSheetProps> = ({
         setEditField(null);
         return true;
       }
+      if (showBrainModal) {
+        setShowBrainModal(false);
+        return true;
+      }
       if (showFilesModal) {
         setShowFilesModal(false);
         return true;
@@ -129,7 +143,41 @@ export const MobileGroupInfoSheet: React.FC<MobileGroupInfoSheetProps> = ({
     return () => {
       backHandlerRef.current = null;
     };
-  }, [backHandlerRef, showInviteModal, editField, showFilesModal, showSearchModal, removeMode]);
+  }, [backHandlerRef, showInviteModal, editField, showBrainModal, showFilesModal, showSearchModal, removeMode]);
+
+  const openMobileBrain = async () => {
+    if (!group.projectId) return;
+    setShowBrainModal(true);
+    setBrainLoading(true);
+    try {
+      const res = await apiFetch<{ brain?: ProjectBrainSnapshot }>(
+        `/api/mobile/brain?projectId=${encodeURIComponent(group.projectId)}`
+      );
+      if (res.ok && res.brain) setBrainSnap(res.brain);
+      else showToast(res.error || '暂未获取到项目知识库');
+    } finally {
+      setBrainLoading(false);
+    }
+  };
+
+  const handleMobileBrainSync = async () => {
+    if (!group.projectId || brainSyncing) return;
+    setBrainSyncing(true);
+    try {
+      const res = await apiFetch<{ snapshot?: ProjectBrainSnapshot; summary?: string }>(
+        '/api/mobile/brain/sync',
+        { method: 'POST', body: JSON.stringify({ projectId: group.projectId, includeNewSessions: true }) }
+      );
+      if (res.ok && res.snapshot) {
+        setBrainSnap(res.snapshot);
+        showToast(res.summary || '已同步外部进度');
+      } else {
+        showToast(res.error || '同步外部进度失败');
+      }
+    } finally {
+      setBrainSyncing(false);
+    }
+  };
 
   const isHq = group.projectId === 'proj-default';
   const isDm = group.kind === 'member_dm';
@@ -486,8 +534,21 @@ export const MobileGroupInfoSheet: React.FC<MobileGroupInfoSheetProps> = ({
           </button>
         </section>
 
-        {/* Block 3: Shared Files & Message Search */}
+        {/* Block 3: Project Brain, Shared Files & Message Search */}
         <section className="divide-y divide-[#f1f3f7] bg-white">
+          {group.kind === 'project' && group.projectId && (
+            <button
+              type="button"
+              onClick={() => void openMobileBrain()}
+              className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left active:bg-[#f8f9fb]"
+            >
+              <span className="inline-flex items-center gap-2 text-[14.5px] font-medium text-[#0f172a]">
+                <BookOpen className="h-4 w-4 text-indigo-600" />
+                项目知识库（9 份档案 / 同步 / 验收）
+              </span>
+              <ChevronRight className="h-4 w-4 text-[#cbd5e1]" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowFilesModal(true)}
@@ -808,6 +869,121 @@ export const MobileGroupInfoSheet: React.FC<MobileGroupInfoSheetProps> = ({
               ))
             )}
           </div>
+        </div>
+      )}
+
+      {/* Full-Screen Mobile Project Brain Viewer */}
+      {showBrainModal && (
+        <div className="fixed inset-0 z-50 flex flex-col bg-[#f4f5fa]">
+          <div
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-[#e5e7ee] bg-white px-3 pb-2.5"
+            style={{ paddingTop: 'max(10px, env(safe-area-inset-top))' }}
+          >
+            <button
+              type="button"
+              onClick={() => setShowBrainModal(false)}
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[#0f172a]"
+            >
+              <ChevronLeft className="h-5 w-5" />
+            </button>
+            <div className="min-w-0 flex-1 truncate text-center text-[15px] font-semibold text-[#0f172a]">
+              项目知识库 · {group.name}
+            </div>
+            <button
+              type="button"
+              disabled={brainSyncing}
+              onClick={() => void handleMobileBrainSync()}
+              className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-indigo-600 px-2.5 text-[11.5px] font-medium text-white disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${brainSyncing ? 'animate-spin' : ''}`} />
+              同步
+            </button>
+          </div>
+
+          {brainLoading || !brainSnap ? (
+            <div className="flex flex-1 items-center justify-center gap-2 text-[13px] text-[#64748b]">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              正在加载项目知识库...
+            </div>
+          ) : (
+            <div className="flex min-h-0 flex-1 flex-col">
+              {/* Workspace Status + External Session Count */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e5e7ee] bg-white px-4 py-2 text-[11.5px] text-[#475569]">
+                <span className="font-medium text-indigo-700">{brainSnap.workspaceStatus.label}</span>
+                <span>
+                  {brainSnap.meta.sessionBindings.length} 条会话绑定 · 接管：{brainSnap.meta.governance.takeoverMode}
+                </span>
+              </div>
+
+              {/* Horizontal 9-Doc Switcher */}
+              <div className="flex shrink-0 gap-1.5 overflow-x-auto border-b border-[#e5e7ee] bg-white px-3 py-2">
+                {brainSnap.docMetas.map((d) => (
+                  <button
+                    key={d.key}
+                    type="button"
+                    onClick={() => setBrainDocKey(d.key)}
+                    className={`shrink-0 rounded-full px-3 py-1 text-[12px] font-medium ${
+                      brainDocKey === d.key ? 'bg-indigo-600 text-white' : 'bg-[#f4f5fa] text-[#475569]'
+                    }`}
+                  >
+                    {d.title}
+                  </button>
+                ))}
+              </div>
+
+              {/* Document Content + Pending Task Reviews */}
+              <div
+                className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4"
+                style={{ paddingBottom: 'max(20px, env(safe-area-inset-bottom))' }}
+              >
+                {brainSnap.meta.governance.reviews.some((r) => r.status === 'pending_review') && (
+                  <div className="space-y-2 rounded-2xl border border-amber-200 bg-amber-50/80 p-3">
+                    <div className="text-[12px] font-semibold text-amber-900">待验收任务交付</div>
+                    {brainSnap.meta.governance.reviews
+                      .filter((r) => r.status === 'pending_review')
+                      .slice(0, 4)
+                      .map((rev) => (
+                        <div key={rev.id} className="rounded-xl bg-white p-2.5 text-[12px]">
+                          <div className="font-semibold text-[#111827]">{rev.memberName}</div>
+                          <p className="mt-1 line-clamp-2 text-[#475569]">{rev.summary}</p>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (!group.projectId) return;
+                              const res = await apiFetch<{ brain?: ProjectBrainSnapshot }>(
+                                '/api/mobile/brain/review',
+                                {
+                                  method: 'POST',
+                                  body: JSON.stringify({
+                                    projectId: group.projectId,
+                                    reviewId: rev.id,
+                                    decision: 'accepted'
+                                  })
+                                }
+                              );
+                              if (res.ok && res.brain) {
+                                setBrainSnap(res.brain);
+                                showToast('已验收通过并写入正式进度');
+                              }
+                            }}
+                            className="mt-2 inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1 text-[11.5px] font-semibold text-white"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            验收通过
+                          </button>
+                        </div>
+                      ))}
+                  </div>
+                )}
+
+                <div className="rounded-2xl border border-[#e5e7ee] bg-white p-4">
+                  <pre className="whitespace-pre-wrap break-words font-sans text-[13px] leading-relaxed text-[#1e293b]">
+                    {brainSnap.docs[brainDocKey]}
+                  </pre>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

@@ -32,10 +32,41 @@ function reqOnce(port, opts, body) {
 test('MobileHub pairing, static PWA serving, SSE push, revocation and direct-access disable', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'musedeck-mobhub-'));
   installElectronMock(tmpDir);
-  const { MobileHub } = require(path.join(REPO_ROOT, 'dist-electron/mobileHub.js'));
+  const { MobileHub, sanitizeMediaUrlForMobile } = require(path.join(REPO_ROOT, 'dist-electron/mobileHub.js'));
+  const { resolveTrustedMobileApkUrl } = require(path.join(REPO_ROOT, 'dist-electron/appUpdater.js'));
+
+  assert.equal(
+    sanitizeMediaUrlForMobile(
+      'http://127.0.0.1:18787/api/v1/muse-media?token=master-tok&url=https%3A%2F%2Fscontent.fbcdn.net%2Fa.png'
+    ),
+    '/api/v1/muse-media?url=https%3A%2F%2Fscontent.fbcdn.net%2Fa.png'
+  );
+  assert.equal(
+    sanitizeMediaUrlForMobile('https://scontent.fbcdn.net/photo.webp'),
+    '/api/v1/muse-media?url=https%3A%2F%2Fscontent.fbcdn.net%2Fphoto.webp'
+  );
+  assert.equal(
+    sanitizeMediaUrlForMobile('http://localhost:18787/p/pod1/cover?k=abc'),
+    '/p/pod1/cover?k=abc'
+  );
+  assert.equal(
+    sanitizeMediaUrlForMobile('data:image/png;base64,AAA='),
+    'data:image/png;base64,AAA='
+  );
+  assert.equal(resolveTrustedMobileApkUrl('../evil'), null);
+  assert.equal(resolveTrustedMobileApkUrl(''), null);
+  assert.deepEqual(resolveTrustedMobileApkUrl('1.3.2'), {
+    url: 'https://github.com/TommyanSata/MuseDeck/releases/download/v1.3.2/MuseDeck-1.3.2-Android.apk',
+    fileName: 'MuseDeck-1.3.2-Android.apk'
+  });
 
   const state = {
     permissionLevel: 'auto',
+    muse: {
+      avatarUrl:
+        'http://127.0.0.1:18787/api/v1/muse-media?token=master-tok&url=https%3A%2F%2Fscontent.fbcdn.net%2Fmuse-avatar.mp4',
+      avatarKind: 'video'
+    },
     mobile: { preferredMode: 'mobile_web', enabled: true, customPasscode: 'my-fixed-888', pairedDevices: [] },
     controlApi: { port: 18787, allowLanAccess: true, token: 'master-tok', tunnelUrl: 'https://demo.ts.net' },
     cliConfigs: { codex: { enabled: true, defaultModel: 'gpt-5' } },
@@ -168,7 +199,28 @@ test('MobileHub pairing, static PWA serving, SSE push, revocation and direct-acc
       headers: { Authorization: 'Bearer ' + pairJson.token, 'Accept-Encoding': 'gzip' }
     });
     assert.equal(rBoot.status, 200);
-    assert.equal(JSON.parse(rBoot.text).messages.length, 1);
+    const bootJson = JSON.parse(rBoot.text);
+    assert.equal(bootJson.messages.length, 1);
+    assert.ok(typeof bootJson.desktopVersion === 'string' && bootJson.desktopVersion.length > 0);
+    assert.equal(
+      bootJson.museAvatarUrl,
+      '/api/v1/muse-media?url=https%3A%2F%2Fscontent.fbcdn.net%2Fmuse-avatar.mp4'
+    );
+    assert.equal(bootJson.museAvatarKind, 'video');
+    assert.ok(!bootJson.museAvatarUrl.includes('127.0.0.1'));
+    assert.ok(!bootJson.museAvatarUrl.includes('master-tok'));
+
+    // Mobile APK update download guard: reject unauthenticated & unsafe version strings
+    const rUnauthApk = await reqOnce(port, {
+      path: '/api/mobile/app-update/download?version=1.3.2',
+      method: 'GET'
+    });
+    assert.equal(rUnauthApk.status, 401);
+    const rBadVerApk = await reqOnce(port, {
+      path: '/api/mobile/app-update/download?version=..%2Fevil&mtoken=' + encodeURIComponent(pairJson.token),
+      method: 'GET'
+    });
+    assert.equal(rBadVerApk.status, 502);
 
     // Live SSE push check
     await new Promise((resolve, reject) => {

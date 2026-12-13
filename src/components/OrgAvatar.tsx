@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Crown, Sparkles } from 'lucide-react';
 import { CliBrandIcon } from './CliBrandIcon';
 import { DetectedCli, MuseConfig, OrgMember } from '../types';
@@ -152,6 +152,11 @@ export const OrgMemberAvatar: React.FC<OrgMemberAvatarProps> = ({
   const kind = member?.kind || 'cli';
   const status = member?.status || 'idle';
   const cliInfo = member?.cliId ? clis.find((c) => c.id === member.cliId) : undefined;
+  const [museImgBroken, setMuseImgBroken] = useState(false);
+
+  useEffect(() => {
+    setMuseImgBroken(false);
+  }, [muse?.avatarUrl, muse?.avatarKind]);
 
   const isBusy = status === 'busy';
   const dotColor =
@@ -182,7 +187,7 @@ export const OrgMemberAvatar: React.FC<OrgMemberAvatarProps> = ({
     >
       {kind === 'muse' ? (
         <div className="h-full w-full overflow-hidden rounded-full flex items-center justify-center">
-          {muse?.avatarUrl ? (
+          {muse?.avatarUrl && !museImgBroken ? (
             muse.avatarKind === 'video' ? (
               <video
                 src={muse.avatarUrl}
@@ -190,10 +195,16 @@ export const OrgMemberAvatar: React.FC<OrgMemberAvatarProps> = ({
                 loop
                 muted
                 playsInline
+                onError={() => setMuseImgBroken(true)}
                 className="h-full w-full object-cover"
               />
             ) : (
-              <img src={muse.avatarUrl} alt="Muse" className="h-full w-full object-cover" />
+              <img
+                src={muse.avatarUrl}
+                alt="Muse"
+                onError={() => setMuseImgBroken(true)}
+                className="h-full w-full object-cover"
+              />
             )
           ) : (
             <Sparkles className="h-4 w-4 text-[#475569]" />
@@ -253,6 +264,11 @@ export const OrgGroupMosaicAvatar: React.FC<OrgGroupMosaicAvatarProps> = ({
   const tiles = members.slice(0, 4);
   const boxCls = size === 'sm' ? 'h-8 w-8 p-[2.5px] rounded-[10px]' : 'h-9 w-9 p-[3px] rounded-xl';
   const gridCls = tiles.length <= 2 ? 'grid-cols-2 grid-rows-1 items-center' : 'grid-cols-2 grid-rows-2';
+  const [mosaicMuseBroken, setMosaicMuseBroken] = useState(false);
+
+  useEffect(() => {
+    setMosaicMuseBroken(false);
+  }, [muse?.avatarUrl, muse?.avatarKind]);
 
   return (
     <div
@@ -273,8 +289,25 @@ export const OrgGroupMosaicAvatar: React.FC<OrgGroupMosaicAvatarProps> = ({
           {m.kind === 'user' ? (
             <span className="text-[7.5px] font-bold leading-none">你</span>
           ) : m.kind === 'muse' ? (
-            muse?.avatarUrl && muse.avatarKind !== 'video' ? (
-              <img src={muse.avatarUrl} alt="M" className="h-full w-full object-cover" />
+            muse?.avatarUrl && !mosaicMuseBroken ? (
+              muse.avatarKind === 'video' ? (
+                <video
+                  src={muse.avatarUrl}
+                  autoPlay
+                  loop
+                  muted
+                  playsInline
+                  onError={() => setMosaicMuseBroken(true)}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <img
+                  src={muse.avatarUrl}
+                  alt="M"
+                  onError={() => setMosaicMuseBroken(true)}
+                  className="h-full w-full object-cover"
+                />
+              )
             ) : (
               <span className="text-[7.5px] font-bold text-[#0f172a]">M</span>
             )

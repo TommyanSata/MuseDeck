@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BookOpen,
   Building2,
   Check,
   Clock,
@@ -14,6 +15,7 @@ import {
   PanelRightOpen,
   Play,
   Plus,
+  RefreshCw,
   Reply,
   Send,
   Share2,
@@ -25,12 +27,14 @@ import {
 } from 'lucide-react';
 import {
   DetectedCli,
+  ExternalProgressDelta,
   FmcState,
   OrgChatGroup,
   OrgChatMessage,
   OrgDecisionMode,
   OrgMember,
-  OrgSharedFile
+  OrgSharedFile,
+  WorkspaceStatusInfo
 } from '../types';
 import {
   formatOrgMemberDisplay,
@@ -38,6 +42,7 @@ import {
   OrgMemberAvatar,
   parseInlineAndMultilineOptions
 } from './OrgAvatar';
+import { ProjectBrainModal } from './ProjectBrainModal';
 import { RosterConfirmCard } from './RosterConfirmCard';
 import { formatShortResetCountdown } from './QuotaMeterPills';
 
@@ -124,6 +129,47 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   const [showGuestModal, setShowGuestModal] = useState(false);
   const [guestLink, setGuestLink] = useState<import('../types').GuestShareLinkInfo | null>(null);
   const [guestCopied, setGuestCopied] = useState(false);
+  const [showBrainModal, setShowBrainModal] = useState(false);
+  const [externalDelta, setExternalDelta] = useState<ExternalProgressDelta | null>(null);
+  const [workspaceStatus, setWorkspaceStatus] = useState<WorkspaceStatusInfo | null>(null);
+  const [dismissedDeltaKey, setDismissedDeltaKey] = useState('');
+  const [syncingDelta, setSyncingDelta] = useState(false);
+
+  // Lightweight background check for Project Brain workspace status & external CLI/GUI changes
+  useEffect(() => {
+    if (!group || group.kind !== 'project' || !group.projectId) {
+      setExternalDelta(null);
+      setWorkspaceStatus(null);
+      return;
+    }
+    let cancelled = false;
+    const pid = group.projectId;
+    void Promise.all([
+      window.fmc.getProjectBrain(pid).catch(() => null),
+      window.fmc.detectProjectExternalDelta(pid).catch(() => null)
+    ]).then(([snap, delta]) => {
+      if (cancelled) return;
+      setWorkspaceStatus(snap?.workspaceStatus || null);
+      setExternalDelta(delta);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [group?.id, group?.projectId, group?.repoPath]);
+
+  const handleQuickSyncExternal = async () => {
+    if (!group?.projectId || syncingDelta) return;
+    setSyncingDelta(true);
+    try {
+      const res = await window.fmc.syncProjectExternalDelta(group.projectId, { includeNewSessions: true });
+      if (res) {
+        setWorkspaceStatus(res.snapshot.workspaceStatus);
+        setExternalDelta(await window.fmc.detectProjectExternalDelta(group.projectId).catch(() => null));
+      }
+    } finally {
+      setSyncingDelta(false);
+    }
+  };
 
   const openGuestShareModal = async () => {
     if (!group) return;
@@ -372,6 +418,37 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                         ? '私聊'
                         : `${groupMembers.length} 人项目群`}
                 </span>
+                {group.kind === 'project' && workspaceStatus && (
+                  <span
+                    title={workspaceStatus.detail}
+                    className={`hidden shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium xl:inline-flex ${
+                      workspaceStatus.state === 'conflict'
+                        ? 'bg-red-50 text-red-700'
+                        : workspaceStatus.state === 'parallel_worktrees'
+                          ? 'bg-violet-50 text-violet-700'
+                          : workspaceStatus.state === 'musedeck_busy'
+                            ? 'bg-blue-50 text-blue-700'
+                            : workspaceStatus.state === 'external_changes'
+                              ? 'bg-amber-50 text-amber-700'
+                              : 'bg-emerald-50 text-emerald-700'
+                    }`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        workspaceStatus.state === 'conflict'
+                          ? 'bg-red-500'
+                          : workspaceStatus.state === 'parallel_worktrees'
+                            ? 'bg-violet-500'
+                            : workspaceStatus.state === 'musedeck_busy'
+                              ? 'bg-blue-500'
+                              : workspaceStatus.state === 'external_changes'
+                                ? 'bg-amber-500'
+                                : 'bg-emerald-500'
+                      }`}
+                    />
+                    {workspaceStatus.label}
+                  </span>
+                )}
               </div>
               <div className="truncate text-[11px] text-[#64748b]">
                 {group.kind === 'department'
@@ -402,6 +479,20 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
             </div>
             {group.kind !== 'member_dm' && (
               <>
+                {group.kind === 'project' && group.projectId && (
+                  <button
+                    type="button"
+                    onClick={() => setShowBrainModal(true)}
+                    className="relative inline-flex h-8 items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 px-2.5 text-[11.5px] font-semibold text-indigo-700 shadow-2xs transition-colors hover:bg-indigo-100/80"
+                    title="打开完整项目知识库（9 份核心档案、多会话绑定、企业治理与验收、外部同步）"
+                  >
+                    <BookOpen className="h-3.5 w-3.5" />
+                    <span className="hidden md:inline">项目知识库</span>
+                    {externalDelta?.hasChanges && (
+                      <span className="h-2 w-2 rounded-full bg-amber-500" title="检测到外部开发新进度" />
+                    )}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => void openGuestShareModal()}
@@ -457,6 +548,62 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
             </button>
           </div>
         </header>
+
+        {/* External CLI/GUI Progress Auto-Discovery Banner */}
+        {group.kind === 'project' &&
+          group.projectId &&
+          externalDelta?.hasChanges &&
+          (externalDelta.updatedSessions.length > 0 ||
+            externalDelta.newSessions.length > 0 ||
+            externalDelta.gitNewCommits.length > 0) &&
+          dismissedDeltaKey !== `${group.projectId}::${externalDelta.checkedAt.slice(0, 13)}` && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-200 bg-amber-50/90 px-4 py-2 text-[11.5px] text-amber-900">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-semibold">🔔 检测到外部客户端开发进度：</span>
+                {externalDelta.updatedSessions.slice(0, 2).map((u) => (
+                  <span key={u.bindingId} className="rounded bg-white/85 px-1.5 py-0.5 text-[11px]">
+                    {u.provider} +{u.newMessages} 条
+                  </span>
+                ))}
+                {externalDelta.newSessions.length > 0 && (
+                  <span className="rounded bg-white/85 px-1.5 py-0.5 text-[11px]">
+                    新会话 {externalDelta.newSessions.length} 个
+                  </span>
+                )}
+                {externalDelta.gitNewCommits.length > 0 && (
+                  <span className="rounded bg-white/85 px-1.5 py-0.5 text-[11px]">
+                    Git +{externalDelta.gitNewCommits.length} 提交
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={syncingDelta}
+                  onClick={() => void handleQuickSyncExternal()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3 w-3 ${syncingDelta ? 'animate-spin' : ''}`} />
+                  同步并更新档案
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowBrainModal(true)}
+                  className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100/50"
+                >
+                  查看知识库
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDismissedDeltaKey(`${group.projectId}::${externalDelta.checkedAt.slice(0, 13)}`)}
+                  className="rounded p-1 text-amber-700 hover:bg-amber-200/50"
+                  title="暂不处理"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
 
         {/* Message Stream */}
         <div className="flex-1 overflow-y-auto px-5 py-5 space-y-4">
@@ -1343,6 +1490,18 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
             </pre>
           </div>
         </div>
+      )}
+
+      {/* Complete Project Brain Modal (9 Knowledge Docs, Session Bindings, Governance & Reviews, Handoffs) */}
+      {group.kind === 'project' && group.projectId && (
+        <ProjectBrainModal
+          open={showBrainModal}
+          projectId={group.projectId}
+          group={group}
+          state={state}
+          onClose={() => setShowBrainModal(false)}
+          onStateChange={onStateChange}
+        />
       )}
     </div>
   );

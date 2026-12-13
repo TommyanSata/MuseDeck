@@ -73,8 +73,39 @@ export interface MobileOrgPatch {
   systemHealth?: SystemHealthStatus | null;
 }
 
+export interface MobileAppUpdateInfo {
+  ok: boolean;
+  platform: 'android' | 'ios' | 'web';
+  clientVersion: string;
+  desktopVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  desktopHasUpdate: boolean;
+  releaseTitle?: string;
+  highlights: string[];
+  androidApkUrl: string;
+  androidApkName: string;
+  androidApkSize?: number;
+  iosIpaUrl: string;
+  iosIpaName: string;
+  htmlUrl: string;
+  proxyApkPath: string;
+  publishedAt?: string;
+  checkedAt: string;
+  error?: string;
+}
+
+export interface AndroidApkUpdateProgress {
+  stage: 'idle' | 'downloading' | 'verifying' | 'need_permission' | 'installing' | 'cancelled' | 'error';
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  message: string;
+}
+
 export interface MobileBootstrapData extends MobileOrgPatch {
   deviceName?: string;
+  desktopVersion?: string;
   messages: MuseChatMessage[];
   hasPendingPermission: boolean;
   museLive: { isBusy: boolean; statusText: string; hasPendingPermission: boolean };

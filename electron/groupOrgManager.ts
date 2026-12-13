@@ -4,7 +4,9 @@ import path from 'path';
 import { CliRunner, RunningTaskInfo } from './cliRunner';
 import { CLI_REGISTRY, DetectedCli, scanLocalClis } from './cliScanner';
 import { buildPortableHandoff } from './handoffBuilder';
+import { GovernanceRole, ProjectBrainManager, ProjectTakeoverMode } from './projectBrain';
 import { formatCountdownZh, QuotaManager } from './quotaManager';
+import { normalizeFsPath, readLocalCliSessionMessages } from './sessionScanner';
 import { MdDocManager, SpaceManager } from './spaceManager';
 import {
   FmcStore,
@@ -52,6 +54,8 @@ interface PendingTaskLink {
   silentDmMirror?: boolean;
   /** Optional project group to also mirror changed files into */
   mirrorProjectGroupId?: string;
+  /** External session ID attempted via native resume (for graceful fallback notice) */
+  resumedSessionId?: string;
 }
 
 function formatResumeClockZh(iso: string): { full: string; short: string } {
@@ -125,6 +129,7 @@ export class GroupOrgManager {
   private readonly spaceManager: SpaceManager;
   private readonly mdDocManager: MdDocManager;
   private readonly quotaManager?: QuotaManager;
+  private projectBrain?: ProjectBrainManager;
   private readonly onStateChanged: () => void;
   private readonly onWakeMuse?: (text: string) => Promise<void>;
 
@@ -140,6 +145,7 @@ export class GroupOrgManager {
     spaceManager: SpaceManager;
     mdDocManager: MdDocManager;
     quotaManager?: QuotaManager;
+    projectBrain?: ProjectBrainManager;
     onStateChanged: () => void;
     onWakeMuse?: (text: string) => Promise<void>;
   }) {
@@ -148,10 +154,19 @@ export class GroupOrgManager {
     this.spaceManager = params.spaceManager;
     this.mdDocManager = params.mdDocManager;
     this.quotaManager = params.quotaManager;
+    this.projectBrain = params.projectBrain;
     this.onStateChanged = params.onStateChanged;
     this.onWakeMuse = params.onWakeMuse;
     this.ensureSeeded();
     this.startQuotaResumeWatcher();
+  }
+
+  setProjectBrain(brain: ProjectBrainManager): void {
+    this.projectBrain = brain;
+  }
+
+  getProjectBrain(): ProjectBrainManager | undefined {
+    return this.projectBrain;
   }
 
   stop(): void {
@@ -1191,20 +1206,56 @@ export class GroupOrgManager {
       return;
     }
 
+    const projectId = group.projectId || 'proj-default';
+    const curState = this.store.getState();
+    const projectObj =
+      (curState.projects || []).find((p) => p.id === projectId) || {
+        id: projectId,
+        name: group.name,
+        repoPath: group.repoPath || curState.projects[0]?.repoPath || process.cwd()
+      };
+    const cwd = group.repoPath || projectObj.repoPath || process.cwd();
+
+    const actorRole: GovernanceRole = member.isDepartmentLead ? 'dept_lead' : 'employee';
+    const modifyCheck = this.projectBrain?.checkCanModifyCode(projectId, actorRole);
+    const readonlyModeNotice =
+      modifyCheck && !modifyCheck.allowed
+        ? `【企业治理 · 只读入驻约束】${modifyCheck.reason}\n本次仅允许只读阅读代码、分析问题与输出建议报告，严禁修改、创建或删除工作区中的任何文件！`
+        : '';
+
+    // Look up member's primary bound external session for native resume (Codex / Claude)
+    const primaryResume = this.projectBrain?.getPrimaryResumeBinding(projectId, targetCliId, member.id) || null;
+    const runningInRepo =
+      typeof this.runner.listRunningTasksForRepo === 'function'
+        ? this.runner.listRunningTasksForRepo(cwd)
+        : [];
+    const brainSnapMeta = this.projectBrain?.hasBrain(projectId)
+      ? this.projectBrain.getSnapshot(projectObj, runningInRepo).meta
+      : null;
+    const shouldIsolateWorktree = Boolean(
+      modifyCheck?.allowed !== false &&
+        runningInRepo.length > 0 &&
+        (brainSnapMeta?.governance.requireWorktreeForParallel ?? false)
+    );
+
     // Step 4: Member acknowledges ("收到 @上游") & turns status dot RED (busy)
     const summaryText = params.prompt.replace(/\s+/g, ' ').slice(0, 60);
     this.setMemberStatus(member.id, 'busy', summaryText);
+    const modeTags: string[] = [];
+    if (primaryResume) modeTags.push('原生 resume 续聊');
+    if (brainSnapMeta) modeTags.push('已载入项目知识库');
+    if (shouldIsolateWorktree) modeTags.push('隔离 Worktree 并行');
+    if (readonlyModeNotice) modeTags.push('只读保护');
     this.appendMessage({
       groupId: group.id,
       sender: member,
       kind: 'ack',
-      content: `收到 @${upstreamDisp} ，正在全力执行...`,
+      content: `收到 @${upstreamDisp} ，正在全力执行${modeTags.length > 0 ? `（${modeTags.join(' · ')}）` : ''}...`,
       mentions: [{ memberId: upstream.id, displayName: upstreamDisp }]
     });
 
-    const cwd = group.repoPath || this.store.getState().projects[0]?.repoPath || process.cwd();
+    const brainContext = this.projectBrain?.buildBrainPromptContext(projectObj, actorRole) || '';
     const ctxPrefix = this.packGroupContext(cwd, group, params.sharedFileIds);
-    const curState = this.store.getState();
     const handoff = buildPortableHandoff({
       groupName: group.name,
       targetMemberName: memberDisp,
@@ -1212,10 +1263,12 @@ export class GroupOrgManager {
       newPrompt: params.prompt,
       groupMessages: (curState.orgMessages || []).filter((m) => m.groupId === group.id).slice(-24),
       projectMessages: (curState.messages || [])
-        .filter((m) => m.projectId === (group.projectId || 'proj-default'))
+        .filter((m) => m.projectId === projectId)
         .slice(-24)
     });
     const fullPrompt = [
+      readonlyModeNotice,
+      brainContext,
       ctxPrefix,
       handoff.prefix,
       `[群聊角色] ${memberDisp}`,
@@ -1226,13 +1279,15 @@ export class GroupOrgManager {
       .join('\n\n');
 
     const taskInfo = await this.runner.dispatch({
-      projectId: group.projectId || 'proj-default',
+      projectId,
       agentId: targetCliId,
+      externalSessionId: primaryResume?.externalSessionId,
       prompt: fullPrompt,
       source: upstream.kind === 'muse' ? 'muse' : 'user',
       model: member.model || undefined,
       reasoningEffort: member.reasoningEffort,
-      repoPath: cwd
+      repoPath: cwd,
+      useWorktree: shouldIsolateWorktree
     });
 
     this.taskLinks.set(taskInfo.taskId, {
@@ -1243,7 +1298,8 @@ export class GroupOrgManager {
       originalPrompt: params.prompt,
       sharedFileIds: params.sharedFileIds,
       roundId: params.roundId,
-      cascadeBatchId: params.cascadeBatchId
+      cascadeBatchId: params.cascadeBatchId,
+      resumedSessionId: primaryResume?.externalSessionId
     });
   }
 
@@ -1336,6 +1392,34 @@ export class GroupOrgManager {
 
     // Flip member status dot back to GREEN (idle) or error
     this.setMemberStatus(member.id, task.status === 'error' ? 'error' : 'idle');
+
+    // Record task output into Project Brain governance review queue & handoff timeline
+    if (this.projectBrain && group.projectId) {
+      const proj = (this.store.getState().projects || []).find((p) => p.id === group.projectId);
+      if (proj || group.repoPath) {
+        this.projectBrain.recordTaskCompletion({
+          project: proj || { id: group.projectId, name: group.name, repoPath: group.repoPath },
+          taskId: task.taskId,
+          memberId: member.id,
+          memberName: memberDisp,
+          cliId: member.cliId,
+          summary: (task.output || '').trim().slice(0, 1000) || `任务状态：${task.status}`,
+          changedFiles: (task.changedFiles || []).map((f) => f.relPath),
+          diffStat: task.diffStat,
+          succeeded: task.status === 'done'
+        });
+      }
+    }
+
+    // If native session resume failed, warn cleanly instead of silently dropping context
+    if (task.status === 'error' && link.resumedSessionId) {
+      this.appendMessage({
+        groupId: group.id,
+        sender: this.getMember(ORG_MUSE_ID) || member,
+        kind: 'system',
+        content: `⚠️ 「${memberDisp}」尝试原生续聊（${link.resumedSessionId.slice(0, 12)}...）失败。你可以在「项目知识库 → 外部会话档案」中取消主会话绑定，改为基于完整项目知识库开启新会话接力，避免丢失背景。`
+      });
+    }
 
     // Step 5: Member posts Head+Tail lossless result & tags @upstream
     const rawOut = (task.output || '').trim();
@@ -2233,5 +2317,334 @@ export class GroupOrgManager {
     if (matched.length > 0) return matched;
     if (member?.cliId) return allTasks.filter((t) => t.agentId === member.cliId).slice(0, 15);
     return [];
+  }
+
+  /**
+   * One-click Enterprise Onboarding for any existing local CLI/GUI project:
+   * - Creates/attaches Project + Project Group
+   * - Initializes complete 9-document Project Brain + multi-session bindings + governance rules
+   * - Redacts sensitive tokens, shares Onboarding Brief into Group Shared Files (AppData, never pollutes repo)
+   * - Assigns original CLI as Project Lead + adds requested collaborating members / departments
+   * - Posts Muse onboarding briefing into the Project Group & optionally notifies Muse cloud
+   */
+  async onboardExternalProject(input: {
+    projectName: string;
+    repoPath: string;
+    takeoverMode: ProjectTakeoverMode;
+    redactSecrets?: boolean;
+    notifyMuse?: boolean;
+    extraMemberIds?: string[];
+    departmentId?: string;
+    sessions: Array<{
+      cliId: string;
+      externalSessionId: string;
+      filePath: string;
+      cwd: string;
+      title: string;
+      purpose?: string;
+      isPrimary?: boolean;
+    }>;
+  }): Promise<{
+    ok: boolean;
+    projectId: string;
+    groupId: string;
+    importedSessions: number;
+    importedMessages: number;
+    redactedCount: number;
+    onboardingBrief: string;
+  }> {
+    const cleanRepo = (input.repoPath || '').trim();
+    const normRepo = normalizeFsPath(cleanRepo);
+    const name = (input.projectName || '').trim() || (cleanRepo ? path.basename(cleanRepo) : '外部导入项目');
+
+    // 1. Reuse existing project if repoPath matches, else create new Project
+    let project = normRepo
+      ? (this.store.getState().projects || []).find((p) => normalizeFsPath(p.repoPath) === normRepo)
+      : undefined;
+    if (!project) {
+      project = this.store.addProject({
+        name,
+        description: `外部项目入驻（接管模式：${input.takeoverMode}）`,
+        repoPath: cleanRepo,
+        createdBy: 'user'
+      });
+    }
+
+    this.syncProjectsAndMembers(true);
+    let group = (this.store.getState().orgGroups || []).find(
+      (g) => g.kind === 'project' && g.projectId === project!.id
+    );
+    if (!group) {
+      group = this.createProjectGroup({
+        name: project.name,
+        description: project.description,
+        repoPath: project.repoPath
+      });
+    }
+
+    // 2. Resolve OrgMembers for each imported provider & add collaborators / department lead
+    const stateNow = this.store.getState();
+    const memberByCli = new Map<string, OrgMember>();
+    for (const m of stateNow.orgMembers || []) {
+      if (m.kind === 'cli' && m.cliId && !memberByCli.has(m.cliId)) {
+        memberByCli.set(m.cliId, m);
+      }
+    }
+
+    let leadMemberId: string | undefined;
+    const groupMemberAdditions = new Set<string>(input.extraMemberIds || []);
+    const enrichedSessions = (input.sessions || []).map((s) => {
+      const matched = memberByCli.get(s.cliId);
+      if (matched) {
+        groupMemberAdditions.add(matched.id);
+        if (!leadMemberId) leadMemberId = matched.id;
+      }
+      return { ...s, memberId: matched?.id };
+    });
+
+    if (input.departmentId) {
+      const dept = (stateNow.orgDepartments || []).find((d) => d.id === input.departmentId);
+      if (dept) {
+        if (dept.leadMemberId) groupMemberAdditions.add(dept.leadMemberId);
+        for (const mid of dept.memberIds || []) groupMemberAdditions.add(mid);
+      }
+    }
+
+    if (groupMemberAdditions.size > 0) {
+      this.store.update((s) => {
+        const g = (s.orgGroups || []).find((x) => x.id === group!.id);
+        if (!g) return;
+        for (const mid of groupMemberAdditions) {
+          if (!g.memberIds.includes(mid)) g.memberIds.push(mid);
+          if (g.excludedMemberIds) {
+            g.excludedMemberIds = g.excludedMemberIds.filter((x) => x !== mid);
+          }
+        }
+        g.updatedAt = new Date().toISOString();
+      });
+    }
+
+    // 3. Build complete 9-doc Project Brain + multi-session bindings + governance
+    const redactSecrets = input.redactSecrets !== false;
+    let redactedCount = 0;
+    let importedMessages = 0;
+    let onboardingBrief = '';
+
+    if (this.projectBrain) {
+      const built = this.projectBrain.initializeFromOnboarding({
+        projectId: project.id,
+        projectName: project.name,
+        repoPath: project.repoPath,
+        takeoverMode: input.takeoverMode,
+        redactSecrets,
+        leadMemberId,
+        leadDepartmentId: input.departmentId,
+        sessions: enrichedSessions
+      });
+      redactedCount = built.redactedTotal;
+      importedMessages = built.totalImportedMessages;
+      onboardingBrief = built.onboardingBrief;
+    }
+
+    // 4. Register sessions into store.sessions (for MemberProcessWindow & legacy views) + redacted recent turns
+    const now = new Date().toISOString();
+    let importedSessions = 0;
+    for (const s of enrichedSessions) {
+      const parsed = readLocalCliSessionMessages(s.cliId, s.filePath, { redact: redactSecrets });
+      if (!parsed.meta) continue;
+      importedSessions += 1;
+      const already = (this.store.getState().sessions || []).find(
+        (x) => x.projectId === project!.id && x.externalSessionId === s.externalSessionId
+      );
+      if (already) continue;
+      const sessId = `sess-${crypto.randomBytes(4).toString('hex')}`;
+      this.store.update((st) => {
+        if (!Array.isArray(st.sessions)) st.sessions = [];
+        st.sessions.unshift({
+          id: sessId,
+          projectId: project!.id,
+          cliId: s.cliId,
+          title: s.title || parsed.meta!.title,
+          externalSessionId: s.externalSessionId,
+          source: 'imported',
+          createdAt: parsed.messages[0]?.timestamp || now,
+          updatedAt: parsed.meta!.updatedAt || now
+        });
+      });
+      // Keep recent 40 turns in SQLite message feed while FULL early+late context lives in Project Brain!
+      for (const msg of parsed.messages.slice(-40)) {
+        this.store.addMessage({
+          projectId: project.id,
+          sessionId: sessId,
+          source: msg.role === 'user' ? 'user' : 'cli',
+          agentId: s.cliId,
+          role: msg.role === 'user' ? 'directive' : 'output',
+          title: msg.role === 'user' ? '外部历史提问（已入驻）' : `${s.cliId} 历史回复`,
+          content: msg.content,
+          status: 'done'
+        });
+      }
+    }
+
+    // 5. Save Onboarding Brief in MuseDeck AppData (NOT polluting user repo!) and share to Group Files
+    const muse = this.getMember(ORG_MUSE_ID)!;
+    if (onboardingBrief) {
+      const mdSaved = this.mdDocManager.publishMarkdown({
+        title: `《${project.name}》项目入驻接管简报`,
+        content: onboardingBrief,
+        projectId: project.id,
+        source: 'import',
+        pinnedToSidebar: false
+      });
+      this.store.update((st) => {
+        const fid = `ofile-${crypto.randomBytes(4).toString('hex')}`;
+        const sharedItem: OrgSharedFile = {
+          id: fid,
+          groupId: group!.id,
+          kind: 'handoff',
+          title: `《${project.name}》项目入驻接管简报.md`,
+          summary: `已构建 9 份完整项目知识库文档 · 纳入 ${importedSessions} 条外部会话（${importedMessages} 条记录）`,
+          filePath: mdSaved.mdPath,
+          docId: mdSaved.id,
+          sizeBytes: Buffer.byteLength(onboardingBrief, 'utf-8'),
+          sourceMemberId: muse.id,
+          sourceMemberName: muse.nickname,
+          createdAt: now
+        };
+        st.orgSharedFiles = [sharedItem, ...(st.orgSharedFiles || [])].slice(0, 400);
+      });
+    }
+
+    // 6. Post Muse 总管 structured onboarding announcement inside Project Group
+    const modeLabelMap: Record<ProjectTakeoverMode, string> = {
+      readonly: '只读入驻（仅整理档案与审阅，不改动代码）',
+      original_resume: '原员工续写（优先沿用原 CLI 原生 resume）',
+      multi_cli: '多员工协作（项目知识库 + 多 CLI 分工协同）',
+      department_lead: '部门接管（由指定部门主管统筹推进）',
+      full_managed: '全权托管（Muse 总管在授权范围内自动组织研发与汇报）'
+    };
+    const leadMember = leadMemberId ? this.getMember(leadMemberId) : undefined;
+    const providerSummary = enrichedSessions.length
+      ? enrichedSessions
+          .map(
+            (s) =>
+              `- ${s.cliId} · ${s.title}（${s.cliId === 'codex' || s.cliId === 'claude' ? '🟢 原生续聊就绪' : '🟡 知识库交接就绪'}）`
+          )
+          .join('\n')
+      : '- 纯代码库直接建档（已读取 Git 记录、技术栈与 README）';
+
+    const welcomeMsg = [
+      `🏢 **项目已正式入驻企业管理体系：《${project.name}》**`,
+      `- **目录**：\`${project.repoPath || '未指定'}\``,
+      `- **接管模式**：${modeLabelMap[input.takeoverMode]}`,
+      leadMember ? `- **原项目负责人**：@${formatOrgMemberName(leadMember)}` : '',
+      `- **项目知识库**：已自动生成 9 份核心档案（总览 / 原始需求 / 架构 / 规范 / 决策 / 已知问题 / 进度 / 待办 / 接口表），默认存放在 MuseDeck 独立档案库，不污染你的代码仓库。`,
+      redactedCount > 0 ? `- **安全脱敏**：已自动遮蔽 ${redactedCount} 处疑似 Token/密钥。` : '',
+      '',
+      '**已纳管外部会话**：',
+      providerSummary,
+      '',
+      '👉 老板可点击右上角 **「项目知识库」** 随时查阅/编辑 9 份档案，或直接在群里 `@任意成员` / `@Muse总管` 下达下一阶段任务！'
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    this.appendMessage({
+      groupId: group.id,
+      sender: muse,
+      kind: 'chat',
+      content: welcomeMsg
+    });
+
+    if (input.notifyMuse !== false && this.onWakeMuse) {
+      void this.onWakeMuse(
+        `【企业项目入驻建档通知】老板已将本地已有项目《${project.name}》（目录：${project.repoPath}）正式导入 MuseDeck（接管模式：${input.takeoverMode}），已构建完整 9 份项目知识库并纳入 ${importedSessions} 条外部会话（${importedMessages} 条历史记录）。请知悉建档，后续老板在本群下达指示时可结合知识库统筹分工，无需重复询问项目背景。`
+      ).catch(() => {});
+    }
+
+    this.onStateChanged();
+    return {
+      ok: true,
+      projectId: project.id,
+      groupId: group.id,
+      importedSessions,
+      importedMessages,
+      redactedCount,
+      onboardingBrief
+    };
+  }
+
+  /**
+   * Enterprise Employee Transfer / Quota Offboarding Handoff:
+   * Hands a member's responsibility & distilled context cleanly to a successor CLI.
+   */
+  async transferProjectResponsibility(input: {
+    groupId: string;
+    fromMemberId: string;
+    toMemberId: string;
+    reason: string;
+    taskPrompt?: string;
+    autoDispatch?: boolean;
+  }): Promise<{ ok: boolean; message: string }> {
+    const group = this.getGroup(input.groupId);
+    const fromMember = this.getMember(input.fromMemberId);
+    const toMember = this.getMember(input.toMemberId);
+    const muse = this.getMember(ORG_MUSE_ID);
+    if (!group || !fromMember || !toMember || !muse) {
+      return { ok: false, message: '未找到目标群聊或交接成员' };
+    }
+
+    // Ensure successor is in the group
+    if (!group.memberIds.includes(toMember.id)) {
+      this.store.update((s) => {
+        const g = (s.orgGroups || []).find((x) => x.id === group.id);
+        if (g && !g.memberIds.includes(toMember.id)) {
+          g.memberIds.push(toMember.id);
+        }
+      });
+    }
+
+    const fromName = formatOrgMemberName(fromMember);
+    const toName = formatOrgMemberName(toMember);
+    const projectId = group.projectId || 'proj-default';
+    const proj = (this.store.getState().projects || []).find((p) => p.id === projectId) || {
+      id: projectId,
+      name: group.name,
+      repoPath: group.repoPath
+    };
+
+    const brief = this.projectBrain?.buildBrainPromptContext(proj, 'dept_lead', 3200) || '';
+    this.projectBrain?.recordHandoff(proj, {
+      kind: 'quota_transfer',
+      title: `员工交接：${fromName} → ${toName}`,
+      fromActor: fromName,
+      toActor: toName,
+      summary: input.reason || '临时接管未完成任务',
+      details: `${input.reason}\n\n${input.taskPrompt ? `待接力任务：${input.taskPrompt}` : ''}\n\n${brief.slice(0, 1500)}`
+    });
+
+    this.appendMessage({
+      groupId: group.id,
+      sender: muse,
+      kind: 'dispatch',
+      content: `🤝 【企业岗位临时交接】@${toName} ，由于「${fromName}」${input.reason || '当前暂不可用'}，现正式由你接管「${group.name}」的后续任务。\n已将完整项目知识库、前序决策与最新改动同步给你${input.taskPrompt ? `。\n\n**接力任务**：${input.taskPrompt}` : '，可随时开工！'}`,
+      mentions: [
+        { memberId: toMember.id, displayName: toName },
+        { memberId: fromMember.id, displayName: fromName }
+      ]
+    });
+
+    if (input.autoDispatch && input.taskPrompt?.trim()) {
+      await this.dispatchToMember({
+        groupId: group.id,
+        memberId: toMember.id,
+        upstreamMemberId: muse.id,
+        prompt: `[岗位交接接力 · 原负责人：${fromName} · 原因：${input.reason}]\n\n${input.taskPrompt.trim()}`,
+        skipDispatchBubble: true
+      });
+    }
+
+    this.onStateChanged();
+    return { ok: true, message: `已完成 ${fromName} → ${toName} 的项目交接` };
   }
 }

@@ -31,6 +31,16 @@ export interface WhatsNewInfo {
 }
 
 export const BUILTIN_RELEASE_HIGHLIGHTS: Record<string, { title: string; highlights: string[] }> = {
+  '1.4.0': {
+    title: '完整项目知识库（Project Brain）与外部 CLI/GUI 项目一键企业入驻 · 手机端载入自动检测更新（Android 原生内下载覆盖安装） · Muse 头像与配图全端修复',
+    highlights: [
+      '完整项目知识库（Project Brain）：独立持久化于 MuseDeck AppData（零污染代码仓库，支持按需一键导出 12 份 Markdown 档案），自动提炼并持续维护 9 份核心文档（项目总览 / 原始需求 / 技术架构 / 开发规范 / 历史技术决策 / 已知问题与方案 / 当前开发进度 / 待办事项 / 接口与数据库说明），彻底摆脱 40 条截断导致早期架构记忆丢失的问题',
+      '外部 CLI/GUI 项目一键入驻企业管理体系：自动按目录聚合扫描本机 Codex（CLI+官方客户端）、Claude Code 与 Antigravity 历史会话与文档产物，内置 API Key/Token 自动脱敏与预览、5 档企业接管深度（只读入驻 / 原员工续写 / 多员工协作 / 部门接管 / 全权托管）、多会话绑定（ProjectSessionBinding）与群聊原生 resume 透传，以及员工离职/额度耗尽一键交接',
+      '外部进度自动发现与严格 Worktree 安全隔离：实时检测外部客户端新增轮次与 Git 变动并支持增量游标同步（自动过滤 MuseDeck 自产会话防回环）及 5 态工作区状态提示；彻底修复 CliRunner Worktree 创建失败静默回退原目录的隐患，隔离工作树移至 AppData 外部目录且创建失败立即中止派单',
+      '手机端每次载入自动检测更新（完整原生 Android 版）：电脑端安全代理查询 GitHub Release 并流式中转官方 APK（手机免翻墙高速直下），Android 原生层集成 REQUEST_INSTALL_PACKAGES + FileProvider + 进度条 + ZIP 魔数校验 + 权限页返回自动续装，支持无缝覆盖升级',
+      '彻底修复手机端 Muse 头像消失与带配图消息无法加载：修复桌面 127.0.0.1 代理地址直传手机、原生 App 跨域加载媒体缺少 mtoken 导致 403、SSE 遗漏同步 museAvatarUrl 以及动态视频头像未用 <video> 渲染的问题，全端支持配图/视频/动态头像与失败点击重试'
+    ]
+  },
   '1.3.1': {
     title: '全新 MuseDeck 品牌默认图标（全平台同步焕新） · 包含 v1.3.0 全部可靠性与新 UI 升级',
     highlights: [
@@ -636,4 +646,332 @@ export async function downloadAndInstallUpdate(params: {
       message: `自动下载失败：${err instanceof Error ? err.message : String(err)}（你可点击前往 GitHub 手动下载）`
     };
   }
+}
+
+export interface MobileAppUpdateCheckResult {
+  ok: boolean;
+  platform: 'android' | 'ios' | 'web';
+  clientVersion: string;
+  desktopVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  desktopHasUpdate: boolean;
+  releaseTitle?: string;
+  highlights: string[];
+  androidApkUrl: string;
+  androidApkName: string;
+  androidApkSize?: number;
+  iosIpaUrl: string;
+  iosIpaName: string;
+  htmlUrl: string;
+  publishedAt?: string;
+  checkedAt: string;
+  error?: string;
+}
+
+interface CachedMobileRelease {
+  fetchedAt: number;
+  latestVersion: string;
+  releaseTitle: string;
+  highlights: string[];
+  androidApkUrl: string;
+  androidApkName: string;
+  androidApkSize?: number;
+  iosIpaUrl: string;
+  iosIpaName: string;
+  htmlUrl: string;
+  publishedAt?: string;
+}
+
+const MOBILE_RELEASE_CACHE_TTL_MS = 30_000;
+let cachedMobileRelease: CachedMobileRelease | null = null;
+const verifiedApkUrlsByVersion = new Map<string, string>();
+
+const SAFE_VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const TRUSTED_RELEASE_PREFIX = `https://github.com/${GITHUB_REPO}/releases/download/`;
+
+function defaultAndroidApkUrl(ver: string): string {
+  return `${TRUSTED_RELEASE_PREFIX}v${ver}/MuseDeck-${ver}-Android.apk`;
+}
+
+function defaultIosIpaUrl(ver: string): string {
+  return `${TRUSTED_RELEASE_PREFIX}v${ver}/MuseDeck-${ver}-iOS-unsigned.ipa`;
+}
+
+export function resolveTrustedMobileApkUrl(version: string): { url: string; fileName: string } | null {
+  const ver = cleanVer(version);
+  if (!SAFE_VERSION_RE.test(ver)) return null;
+  const cached = verifiedApkUrlsByVersion.get(ver);
+  if (cached && cached.startsWith(TRUSTED_RELEASE_PREFIX) && cached.toLowerCase().endsWith('.apk')) {
+    const fileName = cached.split('/').pop() || `MuseDeck-${ver}-Android.apk`;
+    return { url: cached, fileName };
+  }
+  return {
+    url: defaultAndroidApkUrl(ver),
+    fileName: `MuseDeck-${ver}-Android.apk`
+  };
+}
+
+export async function fetchTrustedMobileApk(version: string): Promise<{
+  ok: boolean;
+  response?: Response;
+  fileName?: string;
+  error?: string;
+}> {
+  const resolved = resolveTrustedMobileApkUrl(version);
+  if (!resolved) {
+    return { ok: false, error: '无效的版本号格式' };
+  }
+  try {
+    const resp = await proxyAwareFetch(resolved.url, {
+      redirect: 'follow',
+      headers: {
+        Accept: 'application/octet-stream, application/vnd.android.package-archive, */*',
+        'User-Agent': `MuseDeck-MobileUpdater/${cleanVer(version)}`
+      },
+      timeoutMs: 180_000
+    });
+    if (!resp.ok) {
+      return { ok: false, error: `GitHub 下载返回 HTTP ${resp.status}` };
+    }
+    return { ok: true, response: resp, fileName: resolved.fileName };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err)
+    };
+  }
+}
+
+async function fetchLatestMobileRelease(force = false): Promise<{
+  release?: CachedMobileRelease;
+  error?: string;
+}> {
+  const now = Date.now();
+  if (!force && cachedMobileRelease && now - cachedMobileRelease.fetchedAt < MOBILE_RELEASE_CACHE_TTL_MS) {
+    return { release: cachedMobileRelease };
+  }
+
+  const diagNotes: string[] = [];
+
+  // Channel 1: Official GitHub Releases REST API (gives exact asset URLs + file size)
+  try {
+    const resp = await proxyAwareFetch(GITHUB_API_LATEST, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'MuseDeck-MobileUpdater'
+      },
+      timeoutMs: 12000
+    });
+    if (resp.ok) {
+      const data = (await resp.json()) as {
+        tag_name?: string;
+        name?: string;
+        body?: string;
+        html_url?: string;
+        published_at?: string;
+        assets?: Array<{ name?: string; browser_download_url?: string; size?: number }>;
+      };
+      const latest = cleanVer(data.tag_name || '');
+      if (latest) {
+        const assets = Array.isArray(data.assets) ? data.assets : [];
+        const apkAsset = assets.find((a) => (a.name || '').toLowerCase().endsWith('.apk'));
+        const ipaAsset = assets.find((a) => (a.name || '').toLowerCase().endsWith('.ipa'));
+        const androidApkUrl =
+          apkAsset?.browser_download_url && apkAsset.browser_download_url.startsWith(TRUSTED_RELEASE_PREFIX)
+            ? apkAsset.browser_download_url
+            : defaultAndroidApkUrl(latest);
+        const androidApkName = apkAsset?.name || `MuseDeck-${latest}-Android.apk`;
+        const iosIpaUrl =
+          ipaAsset?.browser_download_url && ipaAsset.browser_download_url.startsWith(TRUSTED_RELEASE_PREFIX)
+            ? ipaAsset.browser_download_url
+            : defaultIosIpaUrl(latest);
+        const iosIpaName = ipaAsset?.name || `MuseDeck-${latest}-iOS-unsigned.ipa`;
+        const highlights = parseReleaseHighlights(data.body || '', latest);
+        const rel: CachedMobileRelease = {
+          fetchedAt: now,
+          latestVersion: latest,
+          releaseTitle: data.name || `MuseDeck v${latest}`,
+          highlights,
+          androidApkUrl,
+          androidApkName,
+          androidApkSize: typeof apkAsset?.size === 'number' && apkAsset.size > 0 ? apkAsset.size : undefined,
+          iosIpaUrl,
+          iosIpaName,
+          htmlUrl: data.html_url || `https://github.com/${GITHUB_REPO}/releases/tag/v${latest}`,
+          publishedAt: data.published_at
+        };
+        cachedMobileRelease = rel;
+        verifiedApkUrlsByVersion.set(latest, androidApkUrl);
+        return { release: rel };
+      }
+    } else {
+      diagNotes.push(`API=${resp.status}`);
+    }
+  } catch (e) {
+    diagNotes.push(`API=${e instanceof Error ? e.message : 'err'}`);
+  }
+
+  // Channel 2: GitHub Releases Atom XML feed (immune to shared proxy IP API rate limits)
+  try {
+    const atomResp = await proxyAwareFetch(GITHUB_ATOM_RELEASES, {
+      headers: {
+        Accept: 'application/atom+xml, application/xml, text/xml',
+        'User-Agent': 'MuseDeck-MobileUpdater'
+      },
+      timeoutMs: 12000
+    });
+    if (atomResp.ok) {
+      const xml = await atomResp.text();
+      const firstEntry = xml.match(/<entry>([\s\S]*?)<\/entry>/i)?.[1] || '';
+      const tagMatch =
+        firstEntry.match(/\/releases\/tag\/v?([\d.]+)/i) ||
+        xml.match(/\/releases\/tag\/v?([\d.]+)/i);
+      if (tagMatch) {
+        const latest = cleanVer(tagMatch[1]);
+        const titleRaw = (firstEntry.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '')
+          .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+          .replace(/&amp;/g, '&')
+          .trim();
+        const contentRaw = (firstEntry.match(/<content[^>]*>([\s\S]*?)<\/content>/i)?.[1] || '')
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>')
+          .replace(/&amp;/g, '&')
+          .replace(/&quot;/g, '"');
+        const liMatches = Array.from(contentRaw.matchAll(/<li[^>]*>([\s\S]*?)<\/li>/gi))
+          .map((m) => m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())
+          .filter((t) => t.length >= 4 && t.length <= 200)
+          .slice(0, 5);
+        const highlights =
+          liMatches.length > 0
+            ? liMatches
+            : BUILTIN_RELEASE_HIGHLIGHTS[latest]?.highlights || [
+                `发现新版本 MuseDeck v${latest}，点击即可更新`
+              ];
+        const androidApkUrl = defaultAndroidApkUrl(latest);
+        const rel: CachedMobileRelease = {
+          fetchedAt: now,
+          latestVersion: latest,
+          releaseTitle: titleRaw || `MuseDeck v${latest}`,
+          highlights,
+          androidApkUrl,
+          androidApkName: `MuseDeck-${latest}-Android.apk`,
+          iosIpaUrl: defaultIosIpaUrl(latest),
+          iosIpaName: `MuseDeck-${latest}-iOS-unsigned.ipa`,
+          htmlUrl: `https://github.com/${GITHUB_REPO}/releases/tag/v${latest}`
+        };
+        cachedMobileRelease = rel;
+        verifiedApkUrlsByVersion.set(latest, androidApkUrl);
+        return { release: rel };
+      }
+      diagNotes.push('Atom=200(no-tag)');
+    } else {
+      diagNotes.push(`Atom=${atomResp.status}`);
+    }
+  } catch (e) {
+    diagNotes.push(`Atom=${e instanceof Error ? e.message : 'err'}`);
+  }
+
+  // Channel 3: GitHub /releases/latest web redirect fallback
+  try {
+    const webResp = await proxyAwareFetch(GITHUB_WEB_LATEST, {
+      redirect: 'follow',
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36'
+      },
+      timeoutMs: 14000
+    });
+    const html = await webResp.text();
+    const finalUrl = webResp.url || '';
+    const locHeader = webResp.headers.get('location') || '';
+    const tagMatch =
+      finalUrl.match(/\/releases\/tag\/v?([\d.]+)/i) ||
+      locHeader.match(/\/releases\/tag\/v?([\d.]+)/i) ||
+      html.match(new RegExp(`${GITHUB_REPO.replace('/', '\\/')}/releases/tag/v?([\\d.]+)`, 'i')) ||
+      html.match(/\/releases\/tag\/v?([\d.]+)/i);
+    if (tagMatch) {
+      const latest = cleanVer(tagMatch[1]);
+      const highlights = BUILTIN_RELEASE_HIGHLIGHTS[latest]?.highlights || [
+        `发现新版本 MuseDeck v${latest}，点击即可更新`
+      ];
+      const androidApkUrl = defaultAndroidApkUrl(latest);
+      const rel: CachedMobileRelease = {
+        fetchedAt: now,
+        latestVersion: latest,
+        releaseTitle: `MuseDeck v${latest}`,
+        highlights,
+        androidApkUrl,
+        androidApkName: `MuseDeck-${latest}-Android.apk`,
+        iosIpaUrl: defaultIosIpaUrl(latest),
+        iosIpaName: `MuseDeck-${latest}-iOS-unsigned.ipa`,
+        htmlUrl: `https://github.com/${GITHUB_REPO}/releases/tag/v${latest}`
+      };
+      cachedMobileRelease = rel;
+      verifiedApkUrlsByVersion.set(latest, androidApkUrl);
+      return { release: rel };
+    }
+    diagNotes.push(`Web=${webResp.status}(no-tag)`);
+  } catch (e) {
+    diagNotes.push(`Web=${e instanceof Error ? e.message : 'err'}`);
+  }
+
+  return {
+    error: `暂时无法获取 GitHub 最新版本信息（${diagNotes.join(' | ')}）`
+  };
+}
+
+export async function checkMobileAppUpdate(params: {
+  clientVersion: string;
+  platform: 'android' | 'ios' | 'web';
+  desktopVersion: string;
+  force?: boolean;
+}): Promise<MobileAppUpdateCheckResult> {
+  const deskVer = cleanVer(params.desktopVersion || '0.0.0');
+  const cliVer = cleanVer(params.clientVersion || deskVer || '0.0.0');
+  const nowIso = new Date().toISOString();
+  const { release, error } = await fetchLatestMobileRelease(Boolean(params.force));
+  if (!release) {
+    return {
+      ok: false,
+      platform: params.platform,
+      clientVersion: cliVer,
+      desktopVersion: deskVer,
+      latestVersion: cliVer,
+      hasUpdate: false,
+      desktopHasUpdate: false,
+      highlights: [],
+      androidApkUrl: defaultAndroidApkUrl(deskVer),
+      androidApkName: `MuseDeck-${deskVer}-Android.apk`,
+      iosIpaUrl: defaultIosIpaUrl(deskVer),
+      iosIpaName: `MuseDeck-${deskVer}-iOS-unsigned.ipa`,
+      htmlUrl: `https://github.com/${GITHUB_REPO}/releases`,
+      checkedAt: nowIso,
+      error: error || '检测更新失败'
+    };
+  }
+  const hasUpdate =
+    params.platform === 'web'
+      ? compareSemver(release.latestVersion, deskVer) > 0
+      : compareSemver(release.latestVersion, cliVer) > 0;
+  const desktopHasUpdate = compareSemver(release.latestVersion, deskVer) > 0;
+  return {
+    ok: true,
+    platform: params.platform,
+    clientVersion: cliVer,
+    desktopVersion: deskVer,
+    latestVersion: release.latestVersion,
+    hasUpdate,
+    desktopHasUpdate,
+    releaseTitle: release.releaseTitle,
+    highlights: release.highlights,
+    androidApkUrl: release.androidApkUrl,
+    androidApkName: release.androidApkName,
+    androidApkSize: release.androidApkSize,
+    iosIpaUrl: release.iosIpaUrl,
+    iosIpaName: release.iosIpaName,
+    htmlUrl: release.htmlUrl,
+    publishedAt: release.publishedAt,
+    checkedAt: nowIso
+  };
 }

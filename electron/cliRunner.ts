@@ -1,8 +1,10 @@
 import { ChildProcess, execFile, spawn } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { promisify } from 'util';
+import { app } from 'electron';
 import { runAcpPrompt } from './acpAdapter';
 import { CheckpointManager } from './checkpointManager';
 import { CLI_REGISTRY, defaultProtocolForCli, locateCommand, resolveProtocolEndpoints } from './cliScanner';
@@ -13,6 +15,7 @@ const execFileAsync = promisify(execFile);
 export interface DispatchRequest {
   projectId: string;
   sessionId?: string;
+  externalSessionId?: string;
   agentId: string;
   prompt: string;
   source: 'user' | 'muse';
@@ -126,23 +129,49 @@ export class CliRunner {
     );
   }
 
+  listRunningTasksForRepo(repoPath: string): RunningTaskInfo[] {
+    const norm = (repoPath || '').trim().replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+    if (!norm) return [];
+    return Array.from(this.tasks.values()).filter((t) => {
+      if (t.status !== 'running') return false;
+      const tCwd = (t.cwd || '').trim().replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+      return tCwd === norm || Boolean(t.worktreePath);
+    });
+  }
+
   private async prepareWorktree(
     repoPath: string,
     agentId: string,
     taskId: string
-  ): Promise<{ cwd: string; branch?: string; worktreePath?: string }> {
+  ): Promise<{ ok: true; cwd: string; branch: string; worktreePath: string } | { ok: false; error: string }> {
     try {
-      await execFileAsync('git', ['rev-parse', '--is-inside-work-tree'], { cwd: repoPath, timeout: 3000 });
-      const branch = `fmc/${agentId}-${taskId.slice(-6)}`;
-      const wtDir = path.join(repoPath, '.fmc-worktrees', taskId);
-      fs.mkdirSync(path.dirname(wtDir), { recursive: true });
+      await execFileAsync('git', ['rev-parse', '--is-inside-work-tree'], {
+        cwd: repoPath,
+        timeout: 3000,
+        windowsHide: true
+      });
+      const safeAgent = (agentId || 'cli').replace(/[^a-zA-Z0-9_-]/g, '');
+      const branch = `fmc/${safeAgent}-${taskId.slice(-6)}`;
+      const repoHash = crypto.createHash('sha1').update(path.resolve(repoPath).toLowerCase()).digest('hex').slice(0, 10);
+      let baseDir = '';
+      try {
+        baseDir = path.join(app.getPath('userData'), 'fmc-data', 'worktrees', repoHash);
+      } catch {
+        baseDir = path.join(os.tmpdir(), 'musedeck-worktrees', repoHash);
+      }
+      const wtDir = path.join(baseDir, taskId);
+      fs.mkdirSync(baseDir, { recursive: true });
       await execFileAsync('git', ['worktree', 'add', '-b', branch, wtDir], {
         cwd: repoPath,
-        timeout: 10000
+        timeout: 12000,
+        windowsHide: true
       });
-      return { cwd: wtDir, branch, worktreePath: wtDir };
-    } catch {
-      return { cwd: repoPath };
+      return { ok: true, cwd: wtDir, branch, worktreePath: wtDir };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err)
+      };
     }
   }
 
@@ -429,7 +458,7 @@ export class CliRunner {
         )
       : undefined;
     const effectiveSessionId = matchedSession?.id || req.sessionId;
-    const externalSessionId = matchedSession?.externalSessionId;
+    const externalSessionId = req.externalSessionId || matchedSession?.externalSessionId;
 
     // 1. Record incoming directive message
     const directiveMsg: AggregatedMessage = this.store.addMessage({
@@ -446,12 +475,76 @@ export class CliRunner {
     });
     this.onUiUpdate('message:added', directiveMsg);
 
-    // 2. Prepare optional Git Worktree
+    // 2. Prepare optional Git Worktree (strict isolation: NEVER silently fall back to main repoPath!)
     let cwd = repoPath;
     let worktreeBranch: string | undefined;
     let worktreePath: string | undefined;
-    if (req.useWorktree && fs.existsSync(repoPath)) {
+    if (req.useWorktree) {
+      if (!fs.existsSync(repoPath)) {
+        const errMsg = `隔离工作树创建失败：项目目录不存在（${repoPath}），已中止派单。`;
+        const failMsg = this.store.addMessage({
+          projectId: project.id,
+          sessionId: effectiveSessionId,
+          source: 'cli',
+          agentId: req.agentId,
+          model,
+          role: 'output',
+          title: `${def?.name || req.agentId} · 隔离派单已中止`,
+          content: errMsg,
+          status: 'error',
+          taskId
+        });
+        this.onUiUpdate('message:added', failMsg);
+        const failInfo: RunningTaskInfo = {
+          taskId,
+          projectId: project.id,
+          agentId: req.agentId,
+          model,
+          messageId: failMsg.id,
+          status: 'error',
+          output: errMsg,
+          cwd: repoPath,
+          prompt: req.prompt,
+          startedAt: new Date().toISOString(),
+          finishedAt: new Date().toISOString()
+        };
+        this.tasks.set(taskId, failInfo);
+        this.onUiUpdate('task:finished', failInfo);
+        return failInfo;
+      }
       const wt = await this.prepareWorktree(repoPath, req.agentId, taskId);
+      if (!wt.ok) {
+        const errMsg = `隔离工作树创建失败，已中止派单以保护原目录（未执行任何修改）：${wt.error}`;
+        const failMsg = this.store.addMessage({
+          projectId: project.id,
+          sessionId: effectiveSessionId,
+          source: 'cli',
+          agentId: req.agentId,
+          model,
+          role: 'output',
+          title: `${def?.name || req.agentId} · Worktree 隔离失败`,
+          content: errMsg,
+          status: 'error',
+          taskId
+        });
+        this.onUiUpdate('message:added', failMsg);
+        const failInfo: RunningTaskInfo = {
+          taskId,
+          projectId: project.id,
+          agentId: req.agentId,
+          model,
+          messageId: failMsg.id,
+          status: 'error',
+          output: errMsg,
+          cwd: repoPath,
+          prompt: req.prompt,
+          startedAt: new Date().toISOString(),
+          finishedAt: new Date().toISOString()
+        };
+        this.tasks.set(taskId, failInfo);
+        this.onUiUpdate('task:finished', failInfo);
+        return failInfo;
+      }
       cwd = wt.cwd;
       worktreeBranch = wt.branch;
       worktreePath = wt.worktreePath;

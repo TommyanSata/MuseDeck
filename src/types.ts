@@ -866,3 +866,229 @@ export interface WhatsNewInfo {
   title: string;
   highlights: string[];
 }
+
+export type ResumeCapability = 'native' | 'history' | 'brief_only';
+
+export interface GitDirectorySnapshot {
+  isGitRepo: boolean;
+  branch: string;
+  headCommit: string;
+  dirtyCount: number;
+  untrackedCount: number;
+  hasConflicts: boolean;
+  changedFiles: string[];
+  recentCommits: Array<{ hash: string; date: string; subject: string }>;
+}
+
+export interface ExternalProjectCandidate {
+  key: string;
+  repoPath: string;
+  projectName: string;
+  providers: Array<{
+    cliId: string;
+    label: string;
+    sessionCount: number;
+    messageCount: number;
+    resumeCapability: ResumeCapability;
+  }>;
+  totalSessions: number;
+  totalMessages: number;
+  latestUpdatedAt: string;
+  git: GitDirectorySnapshot;
+  sessions: Array<
+    ScannedLocalSession & {
+      providerLabel?: string;
+      resumeCapability?: ResumeCapability;
+      resumeSupported?: boolean;
+      artifactPaths?: string[];
+    }
+  >;
+}
+
+export interface LocalProjectInspection {
+  repoPath: string;
+  projectName: string;
+  techStack: string[];
+  readmeSnippet: string;
+  manifestSummary: string;
+  git: GitDirectorySnapshot;
+  sessions: Array<
+    ScannedLocalSession & {
+      providerLabel?: string;
+      resumeCapability?: ResumeCapability;
+      resumeSupported?: boolean;
+      artifactPaths?: string[];
+    }
+  >;
+}
+
+export type ProjectBrainDocKey =
+  | 'overview'
+  | 'requirements'
+  | 'architecture'
+  | 'conventions'
+  | 'decisions'
+  | 'knownIssues'
+  | 'progress'
+  | 'todos'
+  | 'apiSchema';
+
+export interface ProjectBrainDocMeta {
+  key: ProjectBrainDocKey;
+  title: string;
+  fileName: string;
+  description: string;
+}
+
+export type ProjectTakeoverMode =
+  | 'readonly'
+  | 'original_resume'
+  | 'multi_cli'
+  | 'department_lead'
+  | 'full_managed';
+
+export type GovernanceRole = 'boss' | 'muse' | 'dept_lead' | 'employee';
+
+export interface RolePermissionPolicy {
+  canImportExternal: boolean;
+  canReadFullHistory: boolean;
+  canModifyCode: boolean;
+  canReviewCode: boolean;
+  canMergeMain: boolean;
+  canRelease: boolean;
+}
+
+export interface ProjectSessionBinding {
+  id: string;
+  projectId: string;
+  memberId?: string;
+  provider: string;
+  providerLabel: string;
+  environmentId: string;
+  externalSessionId: string;
+  filePath: string;
+  workspacePath: string;
+  title: string;
+  purpose: string;
+  isPrimary: boolean;
+  messageCount: number;
+  importedMessageCount: number;
+  syncCursor: number;
+  lastSyncedAt: string;
+  resumeSupported: boolean;
+  resumeCapability: ResumeCapability;
+  summary: string;
+  artifactPaths?: string[];
+  origin: 'external' | 'musedeck';
+}
+
+export interface ProjectApprovalRecord {
+  id: string;
+  kind: 'onboard' | 'takeover_mode' | 'team_confirm' | 'quota_transfer' | 'external_sync';
+  summary: string;
+  actor: string;
+  decision: 'approved' | 'rejected';
+  createdAt: string;
+}
+
+export interface ProjectReviewRecord {
+  id: string;
+  taskId: string;
+  memberId?: string;
+  memberName: string;
+  cliId?: string;
+  summary: string;
+  changedFiles: string[];
+  diffStat?: string;
+  status: 'pending_review' | 'accepted' | 'rejected';
+  reviewedBy?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
+  createdAt: string;
+}
+
+export interface ProjectHandoffRecord {
+  id: string;
+  kind: 'onboarding' | 'cross_cli' | 'external_sync' | 'quota_transfer' | 'manual';
+  title: string;
+  fromActor: string;
+  toActor: string;
+  summary: string;
+  details: string;
+  createdAt: string;
+}
+
+export interface ProjectGovernance {
+  takeoverMode: ProjectTakeoverMode;
+  leadMemberId?: string;
+  leadDepartmentId?: string;
+  redactSecretsOnImport: boolean;
+  autoSyncExternal: boolean;
+  requireWorktreeForParallel: boolean;
+  permissions: Record<GovernanceRole, RolePermissionPolicy>;
+  approvals: ProjectApprovalRecord[];
+  reviews: ProjectReviewRecord[];
+}
+
+export type WorkspaceStatusState =
+  | 'idle'
+  | 'external_changes'
+  | 'musedeck_busy'
+  | 'parallel_worktrees'
+  | 'conflict';
+
+export interface WorkspaceStatusInfo {
+  state: WorkspaceStatusState;
+  label: string;
+  detail: string;
+  branch: string;
+  headCommit: string;
+  dirtyCount: number;
+  untrackedCount: number;
+  activeTasks: number;
+  worktreeTasks: number;
+}
+
+export interface ExternalProgressDelta {
+  hasChanges: boolean;
+  checkedAt: string;
+  updatedSessions: Array<{
+    bindingId: string;
+    provider: string;
+    providerLabel: string;
+    title: string;
+    previousCount: number;
+    latestCount: number;
+    newMessages: number;
+  }>;
+  newSessions: ScannedLocalSession[];
+  newArtifacts: string[];
+  gitNewCommits: Array<{ hash: string; date: string; subject: string }>;
+  gitDirtyCount: number;
+  gitUntrackedCount: number;
+  gitChangedFiles: string[];
+}
+
+export interface ProjectBrainMeta {
+  version: number;
+  projectId: string;
+  projectName: string;
+  repoPath: string;
+  techStack: string[];
+  lastKnownHeadCommit: string;
+  lastKnownBranch: string;
+  lastSyncedAt: string;
+  createdAt: string;
+  updatedAt: string;
+  governance: ProjectGovernance;
+  sessionBindings: ProjectSessionBinding[];
+  ownedSessionIds: string[];
+  handoffs: ProjectHandoffRecord[];
+}
+
+export interface ProjectBrainSnapshot {
+  meta: ProjectBrainMeta;
+  docs: Record<ProjectBrainDocKey, string>;
+  docMetas: ProjectBrainDocMeta[];
+  workspaceStatus: WorkspaceStatusInfo;
+}

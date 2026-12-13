@@ -24,6 +24,12 @@ function fixture(t, name) {
     }
     if (id === 'electron') return { app };
     if (id === './cliScanner') return { CLI_REGISTRY: [] };
+    if (id === './appUpdater') {
+      return {
+        checkMobileAppUpdate: async () => ({ ok: false, latestVersion: 'test', hasUpdate: false, highlights: [] }),
+        fetchTrustedMobileApk: async () => ({ ok: false, error: 'stub' })
+      };
+    }
     return require(id);
   }, exports);
   return { dir, ...exports };

@@ -2,7 +2,7 @@ import fs from 'fs';
 import http from 'http';
 import os from 'os';
 import path from 'path';
-import { app, session } from 'electron';
+import { app, net, session } from 'electron';
 import { URL } from 'url';
 import { BenchmarkManager } from './benchmarkManager';
 import { detectMuseChromeExtension, LocalBrowserController } from './browserAutoPilot';
@@ -703,6 +703,18 @@ export class ControlServer {
 
     // Public interactive HTML Space viewer (protected by per-space unguessable key ?k=...)
     const expectedToken = this.store.getState().controlApi.token;
+    const extractMobileAuthToken = (): string => {
+      const mtokenParam = parsed.searchParams.get('mtoken') || '';
+      if (mtokenParam && this.mobileHub.allowsMobileToken(mtokenParam)) return mtokenParam;
+      const authHdr = String(req.headers.authorization || '');
+      const bearer = authHdr.startsWith('Bearer ') ? authHdr.slice(7).trim() : '';
+      if (bearer && this.mobileHub.allowsMobileToken(bearer)) return bearer;
+      const cookieHdr = String(req.headers.cookie || '');
+      const match = cookieHdr.match(/(?:^|;\s*)musedeck_mobile=([^;]+)/);
+      const cookieTok = match ? decodeURIComponent(match[1]) : '';
+      if (cookieTok && this.mobileHub.allowsMobileToken(cookieTok)) return cookieTok;
+      return '';
+    };
     if (req.method === 'GET' && pathname.startsWith('/s/')) {
       const rest = pathname.slice(3).replace(/^\/+/, '');
       const parts = rest.split('/');
@@ -710,7 +722,7 @@ export class ControlServer {
       const sub = parts[1] || '';
       const keyParam = parsed.searchParams.get('k') || '';
       const tokenParam = parsed.searchParams.get('token') || '';
-      const bypass = tokenParam === expectedToken;
+      const bypass = tokenParam === expectedToken || Boolean(extractMobileAuthToken());
 
       if (!this.spaces || !spaceId) {
         res.writeHead(404);
@@ -753,11 +765,7 @@ export class ControlServer {
       const podId = decodeURIComponent(rawId || '');
       const keyParam = parsed.searchParams.get('k') || '';
       const tokenParam = parsed.searchParams.get('token') || '';
-      const cookieHeader = String(req.headers.cookie || '');
-      const mobileCookieMatch = cookieHeader.match(/(?:^|;\s*)musedeck_mobile=([^;]+)/);
-      const mobileCookieToken = mobileCookieMatch ? decodeURIComponent(mobileCookieMatch[1]) : '';
-      const hasValidMobileCookie = this.mobileHub.allowsMobileToken(mobileCookieToken);
-      const bypass = tokenParam === expectedToken || hasValidMobileCookie;
+      const bypass = tokenParam === expectedToken || Boolean(extractMobileAuthToken());
 
       if (!this.podcasts || !podId) {
         res.writeHead(404);
@@ -838,11 +846,8 @@ export class ControlServer {
     if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/api/v1/muse-media') {
       const tokenParam = parsed.searchParams.get('token') || '';
       const targetUrl = parsed.searchParams.get('url') || '';
-      const cookieHeader = String(req.headers.cookie || '');
-      const mobileCookieMatch = cookieHeader.match(/(?:^|;\s*)musedeck_mobile=([^;]+)/);
-      const mobileCookieToken = mobileCookieMatch ? decodeURIComponent(mobileCookieMatch[1]) : '';
-      const hasValidMobileCookie = this.mobileHub.allowsMobileToken(mobileCookieToken);
-      if ((tokenParam !== expectedToken && !hasValidMobileCookie) || !/^https?:\/\//i.test(targetUrl)) {
+      const hasValidMobileAuth = Boolean(extractMobileAuthToken());
+      if ((tokenParam !== expectedToken && !hasValidMobileAuth) || !/^https?:\/\//i.test(targetUrl)) {
         res.writeHead(403);
         res.end('Forbidden');
         return;
@@ -850,8 +855,41 @@ export class ControlServer {
       try {
         const museSession = session.fromPartition('persist:fmc-muse');
         const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : '';
-        const fetchOpts: RequestInit = rangeHeader ? { headers: { Range: rangeHeader } } : {};
-        const upstream = await museSession.fetch(targetUrl, fetchOpts);
+        const baseHeaders: Record<string, string> = {};
+        if (rangeHeader) baseHeaders.Range = rangeHeader;
+        let upstream = await museSession.fetch(
+          targetUrl,
+          Object.keys(baseHeaders).length > 0 ? { headers: baseHeaders } : {}
+        );
+        if (!upstream.ok && upstream.status !== 206) {
+          // Retry once with explicit Muse referer (needed by certain Meta CDN / hotlink-protected assets)
+          try {
+            const retryHeaders: Record<string, string> = {
+              ...baseHeaders,
+              Referer: 'https://muse.meta.ai/'
+            };
+            const retryResp = await museSession.fetch(targetUrl, { headers: retryHeaders });
+            if (retryResp.ok || retryResp.status === 206) {
+              upstream = retryResp;
+            }
+          } catch {
+            // keep original upstream response
+          }
+        }
+        if (!upstream.ok && upstream.status !== 206 && net?.fetch) {
+          // Fallback for public non-Meta images that reject partition cookies
+          try {
+            const pubResp = await net.fetch(
+              targetUrl,
+              Object.keys(baseHeaders).length > 0 ? { headers: baseHeaders } : {}
+            );
+            if (pubResp.ok || pubResp.status === 206) {
+              upstream = pubResp;
+            }
+          } catch {
+            // keep original upstream response
+          }
+        }
         if (!upstream.ok && upstream.status !== 206) {
           res.writeHead(upstream.status);
           res.end();

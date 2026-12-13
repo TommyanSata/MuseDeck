@@ -7,6 +7,7 @@ import zlib from 'zlib';
 import { app } from 'electron';
 import QRCode from 'qrcode';
 import { URL } from 'url';
+import { checkMobileAppUpdate, fetchTrustedMobileApk } from './appUpdater';
 import { CheckpointManager } from './checkpointManager';
 import { CLI_REGISTRY } from './cliScanner';
 import { GroupOrgManager } from './groupOrgManager';
@@ -140,6 +141,38 @@ export function sendCompressed(
   headers['Content-Length'] = String(buf.byteLength);
   res.writeHead(status, headers);
   res.end(buf);
+}
+
+export function sanitizeMediaUrlForMobile(rawUrl: string): string {
+  const s = (rawUrl || '').trim();
+  if (!s) return s;
+  if (s.startsWith('data:') || s.startsWith('blob:')) return s;
+  const localAssetMatch = s.match(/^https?:\/\/(?:127\.0\.0\.1|localhost):\d+(\/(?:p|s)\/.+)$/i);
+  if (localAssetMatch) return localAssetMatch[1];
+  const localMediaMatch = s.match(/^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\/api\/v1\/muse-media\?(.*)$/i);
+  if (localMediaMatch) {
+    try {
+      const sp = new URLSearchParams(localMediaMatch[1]);
+      const target = sp.get('url');
+      return target ? `/api/v1/muse-media?url=${encodeURIComponent(target)}` : '';
+    } catch {
+      return '';
+    }
+  }
+  if (s.startsWith('/api/v1/muse-media?')) {
+    try {
+      const sp = new URLSearchParams(s.slice('/api/v1/muse-media?'.length));
+      const target = sp.get('url');
+      return target ? `/api/v1/muse-media?url=${encodeURIComponent(target)}` : s;
+    } catch {
+      return s;
+    }
+  }
+  if (s.startsWith('/p/') || s.startsWith('/s/') || s.startsWith('/m/')) return s;
+  if (/^https?:\/\//i.test(s)) {
+    return `/api/v1/muse-media?url=${encodeURIComponent(s)}`;
+  }
+  return s;
 }
 
 export function detectLanIps(): string[] {
@@ -313,7 +346,7 @@ export class MobileHub {
       orgDecisionMode: st.orgDecisionMode || 'smart',
       autonomousThinkingEnabled: st.workflow?.autonomousThinkingEnabled !== false,
       availableClis: [...builtinClis, ...customClis],
-      museAvatarUrl: st.muse?.avatarUrl || '',
+      museAvatarUrl: sanitizeMediaUrlForMobile(st.muse?.avatarUrl || ''),
       museAvatarKind: st.muse?.avatarKind || 'image',
       systemHealth: this.hooks?.getSystemHealth?.() || null
     };
@@ -549,9 +582,17 @@ export class MobileHub {
     const st = this.store.getState();
     const authHeader = String(req.headers.authorization || '');
     const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    const queryToken = req.method === 'GET' && parsed.pathname === '/api/mobile/stream'
-      ? parsed.searchParams.get('mtoken') || '' : '';
-    const token = bearer || queryToken;
+    const allowsQueryToken =
+      req.method === 'GET' &&
+      (parsed.pathname === '/api/mobile/stream' || parsed.pathname === '/api/mobile/app-update/download');
+    const queryToken = allowsQueryToken ? parsed.searchParams.get('mtoken') || '' : '';
+    const cookieHeader = String(req.headers.cookie || '');
+    const cookieMatch =
+      parsed.pathname === '/api/mobile/app-update/download'
+        ? cookieHeader.match(/(?:^|;\s*)musedeck_mobile=([^;]+)/)
+        : null;
+    const cookieToken = cookieMatch ? decodeURIComponent(cookieMatch[1]) : '';
+    const token = bearer || queryToken || cookieToken;
     if (!this.allowsMobileToken(token)) return { ok: false, deviceId: '', deviceName: '' };
 
     const devices = st.mobile?.pairedDevices || [];
@@ -1065,6 +1106,13 @@ self.addEventListener('fetch', (event) => {
       this.sendMobileJson(req, res, 200, {
         ok: true,
         deviceName: auth.deviceName,
+        desktopVersion: (() => {
+          try {
+            return app?.getVersion?.() || '';
+          } catch {
+            return '';
+          }
+        })(),
         serverTime: new Date().toISOString(),
         messages: (chatRes.messages || []).slice(-80),
         hasPendingPermission: chatRes.hasPendingPermission || museLive.hasPendingPermission,
@@ -1778,6 +1826,186 @@ self.addEventListener('fetch', (event) => {
       }
       const resRev = await this.checkpoints.revertCheckpoint(taskId);
       this.sendMobileJson(req, res, 200, resRev);
+      return true;
+    }
+
+    // 15. Mobile App Version Update Check & Desktop-Proxied APK Download (zero phone VPN required!)
+    if (pathname === '/api/mobile/app-update' && req.method === 'GET') {
+      const rawPlatform = (parsed.searchParams.get('platform') || 'web').toLowerCase();
+      const platform: 'android' | 'ios' | 'web' =
+        rawPlatform === 'android' ? 'android' : rawPlatform === 'ios' ? 'ios' : 'web';
+      const desktopVersion = (() => {
+        try {
+          return app?.getVersion?.() || '0.0.0';
+        } catch {
+          return '0.0.0';
+        }
+      })();
+      const clientVersion = (parsed.searchParams.get('version') || desktopVersion).trim();
+      const force = parsed.searchParams.get('force') === '1';
+      const result = await checkMobileAppUpdate({
+        clientVersion,
+        platform,
+        desktopVersion,
+        force
+      });
+      this.sendMobileJson(req, res, 200, {
+        ...result,
+        proxyApkPath: `/api/mobile/app-update/download?version=${encodeURIComponent(result.latestVersion)}`
+      });
+      return true;
+    }
+
+    if (pathname === '/api/mobile/app-update/download' && (req.method === 'GET' || req.method === 'HEAD')) {
+      const version = (parsed.searchParams.get('version') || '').trim();
+      const fetched = await fetchTrustedMobileApk(version);
+      if (!fetched.ok || !fetched.response) {
+        this.sendMobileJson(req, res, 502, {
+          ok: false,
+          error: fetched.error || '无法从 GitHub 拉取安装包'
+        });
+        return true;
+      }
+      const upstream = fetched.response;
+      const contentLen = upstream.headers.get('content-length');
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/vnd.android.package-archive',
+        'Content-Disposition': `attachment; filename="${fetched.fileName || `MuseDeck-${version}-Android.apk`}"`,
+        'Cache-Control': 'no-store',
+        'Access-Control-Allow-Origin': '*'
+      };
+      if (contentLen && /^\d+$/.test(contentLen)) {
+        headers['Content-Length'] = contentLen;
+      }
+      res.writeHead(200, headers);
+      if (req.method === 'HEAD') {
+        res.end();
+        return true;
+      }
+      if (upstream.body) {
+        const reader = upstream.body.getReader();
+        let aborted = false;
+        req.on('close', () => {
+          aborted = true;
+          void reader.cancel().catch(() => {});
+        });
+        try {
+          while (!aborted) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value && value.byteLength > 0) {
+              const okWrite = res.write(Buffer.from(value));
+              if (!okWrite) {
+                await new Promise<void>((resolve) => res.once('drain', resolve));
+              }
+            }
+          }
+        } catch {
+          // stream interrupted by client or upstream
+        } finally {
+          if (!res.writableEnded) res.end();
+        }
+      } else {
+        const buf = Buffer.from(await upstream.arrayBuffer());
+        res.end(buf);
+      }
+      return true;
+    }
+
+    // 16. Project Brain (Full Knowledge Base, External Delta Sync, Governance & Review)
+    if (pathname === '/api/mobile/brain' && req.method === 'GET') {
+      const brain = this.groupOrg?.getProjectBrain();
+      const projectId = (parsed.searchParams.get('projectId') || '').trim();
+      if (!brain || !projectId) {
+        this.sendMobileJson(req, res, 404, { ok: false, error: '项目知识库未就绪' });
+        return true;
+      }
+      const st = this.store.getState();
+      const proj = (st.projects || []).find((p) => p.id === projectId);
+      const grp = (st.orgGroups || []).find((g) => g.projectId === projectId || g.id === projectId);
+      const target = proj || (grp ? { id: grp.projectId || projectId, name: grp.name, repoPath: grp.repoPath } : null);
+      if (!target) {
+        this.sendMobileJson(req, res, 404, { ok: false, error: '未找到对应项目' });
+        return true;
+      }
+      const snap = brain.getSnapshot(target);
+      this.sendMobileJson(req, res, 200, { ok: true, brain: snap });
+      return true;
+    }
+
+    if (pathname === '/api/mobile/brain/delta' && req.method === 'GET') {
+      const brain = this.groupOrg?.getProjectBrain();
+      const projectId = (parsed.searchParams.get('projectId') || '').trim();
+      if (!brain || !projectId) {
+        this.sendMobileJson(req, res, 404, { ok: false, error: '项目知识库未就绪' });
+        return true;
+      }
+      const st = this.store.getState();
+      const proj = (st.projects || []).find((p) => p.id === projectId);
+      const grp = (st.orgGroups || []).find((g) => g.projectId === projectId || g.id === projectId);
+      const target = proj || (grp ? { id: grp.projectId || projectId, name: grp.name, repoPath: grp.repoPath } : null);
+      if (!target) {
+        this.sendMobileJson(req, res, 404, { ok: false, error: '未找到对应项目' });
+        return true;
+      }
+      const delta = brain.detectExternalDelta(target);
+      this.sendMobileJson(req, res, 200, { ok: true, delta });
+      return true;
+    }
+
+    if (pathname === '/api/mobile/brain/sync' && req.method === 'POST') {
+      const brain = this.groupOrg?.getProjectBrain();
+      const body = await this.readJsonBody(req);
+      const projectId = String(body.projectId || '').trim();
+      if (!brain || !projectId) {
+        this.sendMobileJson(req, res, 400, { ok: false, error: '缺少 projectId 或知识库未就绪' });
+        return true;
+      }
+      const st = this.store.getState();
+      const proj = (st.projects || []).find((p) => p.id === projectId);
+      const grp = (st.orgGroups || []).find((g) => g.projectId === projectId || g.id === projectId);
+      const target = proj || (grp ? { id: grp.projectId || projectId, name: grp.name, repoPath: grp.repoPath } : null);
+      if (!target) {
+        this.sendMobileJson(req, res, 404, { ok: false, error: '未找到对应项目' });
+        return true;
+      }
+      const result = brain.syncExternalDelta(target, { includeNewSessions: body.includeNewSessions !== false });
+      this.sendMobileJson(req, res, 200, { ok: true, ...result });
+      return true;
+    }
+
+    if (pathname === '/api/mobile/brain/doc' && req.method === 'POST') {
+      const brain = this.groupOrg?.getProjectBrain();
+      const body = await this.readJsonBody(req);
+      const projectId = String(body.projectId || '').trim();
+      const key = String(body.key || '').trim() as import('./projectBrain').ProjectBrainDocKey;
+      const content = String(body.content ?? '');
+      if (!brain || !projectId || !key) {
+        this.sendMobileJson(req, res, 400, { ok: false, error: '参数不完整' });
+        return true;
+      }
+      const st = this.store.getState();
+      const proj = (st.projects || []).find((p) => p.id === projectId) || { id: projectId, name: '项目', repoPath: '' };
+      const snap = brain.updateDoc(proj, key, content);
+      this.sendMobileJson(req, res, 200, { ok: true, brain: snap });
+      return true;
+    }
+
+    if (pathname === '/api/mobile/brain/review' && req.method === 'POST') {
+      const brain = this.groupOrg?.getProjectBrain();
+      const body = await this.readJsonBody(req);
+      const projectId = String(body.projectId || '').trim();
+      const reviewId = String(body.reviewId || '').trim();
+      const decision = body.decision === 'rejected' ? 'rejected' : 'accepted';
+      const note = typeof body.note === 'string' ? body.note : undefined;
+      if (!brain || !projectId || !reviewId) {
+        this.sendMobileJson(req, res, 400, { ok: false, error: '参数不完整' });
+        return true;
+      }
+      const st = this.store.getState();
+      const proj = (st.projects || []).find((p) => p.id === projectId) || { id: projectId, name: '项目', repoPath: '' };
+      const snap = brain.reviewTaskRecord(proj, reviewId, decision, '老板（手机端）', note);
+      this.sendMobileJson(req, res, 200, { ok: true, brain: snap });
       return true;
     }
 

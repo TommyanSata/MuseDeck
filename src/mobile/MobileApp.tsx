@@ -61,12 +61,36 @@ import { MobileQrScannerModal } from './MobileQrScannerModal';
 import { MobileRosterCard } from './MobileRosterCard';
 import { SwipeBackIndicator, useSwipeBack } from './useSwipeBack';
 import {
+  AndroidApkUpdateProgress,
+  MobileAppUpdateInfo,
   MobileBootstrapData,
   MobileOrgPatch,
   MobilePodcastItem,
   MobileSpaceItem,
   MobileTab
 } from './types';
+
+declare const __MUSEDECK_APP_VERSION__: string | undefined;
+
+interface AndroidUpdaterBridge {
+  isAvailable?: () => boolean;
+  getAppVersion?: () => string;
+  canRequestPackageInstalls?: () => boolean;
+  openInstallPermissionSettings?: () => void;
+  installPendingApk?: () => boolean;
+  cancelDownload?: () => void;
+  downloadAndInstall?: (primaryUrl: string, authToken: string, version: string, fallbackUrl: string) => void;
+}
+
+function getAndroidUpdaterBridge(): AndroidUpdaterBridge | null {
+  const w = window as unknown as { MuseDeckAndroidUpdater?: AndroidUpdaterBridge };
+  return w.MuseDeckAndroidUpdater?.isAvailable?.() ? w.MuseDeckAndroidUpdater : null;
+}
+
+function formatBytesMb(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0.0 MB';
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 function emptyBootstrap(): MobileBootstrapData {
     return {
@@ -389,6 +413,20 @@ export const MobileApp: React.FC = () => {
   const [showPwaGuide, setShowPwaGuide] = useState(false);
   const [showQrScanner, setShowQrScanner] = useState(false);
   const [showTopPlusMenu, setShowTopPlusMenu] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<MobileAppUpdateInfo | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
+  const [apkProgress, setApkProgress] = useState<AndroidApkUpdateProgress>({
+    stage: 'idle',
+    percent: 0,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    message: ''
+  });
+  const [museAvatarBroken, setMuseAvatarBroken] = useState(false);
+  const [failedImgKeys, setFailedImgKeys] = useState<Record<string, boolean>>({});
+  const [imgRetrySeed, setImgRetrySeed] = useState<Record<string, number>>({});
+  const lastAutoCheckedKeyRef = useRef('');
   const [orgHasSubView, setOrgHasSubView] = useState(false);
   const [orgInDetail, setOrgInDetail] = useState(false);
   const orgBackHandlerRef = useRef<(() => boolean) | null>(null);
@@ -414,6 +452,81 @@ export const MobileApp: React.FC = () => {
     return `${base}${relPath.startsWith('/') ? relPath : `/${relPath}`}`;
   }, []);
 
+  // Media URL resolver for <img>/<video>/<audio>/<iframe>:
+  // 1) Rewrites legacy desktop 127.0.0.1/localhost URLs & external Meta CDN URLs into desktop-proxied paths;
+  // 2) Prepends serverBase on native Capacitor;
+  // 3) Appends mtoken so cross-origin native WebView media requests pass authentication!
+  const resolveMediaUrl = useCallback(
+    (rawPath: string): string => {
+      const trimmed = (rawPath || '').trim();
+      if (!trimmed) return '';
+      if (trimmed.startsWith('data:') || trimmed.startsWith('blob:')) return trimmed;
+
+      let normalized = trimmed;
+      const localMediaMatch = normalized.match(
+        /^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\/api\/v1\/muse-media\?(.*)$/i
+      );
+      if (localMediaMatch) {
+        try {
+          const sp = new URLSearchParams(localMediaMatch[1]);
+          const target = sp.get('url');
+          normalized = target ? `/api/v1/muse-media?url=${encodeURIComponent(target)}` : '';
+        } catch {
+          normalized = '';
+        }
+      } else {
+        const localAssetMatch = normalized.match(/^https?:\/\/(?:127\.0\.0\.1|localhost):\d+(\/(?:p|s)\/.+)$/i);
+        if (localAssetMatch) {
+          normalized = localAssetMatch[1];
+        } else if (/^https?:\/\//i.test(normalized)) {
+          const base = serverBaseRef.current;
+          const alreadyOnHost =
+            (base && normalized.startsWith(base)) ||
+            (!base && normalized.startsWith(window.location.origin));
+          if (!alreadyOnHost) {
+            normalized = `/api/v1/muse-media?url=${encodeURIComponent(normalized)}`;
+          }
+        }
+      }
+      if (!normalized) return '';
+
+      let full = resolveUrl(normalized);
+      const tok = tokenRef.current;
+      if (
+        tok &&
+        /\/(?:api\/v1\/muse-media|p\/|s\/)/i.test(full) &&
+        !/[?&]mtoken=/.test(full)
+      ) {
+        full += `${full.includes('?') ? '&' : '?'}mtoken=${encodeURIComponent(tok)}`;
+      }
+      return full;
+    },
+    [resolveUrl]
+  );
+
+  const isIosDevice = useMemo(() => /iPhone|iPad|iPod/i.test(navigator.userAgent), []);
+  const mobilePlatform: 'android' | 'ios' | 'web' = useMemo(() => {
+    if (!isNativeShell) return 'web';
+    const capPlat = Capacitor.getPlatform();
+    if (capPlat === 'android' || Boolean(getAndroidUpdaterBridge())) return 'android';
+    if (capPlat === 'ios' || isIosDevice) return 'ios';
+    return 'web';
+  }, [isNativeShell, isIosDevice]);
+
+  const currentAppVersion = useMemo(() => {
+    const nativeVer = getAndroidUpdaterBridge()?.getAppVersion?.()?.trim();
+    if (nativeVer) return nativeVer;
+    return (typeof __MUSEDECK_APP_VERSION__ === 'string' && __MUSEDECK_APP_VERSION__) || '1.3.1';
+  }, []);
+
+  const resolvedMuseAvatarUrl = useMemo(() => {
+    return resolveMediaUrl(data.museAvatarUrl || '');
+  }, [data.museAvatarUrl, resolveMediaUrl, token, serverBase]);
+
+  useEffect(() => {
+    setMuseAvatarBroken(false);
+  }, [resolvedMuseAvatarUrl, data.museAvatarKind]);
+
   const isLanNow = useMemo(() => {
     try {
       const host = serverBase ? new URL(serverBase).hostname : window.location.hostname;
@@ -429,7 +542,6 @@ export const MobileApp: React.FC = () => {
       window.matchMedia?.('(display-mode: standalone)').matches
     );
   }, []);
-  const isIosDevice = useMemo(() => /iPhone|iPad|iPod/i.test(navigator.userAgent), []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -561,6 +673,113 @@ export const MobileApp: React.FC = () => {
     },
     [apiFetch, persistCache]
   );
+
+  const checkAppUpdate = useCallback(
+    async (manual = false) => {
+      if (!tokenRef.current) return;
+      setCheckingUpdate(true);
+      try {
+        const res = await apiFetch<MobileAppUpdateInfo>(
+          `/api/mobile/app-update?platform=${encodeURIComponent(mobilePlatform)}&version=${encodeURIComponent(
+            currentAppVersion
+          )}${manual ? '&force=1' : ''}`
+        );
+        if (res && typeof res.latestVersion === 'string') {
+          setUpdateInfo(res);
+          if (manual) {
+            if (!res.ok) {
+              showToast(res.error || '检查更新失败，请稍后重试');
+            } else if (res.hasUpdate) {
+              setShowUpdateModal(true);
+            } else {
+              showToast(`当前已是最新版本 v${res.latestVersion}`);
+            }
+          } else if (res.ok && res.hasUpdate) {
+            // Auto-prompt on native app load when a newer mobile build is published
+            if (mobilePlatform !== 'web') {
+              setShowUpdateModal(true);
+            } else {
+              showToast(`发现新版本 v${res.latestVersion}，可在「我的」查看更新`);
+            }
+          }
+        } else if (manual) {
+          showToast(res?.error || '检查更新失败，请确认电脑端网络连接');
+        }
+      } catch {
+        if (manual) showToast('检查更新失败，请稍后重试');
+      } finally {
+        setCheckingUpdate(false);
+      }
+    },
+    [apiFetch, currentAppVersion, mobilePlatform, showToast]
+  );
+
+  // Auto-check version update on every load once paired token is ready
+  useEffect(() => {
+    if (!token) {
+      lastAutoCheckedKeyRef.current = '';
+      return;
+    }
+    const key = `${serverBase || 'same-origin'}::${token}`;
+    if (lastAutoCheckedKeyRef.current === key) return;
+    lastAutoCheckedKeyRef.current = key;
+    void checkAppUpdate(false);
+  }, [token, serverBase, checkAppUpdate]);
+
+  // Listen to Android native APK downloader/installer progress events
+  useEffect(() => {
+    const onApkProgress = (ev: Event) => {
+      const detail = (ev as CustomEvent<AndroidApkUpdateProgress>).detail;
+      if (!detail || !detail.stage) return;
+      setApkProgress({
+        stage: detail.stage,
+        percent: typeof detail.percent === 'number' ? detail.percent : 0,
+        downloadedBytes: typeof detail.downloadedBytes === 'number' ? detail.downloadedBytes : 0,
+        totalBytes: typeof detail.totalBytes === 'number' ? detail.totalBytes : 0,
+        message: detail.message || ''
+      });
+      if (detail.stage === 'installing') {
+        showToast('已唤起系统安装器，请点击更新覆盖安装');
+      } else if (detail.stage === 'need_permission') {
+        showToast('请开启允许安装未知应用，返回后将自动继续');
+      } else if (detail.stage === 'cancelled') {
+        showToast('已取消下载更新');
+      } else if (detail.stage === 'error' && detail.message) {
+        showToast(detail.message);
+      }
+    };
+    window.addEventListener('musedeck:apk-update-progress', onApkProgress);
+    return () => window.removeEventListener('musedeck:apk-update-progress', onApkProgress);
+  }, [showToast]);
+
+  const handleStartNativeAndroidUpdate = useCallback(() => {
+    if (!updateInfo) return;
+    const bridge = getAndroidUpdaterBridge();
+    const proxyUrl = resolveUrl(
+      updateInfo.proxyApkPath || `/api/mobile/app-update/download?version=${encodeURIComponent(updateInfo.latestVersion)}`
+    );
+    if (bridge?.downloadAndInstall) {
+      setApkProgress({
+        stage: 'downloading',
+        percent: 0,
+        downloadedBytes: 0,
+        totalBytes: updateInfo.androidApkSize || 0,
+        message: '正在通过电脑端安全代理高速拉取安装包...'
+      });
+      bridge.downloadAndInstall(
+        proxyUrl,
+        tokenRef.current || '',
+        updateInfo.latestVersion,
+        updateInfo.androidApkUrl || ''
+      );
+      return;
+    }
+    // Browser / fallback direct download via desktop proxy (with mtoken)
+    const fallbackDownload = `${proxyUrl}${proxyUrl.includes('?') ? '&' : '?'}mtoken=${encodeURIComponent(
+      tokenRef.current || ''
+    )}`;
+    window.open(fallbackDownload, '_blank', 'noopener,noreferrer');
+  }, [resolveUrl, updateInfo]);
 
   // Handle #pair=<code> or #resume=<token> hash on first load
   useEffect(() => {
@@ -805,6 +1024,8 @@ export const MobileApp: React.FC = () => {
               ...(patch.autonomousThinkingEnabled !== undefined
                 ? { autonomousThinkingEnabled: patch.autonomousThinkingEnabled }
                 : {}),
+              ...(patch.museAvatarUrl !== undefined ? { museAvatarUrl: patch.museAvatarUrl } : {}),
+              ...(patch.museAvatarKind !== undefined ? { museAvatarKind: patch.museAvatarKind } : {}),
               ...(patch.systemHealth !== undefined ? { systemHealth: patch.systemHealth } : {})
             };
             persistCache(next);
@@ -1289,6 +1510,10 @@ export const MobileApp: React.FC = () => {
   const handleBackNavigation = useCallback((): boolean => {
     if(photo){setPhoto('');return true}
     if(selection){selectText('');return true}
+    if (showUpdateModal) {
+      setShowUpdateModal(false);
+      return true;
+    }
     if (showQrScanner) {
       setShowQrScanner(false);
       return true;
@@ -1318,13 +1543,14 @@ export const MobileApp: React.FC = () => {
       return true;
     }
     return false;
-  }, [photo,selection,showQrScanner, showTopPlusMenu, token, showPwaGuide, activeSpace, activeDoc, tab]);
+  }, [photo,selection,showUpdateModal,showQrScanner, showTopPlusMenu, token, showPwaGuide, activeSpace, activeDoc, tab]);
 
   const handleBackRef = useRef(handleBackNavigation);
   handleBackRef.current = handleBackNavigation;
 
   const canSwipeBack = Boolean(
-    showQrScanner ||
+    showUpdateModal ||
+      showQrScanner ||
       (token &&
         (showPwaGuide ||
           Boolean(activeSpace) ||
@@ -1562,6 +1788,28 @@ export const MobileApp: React.FC = () => {
           style={{ paddingTop: 'max(10px, env(safe-area-inset-top))' }}
         >
           <div className="flex min-w-0 items-center gap-2">
+            {tab === 'chat' && resolvedMuseAvatarUrl && !museAvatarBroken && (
+              <span className="h-6 w-6 shrink-0 overflow-hidden rounded-full ring-1 ring-black/10">
+                {data.museAvatarKind === 'video' ? (
+                  <video
+                    src={resolvedMuseAvatarUrl}
+                    autoPlay
+                    loop
+                    muted
+                    playsInline
+                    onError={() => setMuseAvatarBroken(true)}
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <img
+                    src={resolvedMuseAvatarUrl}
+                    alt="Muse"
+                    onError={() => setMuseAvatarBroken(true)}
+                    className="h-full w-full object-cover"
+                  />
+                )}
+              </span>
+            )}
             <span className="truncate text-[17px] font-semibold tracking-tight text-[#191919]">
               {tabHeaderTitle}
             </span>
@@ -1680,7 +1928,7 @@ export const MobileApp: React.FC = () => {
           orgDecisionMode={data.orgDecisionMode || 'smart'}
           recentCliMessages={data.recentCliMessages || []}
           availableClis={data.availableClis || []}
-          museAvatarUrl={data.museAvatarUrl}
+          museAvatarUrl={museAvatarBroken ? '' : resolvedMuseAvatarUrl}
           museAvatarKind={data.museAvatarKind}
           selectedGroupId={selectedGroupId}
           onSelectGroupId={setSelectedGroupId}
@@ -1700,9 +1948,32 @@ export const MobileApp: React.FC = () => {
           <div className="flex-1 space-y-3.5 overflow-y-auto px-3 py-3">
             {data.messages.length === 0 ? (
               <div className="mx-auto mt-10 max-w-xs rounded-[8px] bg-white/90 p-5 text-center">
-                <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-[10px] bg-indigo-600/12 text-indigo-600">
-                  <Sparkles className="h-5 w-5" />
-                </div>
+                {resolvedMuseAvatarUrl && !museAvatarBroken ? (
+                  <div className="mx-auto h-14 w-14 overflow-hidden rounded-2xl ring-1 ring-black/10">
+                    {data.museAvatarKind === 'video' ? (
+                      <video
+                        src={resolvedMuseAvatarUrl}
+                        autoPlay
+                        loop
+                        muted
+                        playsInline
+                        onError={() => setMuseAvatarBroken(true)}
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <img
+                        src={resolvedMuseAvatarUrl}
+                        alt="Muse"
+                        onError={() => setMuseAvatarBroken(true)}
+                        className="h-full w-full object-cover"
+                      />
+                    )}
+                  </div>
+                ) : (
+                  <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-[10px] bg-indigo-600/12 text-indigo-600">
+                    <Sparkles className="h-5 w-5" />
+                  </div>
+                )}
                 <div className="mt-2.5 text-[15px] font-semibold text-[#191919]">
                   已直连 Muse 总管秘书
                 </div>
@@ -1799,9 +2070,27 @@ export const MobileApp: React.FC = () => {
                         <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[6px] bg-[#191919] text-[13px] font-semibold text-white">
                           你
                         </div>
+                      ) : resolvedMuseAvatarUrl && !museAvatarBroken ? (
+                        data.museAvatarKind === 'video' ? (
+                          <video
+                            src={resolvedMuseAvatarUrl}
+                            autoPlay
+                            loop
+                            muted
+                            playsInline
+                            onError={() => setMuseAvatarBroken(true)}
+                            className="h-10 w-10 shrink-0 rounded-xl object-cover bg-white ring-1 ring-black/[0.06]"
+                          />
+                        ) : (
+                          <img
+                            src={resolvedMuseAvatarUrl}
+                            alt="Muse"
+                            onError={() => setMuseAvatarBroken(true)}
+                            className="h-10 w-10 shrink-0 rounded-xl object-cover bg-white ring-1 ring-black/[0.06]"
+                          />
+                        )
                       ) : (
-                        data.museAvatarUrl ? <img src={resolveUrl(data.museAvatarUrl)} alt="Muse" className="h-10 w-10 shrink-0 rounded-xl object-cover" /> :
-                          <span className="md-mobile-avatar"><Sparkles size={20}/></span>
+                        <span className="md-mobile-avatar"><Sparkles size={20}/></span>
                       )}
 
                       <div className={`relative max-w-[78%] ${isUser ? 'items-end' : 'items-start'}`}>
@@ -1822,20 +2111,78 @@ export const MobileApp: React.FC = () => {
                       {/* Inline Images */}
                       {m.images && m.images.length > 0 && (
                         <div className="mt-2 space-y-2">
-                          {m.images.map((im, iIdx) => (
-                            <a
-                              key={iIdx}
-                              href={resolveUrl(im.src)} onClick={e=>{e.preventDefault();setPhoto(resolveUrl(im.src))}}
-                              className="block overflow-hidden rounded-xl border border-[#eaecef]"
-                            >
-                              <img
-                                src={resolveUrl(im.src)}
-                                alt={im.alt || '配图'}
-                                loading="lazy"
-                                className="max-h-64 w-full object-contain bg-[#fafafa]"
+                          {m.images.map((im, iIdx) => {
+                            const imgKey = `${idx}-${iIdx}-${im.src}`;
+                            const retryN = imgRetrySeed[imgKey] || 0;
+                            const baseMedia = resolveMediaUrl(im.src);
+                            const finalSrc =
+                              retryN > 0 && baseMedia && !baseMedia.startsWith('data:')
+                                ? `${baseMedia}${baseMedia.includes('?') ? '&' : '?'}_r=${retryN}`
+                                : baseMedia;
+                            const isBroken = Boolean(failedImgKeys[imgKey]) || !finalSrc;
+                            if (isBroken) {
+                              return (
+                                <button
+                                  key={iIdx}
+                                  type="button"
+                                  onClick={() => {
+                                    setFailedImgKeys((p) => {
+                                      const n = { ...p };
+                                      delete n[imgKey];
+                                      return n;
+                                    });
+                                    setImgRetrySeed((p) => ({ ...p, [imgKey]: (p[imgKey] || 0) + 1 }));
+                                  }}
+                                  className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-[#d4d4d8] bg-[#fafafa] px-3 py-5 text-[12px] text-[#71717a]"
+                                >
+                                  <RefreshCw className="h-3.5 w-3.5" />
+                                  配图加载失败，点击重新加载
+                                </button>
+                              );
+                            }
+                            return (
+                              <a
+                                key={iIdx}
+                                href={finalSrc}
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  setPhoto(finalSrc);
+                                }}
+                                className="block overflow-hidden rounded-xl border border-[#eaecef]"
+                              >
+                                <img
+                                  src={finalSrc}
+                                  alt={im.alt || '配图'}
+                                  loading="lazy"
+                                  onError={() =>
+                                    setFailedImgKeys((p) => ({ ...p, [imgKey]: true }))
+                                  }
+                                  className="max-h-64 w-full object-contain bg-[#fafafa]"
+                                />
+                              </a>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {/* Inline Videos */}
+                      {m.videos && m.videos.length > 0 && (
+                        <div className="mt-2 space-y-2">
+                          {m.videos.map((vi, vIdx) => {
+                            const vidSrc = resolveMediaUrl(vi.src);
+                            if (!vidSrc) return null;
+                            return (
+                              <video
+                                key={vIdx}
+                                src={vidSrc}
+                                poster={vi.poster ? resolveMediaUrl(vi.poster) : undefined}
+                                controls
+                                playsInline
+                                preload="metadata"
+                                className="max-h-64 w-full overflow-hidden rounded-xl border border-[#eaecef] bg-black"
                               />
-                            </a>
-                          ))}
+                            );
+                          })}
                         </div>
                       )}
 
@@ -1976,16 +2323,16 @@ export const MobileApp: React.FC = () => {
                             durationText={matchedPodcast?.durationText || m.podcastCard.durationText}
                             coverUrl={
                               matchedPodcast?.coverUrl
-                                ? resolveUrl(matchedPodcast.coverUrl)
+                                ? resolveMediaUrl(matchedPodcast.coverUrl)
                                 : m.podcastCard.coverUrl
-                                  ? resolveUrl(m.podcastCard.coverUrl)
+                                  ? resolveMediaUrl(m.podcastCard.coverUrl)
                                   : undefined
                             }
                             audioUrl={
                               matchedPodcast?.relativeUrl
-                                ? resolveUrl(matchedPodcast.relativeUrl)
+                                ? resolveMediaUrl(matchedPodcast.relativeUrl)
                                 : m.podcastCard.audioUrl
-                                  ? resolveUrl(m.podcastCard.audioUrl)
+                                  ? resolveMediaUrl(m.podcastCard.audioUrl)
                                   : undefined
                             }
                             pinnedToSidebar={matchedPodcast?.pinnedToSidebar}
@@ -2042,11 +2389,11 @@ export const MobileApp: React.FC = () => {
                                 if (json.ok && json.podcast?.id && json.podcast?.key) {
                                   return {
                                     ok: true,
-                                    audioUrl: resolveUrl(
+                                    audioUrl: resolveMediaUrl(
                                       `/p/${encodeURIComponent(json.podcast.id)}?k=${encodeURIComponent(json.podcast.key)}`
                                     ),
                                     coverUrl: json.podcast.coverPath
-                                      ? resolveUrl(
+                                      ? resolveMediaUrl(
                                           `/p/${encodeURIComponent(json.podcast.id)}/cover?k=${encodeURIComponent(json.podcast.key)}`
                                         )
                                       : undefined,
@@ -2070,7 +2417,7 @@ export const MobileApp: React.FC = () => {
                               compact
                               title="Muse 音频简报"
                               subtitle="播客"
-                              audioUrl={au.src}
+                              audioUrl={resolveMediaUrl(au.src)}
                             />
                           ))}
                         </div>
@@ -2101,9 +2448,16 @@ export const MobileApp: React.FC = () => {
                                   await handleSend(act.label, false);
                                 }
                               }}
-                              className="w-full rounded-xl border border-[#e4e4e7] bg-[#fafafa] px-3 py-2 text-left text-[12.5px] font-medium text-[#111827] active:bg-[#18181b] active:text-white"
+                              className="flex w-full items-center gap-2 rounded-xl border border-[#e4e4e7] bg-[#fafafa] px-3 py-2 text-left text-[12.5px] font-medium text-[#111827] active:bg-[#18181b] active:text-white"
                             >
-                              {act.label}
+                              {act.thumb && (
+                                <img
+                                  src={resolveMediaUrl(act.thumb)}
+                                  alt={act.label}
+                                  className="h-9 w-9 shrink-0 rounded-lg object-cover bg-white"
+                                />
+                              )}
+                              <span className="min-w-0 flex-1">{act.label}</span>
                             </button>
                           ))}
                         </div>
@@ -2451,7 +2805,7 @@ export const MobileApp: React.FC = () => {
                 >
                   {sp.previewUrl && (
                     <img
-                      src={resolveUrl(sp.previewUrl)}
+                      src={resolveMediaUrl(sp.previewUrl)}
                       alt={sp.title}
                       loading="lazy"
                       className="h-36 w-full border-b border-[#f1f1f3] object-cover object-top bg-[#fafafa]"
@@ -2545,8 +2899,8 @@ export const MobileApp: React.FC = () => {
                         title={pod.title}
                         subtitle={pod.subtitle || '播客'}
                         durationText={pod.durationText}
-                        coverUrl={pod.coverUrl ? resolveUrl(pod.coverUrl) : undefined}
-                        audioUrl={resolveUrl(pod.relativeUrl)}
+                        coverUrl={pod.coverUrl ? resolveMediaUrl(pod.coverUrl) : undefined}
+                        audioUrl={resolveMediaUrl(pod.relativeUrl)}
                       />
                     ))}
                   </div>
@@ -2795,6 +3149,43 @@ export const MobileApp: React.FC = () => {
                 <span>扫一扫配对 / 切换电脑端</span>
               </div>
               <ChevronRight className="h-4 w-4 text-[#B2B2B2]" />
+            </button>
+            <button
+              type="button"
+              disabled={checkingUpdate}
+              onClick={() => {
+                if (updateInfo?.hasUpdate) {
+                  setShowUpdateModal(true);
+                } else {
+                  void checkAppUpdate(true);
+                }
+              }}
+              className="flex w-full items-center justify-between px-4 py-3.5 text-left active:bg-[#ECECEC] disabled:opacity-60"
+            >
+              <div className="flex min-w-0 items-center gap-3 text-[15px] text-[#191919]">
+                {checkingUpdate ? (
+                  <Loader2 className="h-5 w-5 shrink-0 animate-spin text-indigo-600" />
+                ) : (
+                  <Download className="h-5 w-5 shrink-0 text-indigo-600" />
+                )}
+                <div className="min-w-0">
+                  <div className="truncate">检查软件更新</div>
+                  <div className="truncate text-[11.5px] text-[#888888]">
+                    {mobilePlatform === 'web' ? `网页版 v${currentAppVersion}` : `客户端 v${currentAppVersion}`}
+                    {data.desktopVersion ? ` · 电脑端 v${data.desktopVersion}` : ''}
+                  </div>
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {updateInfo?.hasUpdate ? (
+                  <span className="rounded-full bg-indigo-600 px-2 py-0.5 text-[11px] font-semibold text-white">
+                    新版 v{updateInfo.latestVersion}
+                  </span>
+                ) : updateInfo?.ok ? (
+                  <span className="text-[12px] text-[#888888]">已是最新</span>
+                ) : null}
+                <ChevronRight className="h-4 w-4 text-[#B2B2B2]" />
+              </div>
             </button>
             {!isStandalonePwa && !isNativeShell && (
               <button
@@ -3131,7 +3522,7 @@ export const MobileApp: React.FC = () => {
               icon: FileText,
               badge: data.mdDocs.length + (data.podcasts || []).length + openQuestionsCount
             },
-            { id: 'console', label: '我的', icon: User, badge: 0 }
+            { id: 'console', label: '我的', icon: User, badge: updateInfo?.hasUpdate ? 1 : 0 }
           ] as const
         ).map((it) => {
           const Icon = it.icon;
@@ -3219,7 +3610,7 @@ export const MobileApp: React.FC = () => {
               )}
             </button>
             <a
-              href={resolveUrl(activeSpace.relativeUrl)}
+              href={resolveMediaUrl(activeSpace.relativeUrl)}
               target="_blank"
               rel="noopener noreferrer"
               className="flex h-9 w-9 items-center justify-center rounded-lg text-[#191919] active:bg-black/5"
@@ -3229,7 +3620,7 @@ export const MobileApp: React.FC = () => {
             </a>
           </div>
           <iframe
-            src={resolveUrl(activeSpace.relativeUrl)}
+            src={resolveMediaUrl(activeSpace.relativeUrl)}
             title={activeSpace.title}
             className="min-h-0 w-full flex-1 border-0 bg-white"
             sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
@@ -3389,6 +3780,216 @@ export const MobileApp: React.FC = () => {
           </div>
         </div>
       )}
+      {/* ================= NATIVE APP VERSION UPDATE MODAL ================= */}
+      {showUpdateModal && updateInfo && (
+        <div
+          className="fixed inset-0 z-[70] flex items-end justify-center bg-black/45 p-3 backdrop-blur-[1px]"
+          onClick={() => {
+            if (apkProgress.stage !== 'downloading' && apkProgress.stage !== 'verifying') {
+              setShowUpdateModal(false);
+            }
+          }}
+        >
+          <div
+            className="w-full max-w-md rounded-3xl bg-white p-5 shadow-2xl"
+            style={{ marginBottom: 'max(6px, env(safe-area-inset-bottom))' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-600/12 text-indigo-600">
+                    <Download className="h-4.5 w-4.5" />
+                  </span>
+                  <div>
+                    <div className="text-[15.5px] font-bold text-[#111827]">
+                      发现新版本 v{updateInfo.latestVersion}
+                    </div>
+                    <div className="text-[11.5px] text-[#71717a]">
+                      当前 v{updateInfo.clientVersion}
+                      {updateInfo.androidApkSize
+                        ? ` · 安装包 ${formatBytesMb(updateInfo.androidApkSize)}`
+                        : ''}
+                    </div>
+                  </div>
+                </div>
+              </div>
+              {apkProgress.stage !== 'downloading' && apkProgress.stage !== 'verifying' && (
+                <button
+                  type="button"
+                  onClick={() => setShowUpdateModal(false)}
+                  className="rounded-lg p-1 text-[#71717a] active:bg-black/5"
+                  aria-label="关闭更新弹窗"
+                >
+                  <X className="h-4.5 w-4.5" />
+                </button>
+              )}
+            </div>
+
+            {updateInfo.releaseTitle && (
+              <div className="mt-3 text-[12.5px] font-medium text-[#374151]">
+                {updateInfo.releaseTitle}
+              </div>
+            )}
+
+            {updateInfo.highlights.length > 0 && (
+              <ul className="mt-2.5 max-h-44 space-y-1.5 overflow-y-auto rounded-2xl bg-[#f4f5fa] p-3 text-[12px] leading-relaxed text-[#3f3f46]">
+                {updateInfo.highlights.map((item, i) => (
+                  <li key={i} className="flex items-start gap-1.5">
+                    <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-600" />
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            {/* Live Native Android Download & Install Progress */}
+            {apkProgress.stage !== 'idle' && (
+              <div className="mt-3 rounded-2xl border border-[#e5e7eb] bg-[#f8fafc] p-3">
+                <div className="flex items-center justify-between text-[12px] font-medium text-[#111827]">
+                  <span className="truncate">{apkProgress.message || '准备更新...'}</span>
+                  {apkProgress.stage === 'downloading' && (
+                    <span className="ml-2 shrink-0 font-mono text-indigo-600 tabular-nums">
+                      {apkProgress.percent >= 0 ? `${apkProgress.percent}%` : formatBytesMb(apkProgress.downloadedBytes)}
+                    </span>
+                  )}
+                </div>
+                {(apkProgress.stage === 'downloading' || apkProgress.stage === 'verifying') && (
+                  <>
+                    <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[#e5e7eb]">
+                      <div
+                        className={`h-full rounded-full bg-indigo-600 transition-all duration-200 ${
+                          apkProgress.percent < 0 ? 'w-2/3 animate-pulse' : ''
+                        }`}
+                        style={apkProgress.percent >= 0 ? { width: `${Math.max(4, apkProgress.percent)}%` } : undefined}
+                      />
+                    </div>
+                    {apkProgress.downloadedBytes > 0 && (
+                      <div className="mt-1.5 text-[11px] text-[#71717a] tabular-nums">
+                        已下载 {formatBytesMb(apkProgress.downloadedBytes)}
+                        {apkProgress.totalBytes > 0 ? ` / ${formatBytesMb(apkProgress.totalBytes)}` : ''}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
+            <div className="mt-4 space-y-2">
+              {mobilePlatform === 'android' ? (
+                apkProgress.stage === 'downloading' || apkProgress.stage === 'verifying' ? (
+                  <button
+                    type="button"
+                    onClick={() => getAndroidUpdaterBridge()?.cancelDownload?.()}
+                    className="w-full rounded-xl border border-[#e4e4e7] bg-white py-2.5 text-[13px] font-semibold text-[#52525b]"
+                  >
+                    取消下载
+                  </button>
+                ) : apkProgress.stage === 'need_permission' ? (
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => getAndroidUpdaterBridge()?.openInstallPermissionSettings?.()}
+                      className="rounded-xl border border-indigo-600 bg-indigo-600/10 py-2.5 text-[13px] font-semibold text-indigo-600"
+                    >
+                      去开启权限
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ok = getAndroidUpdaterBridge()?.installPendingApk?.();
+                        if (!ok) handleStartNativeAndroidUpdate();
+                      }}
+                      className="rounded-xl bg-indigo-600 py-2.5 text-[13px] font-semibold text-white"
+                    >
+                      已开启，立即安装
+                    </button>
+                  </div>
+                ) : apkProgress.stage === 'installing' ? (
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowUpdateModal(false)}
+                      className="rounded-xl border border-[#e4e4e7] bg-white py-2.5 text-[13px] font-semibold text-[#52525b]"
+                    >
+                      稍后
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ok = getAndroidUpdaterBridge()?.installPendingApk?.();
+                        if (!ok) handleStartNativeAndroidUpdate();
+                      }}
+                      className="rounded-xl bg-indigo-600 py-2.5 text-[13px] font-semibold text-white"
+                    >
+                      重新唤起安装
+                    </button>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowUpdateModal(false)}
+                      className="rounded-xl border border-[#e4e4e7] bg-white py-2.5 text-[13px] font-semibold text-[#52525b]"
+                    >
+                      暂不更新
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleStartNativeAndroidUpdate}
+                      className="rounded-xl bg-indigo-600 py-2.5 text-[13px] font-semibold text-white active:bg-indigo-700"
+                    >
+                      一键下载并覆盖安装
+                    </button>
+                  </div>
+                )
+              ) : mobilePlatform === 'ios' ? (
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowUpdateModal(false)}
+                    className="rounded-xl border border-[#e4e4e7] bg-white py-2.5 text-[13px] font-semibold text-[#52525b]"
+                  >
+                    暂不更新
+                  </button>
+                  <a
+                    href={updateInfo.htmlUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center justify-center gap-1 rounded-xl bg-indigo-600 py-2.5 text-[13px] font-semibold text-white"
+                  >
+                    前往下载新版 IPA
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </a>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <div className="rounded-xl bg-[#f4f5fa] px-3 py-2 text-[11.5px] text-[#52525b]">
+                    网页端页面会随电脑端 MuseDeck 升级自动同步；如需直接下载 Android 安装包，可点下方按钮通过电脑端代理高速下载。
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowUpdateModal(false)}
+                      className="rounded-xl border border-[#e4e4e7] bg-white py-2.5 text-[13px] font-semibold text-[#52525b]"
+                    >
+                      知道了
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleStartNativeAndroidUpdate}
+                      className="rounded-xl bg-indigo-600 py-2.5 text-[13px] font-semibold text-white"
+                    >
+                      下载 Android APK
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       <MobileQrScannerModal
         open={showQrScanner}
         onClose={() => setShowQrScanner(false)}

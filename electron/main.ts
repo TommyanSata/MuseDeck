@@ -49,6 +49,7 @@ import {
   computeSmartRoleRecommendations
 } from './roleRecommender';
 import { registerProjectIpc } from './projectIpc';
+import { ProjectBrainManager } from './projectBrain';
 import { registerRemoteIpc } from './remoteIpc';
 import { MdDocManager, PodcastManager, PublishedMdDoc, PublishedPodcast, PublishedSpace, SpaceManager } from './spaceManager';
 import {
@@ -80,6 +81,7 @@ let tunnel: TunnelManager;
 let workflow: WorkflowManager;
 let benchmarks: BenchmarkManager;
 let quotas: QuotaManager;
+let projectBrain: ProjectBrainManager;
 let spaces: SpaceManager;
 let mdDocs: MdDocManager;
 let podcasts: PodcastManager;
@@ -462,24 +464,46 @@ let mutateOpenQuestionBridge:
 function sanitizeMediaUrlForMobile(rawUrl: string): string {
   const s = (rawUrl || '').trim();
   if (!s) return s;
-  const podMatch = s.match(/^https?:\/\/(?:127\.0\.0\.1|localhost):\d+(\/p\/.+)$/i);
+  if (s.startsWith('data:') || s.startsWith('blob:')) return s;
+  const podMatch = s.match(/^https?:\/\/(?:127\.0\.0\.1|localhost):\d+(\/(?:p|s)\/.+)$/i);
   if (podMatch) return podMatch[1];
   const m = s.match(/^https?:\/\/(?:127\.0\.0\.1|localhost):\d+\/api\/v1\/muse-media\?(.*)$/i);
-  if (!m) return s;
-  try {
-    const sp = new URLSearchParams(m[1]);
-    const target = sp.get('url');
-    return target ? `/api/v1/muse-media?url=${encodeURIComponent(target)}` : s;
-  } catch {
-    return s;
+  if (m) {
+    try {
+      const sp = new URLSearchParams(m[1]);
+      const target = sp.get('url');
+      return target ? `/api/v1/muse-media?url=${encodeURIComponent(target)}` : '';
+    } catch {
+      return '';
+    }
   }
+  if (s.startsWith('/api/v1/muse-media?')) {
+    try {
+      const sp = new URLSearchParams(s.slice('/api/v1/muse-media?'.length));
+      const target = sp.get('url');
+      return target ? `/api/v1/muse-media?url=${encodeURIComponent(target)}` : s;
+    } catch {
+      return s;
+    }
+  }
+  if (s.startsWith('/p/') || s.startsWith('/s/') || s.startsWith('/m/')) return s;
+  if (/^https?:\/\//i.test(s)) {
+    return `/api/v1/muse-media?url=${encodeURIComponent(s)}`;
+  }
+  return s;
 }
 
 function dedupeChatMessages(list: MuseRichMessage[]): MuseRichMessage[] {
   const out: MuseRichMessage[] = [];
   const seen = new Set<string>();
   for (const m of list) {
-    const mediaTag = m.podcastCard?.title || m.spaceCard?.title || m.mdCard?.title || '';
+    const mediaTag = [
+      m.podcastCard?.title || m.spaceCard?.title || m.mdCard?.title || '',
+      m.images?.length ? `img:${m.images.length}:${m.images[0]?.src?.slice(-28) || ''}` : '',
+      m.videos?.length ? `vid:${m.videos.length}:${m.videos[0]?.src?.slice(-28) || ''}` : ''
+    ]
+      .filter(Boolean)
+      .join('|');
     const key = `${m.role}::${(m.text || '').replace(/\s+/g, '').slice(0, 64)}::${mediaTag}`;
     if (key.length > 8 && seen.has(key)) continue;
     if (key.length > 8) seen.add(key);
@@ -498,6 +522,10 @@ function sanitizeMessagesForMobile(messages: MuseRichMessage[]): MuseRichMessage
       poster: v.poster ? sanitizeMediaUrlForMobile(v.poster) : undefined
     })),
     audios: msg.audios?.map((a) => ({ ...a, src: sanitizeMediaUrlForMobile(a.src) })),
+    actions: msg.actions?.map((a) => ({
+      ...a,
+      thumb: a.thumb ? sanitizeMediaUrlForMobile(a.thumb) : undefined
+    })),
     podcastCard: msg.podcastCard
       ? {
           ...msg.podcastCard,
@@ -572,6 +600,8 @@ function pushSanitizedMobileStateSoon(): void {
       pendingMuseProposal: st.pendingMuseProposal || null,
       orgDecisionMode: st.orgDecisionMode || 'smart',
       autonomousThinkingEnabled: st.workflow?.autonomousThinkingEnabled !== false,
+      museAvatarUrl: sanitizeMediaUrlForMobile(st.muse?.avatarUrl || ''),
+      museAvatarKind: st.muse?.avatarKind || 'image',
       systemHealth: keepAwake?.pollHealth() || null
     });
   }, 350);
@@ -5376,7 +5406,7 @@ async function readMuseMessagesInternal(): Promise<{
   });
 
   registerHistoryIpc(store);
-  registerProjectIpc(store, groupOrg, checkpoints, broadcast);
+  registerProjectIpc(store, groupOrg, checkpoints, broadcast, projectBrain, runner);
   registerRemoteIpc(store, controlServer, tunnel, broadcast);
 
   ipcMain.handle('shell:openDataDir', async () => {
@@ -5746,6 +5776,7 @@ app.whenReady().then(async () => {
     async () => (await triggerMuseBenchmarkRefresh(false)).ok
   );
   quotas = new QuotaManager(store);
+  projectBrain = new ProjectBrainManager();
   spaces = new SpaceManager();
   mdDocs = new MdDocManager();
   podcasts = new PodcastManager();
@@ -5755,6 +5786,7 @@ app.whenReady().then(async () => {
     spaceManager: spaces,
     mdDocManager: mdDocs,
     quotaManager: quotas,
+    projectBrain,
     onStateChanged: () => broadcast('state:changed', store.getState()),
     onWakeMuse: async (text) => {
       await sendTextToMuseChat(text);
