@@ -1,6 +1,8 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import '../index.css';
+import '../workspace.css';
+import '../appearance';
 import { MobileApp } from './MobileApp';
 
 if ('serviceWorker' in navigator && window.location.pathname.startsWith('/m')) {

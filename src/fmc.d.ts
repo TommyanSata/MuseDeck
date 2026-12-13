@@ -66,8 +66,10 @@ export interface FmcApi {
   sendWorkflowFeedback: (text: string) => Promise<import('./types').WorkflowRunState>;
   resetWorkflow: () => Promise<import('./types').WorkflowRunState>;
   performCloseAction: (action: 'tray' | 'quit', remember: boolean) => Promise<boolean>;
+  historyPage: (id: string, before?: number) => Promise<{ items: FmcState['messages']; next: number | null }>;
+  exportHistory: (id: string) => Promise<string>;
   openDataDir: () => Promise<boolean>;
-  sendMuseChat: (text: string) => Promise<{ ok: boolean; message: string }>;
+  sendMuseChat: (text: string, images?: string[]) => Promise<{ ok: boolean; message: string }>;
   readMuseMessages: () => Promise<{
     messages: import('./types').MuseChatMessage[];
     hasPendingPermission: boolean;

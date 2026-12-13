@@ -221,12 +221,13 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
           {activeCheckpoint && (
             <button
               type="button"
-              disabled={reverting}
+              data-tone="warning"
+              disabled={reverting || !activeCheckpoint.endRef || !!activeCheckpoint.revertedAt}
               onClick={() => void handleRevert()}
-              className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-900 shadow-2xs transition-colors hover:bg-amber-100 disabled:opacity-50"
+              className="inline-flex shrink-0 items-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-semibold shadow-2xs transition-colors"
             >
               <RotateCcw className="h-3 w-3" />
-              {reverting ? '回退中...' : activeCheckpoint.revertedAt ? '再次回退此轮' : '一键回退本轮改动'}
+              {reverting ? '回退中...' : !activeCheckpoint.endRef ? '缺少结束快照' : activeCheckpoint.revertedAt ? '本轮已回退' : '一键回退本轮改动'}
             </button>
           )}
         </div>

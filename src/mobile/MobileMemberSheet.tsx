@@ -192,9 +192,10 @@ export const MobileMemberSheet: React.FC<MobileMemberSheetProps> = ({
     }
   };
 
+  const selectedCheckpoint = checkpoints.find(c => c.taskId === selectedTaskId);
   const handleRevertCheckpoint = async () => {
-    const target = checkpoints.find((c) => c.taskId === selectedTaskId);
-    if (!target || reverting) return;
+    const target = selectedCheckpoint;
+    if (!target?.endRef || target.revertedAt || reverting) return;
     if (!window.confirm(`确定回退本轮 ${target.fileCount} 个文件的改动吗？（回退前会自动拍摄安全备份快照）`)) {
       return;
     }
@@ -272,10 +273,10 @@ export const MobileMemberSheet: React.FC<MobileMemberSheetProps> = ({
   const isBusy = member.status === 'busy';
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-[#EDEDED] text-[#191919]">
+    <div className="fixed inset-0 z-50 flex flex-col bg-[#f4f5fa] text-[#191919]">
       {/* Authentic WeChat Top Bar */}
       <header
-        className="flex shrink-0 items-center justify-between gap-2 border-b border-[#DCDCDC] bg-[#EDEDED] px-2 pb-2"
+        className="flex shrink-0 items-center justify-between gap-2 border-b border-[#DCDCDC] bg-[#f4f5fa] px-2 pb-2"
         style={{ paddingTop: 'max(10px, env(safe-area-inset-top))' }}
       >
         <div className="flex min-w-0 items-center gap-2">
@@ -295,10 +296,10 @@ export const MobileMemberSheet: React.FC<MobileMemberSheetProps> = ({
               </span>
               <span
                 className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
-                  isBusy ? 'bg-[#FA5151]/12 text-[#FA5151]' : 'bg-[#07C160]/12 text-[#07C160]'
+                  isBusy ? 'bg-[#FA5151]/12 text-[#FA5151]' : 'bg-emerald-500/12 text-emerald-600'
                 }`}
               >
-                <span className={`h-1.5 w-1.5 rounded-full ${isBusy ? 'animate-pulse bg-[#FA5151]' : 'bg-[#07C160]'}`} />
+                <span className={`h-1.5 w-1.5 rounded-full ${isBusy ? 'animate-pulse bg-[#FA5151]' : 'bg-emerald-500'}`} />
                 {isBusy ? '繁忙' : '待命'}
               </span>
             </div>
@@ -312,7 +313,7 @@ export const MobileMemberSheet: React.FC<MobileMemberSheetProps> = ({
           <button
             type="button"
             onClick={() => void handleOpenDm()}
-            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-[6px] bg-[#07C160] px-2.5 text-[12px] font-medium text-white active:bg-[#06AD56]"
+            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-[6px] bg-indigo-600 px-2.5 text-[12px] font-medium text-white active:bg-indigo-700"
           >
             <MessageSquare className="h-3.5 w-3.5" />
             私聊
@@ -338,13 +339,13 @@ export const MobileMemberSheet: React.FC<MobileMemberSheetProps> = ({
                 type="button"
                 onClick={() => setSubTab(t.id)}
                 className={`relative flex items-center justify-center gap-1 py-2.5 transition-colors ${
-                  active ? 'font-semibold text-[#07C160]' : 'text-[#7F7F7F]'
+                  active ? 'font-semibold text-indigo-600' : 'text-[#7F7F7F]'
                 }`}
               >
                 <Icon className="h-3.5 w-3.5" />
                 {t.label}
                 {active && (
-                  <span className="absolute bottom-0 left-6 right-6 h-[2.5px] rounded-full bg-[#07C160]" />
+                  <span className="absolute bottom-0 left-6 right-6 h-[2.5px] rounded-full bg-indigo-600" />
                 )}
               </button>
             );
@@ -485,12 +486,12 @@ export const MobileMemberSheet: React.FC<MobileMemberSheetProps> = ({
                   </select>
                   <button
                     type="button"
-                    disabled={reverting}
+                    disabled={reverting || !selectedCheckpoint?.endRef || !!selectedCheckpoint.revertedAt}
                     onClick={() => void handleRevertCheckpoint()}
                     className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-900"
                   >
                     <RotateCcw className="h-3 w-3" />
-                    {reverting ? '回退中' : '一键回退'}
+                    {reverting ? '回退中' : !selectedCheckpoint?.endRef ? '缺少结束快照' : selectedCheckpoint.revertedAt ? '已回退' : '一键回退'}
                   </button>
                 </>
               )}

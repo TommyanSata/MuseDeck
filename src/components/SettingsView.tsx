@@ -1,3 +1,5 @@
+import { ThemeSelector } from '../appearance';
+import { ProjectHistory } from './ProjectHistory';
 import React, { useRef, useState } from 'react';
 import {
   Download,
@@ -197,6 +199,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onUpdateControlApi,
   onUpdateWorkflowConfig
 }) => {
+  const [category, setCategory] = useState(0);
+  const [version, setVersion] = useState('');
+  React.useEffect(() => { void window.fmc.getWhatsNew().then(info => setVersion(info.currentVersion)); }, []);
   const [syncingAvatar, setSyncingAvatar] = useState(false);
   const [avatarMsg, setAvatarMsg] = useState('');
   const [applyingIcon, setApplyingIcon] = useState(false);
@@ -411,20 +416,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <h2 className="text-[13.5px] font-semibold tracking-[-0.01em] text-[#0f172a]">软件设置</h2>
         </div>
         <span className="rounded-full border border-[#e2e5ec] bg-[#f8f9fb] px-2.5 py-0.5 font-mono text-[11px] font-medium text-[#64748b]">
-          MuseDeck v1.2.0
+          MuseDeck {version ? 'v' + version : ''}
         </span>
       </header>
-
-      <div className="flex-1 overflow-y-auto px-6 py-6">
+      <nav className="flex shrink-0 gap-2 overflow-x-auto border-b bg-white px-5 py-2">
+        {['外观与字体','调度与预算','窗口与启动','服务与数据'].map((name,i) =>
+          <button key={name} aria-pressed={category===i} onClick={()=>setCategory(i)}
+            className={'whitespace-nowrap rounded-lg px-3 py-2 text-[13px] ' + (category===i?'bg-indigo-50 font-semibold text-indigo-700':'text-[#52525b] hover:bg-[#f4f4f5]')}>{name}</button>)}
+      </nav>
+      <div key={category} className="flex-1 overflow-y-auto px-6 py-6">
         <div className="mx-auto max-w-[760px] space-y-5 text-[13px]">
           {/* Section 1: Typography & Appearance */}
-          <section className="overflow-hidden rounded-2xl border border-[#e5e7ee] bg-white shadow-card">
+          <section hidden={category !== 0} className="overflow-hidden rounded-2xl border border-[#e5e7ee] bg-white shadow-card">
             <div className="flex items-center gap-2 border-b border-[#eef0f4] bg-[#fafbfc] px-5 py-3 text-[12px] font-semibold text-[#334155]">
               <Type className="h-3.5 w-3.5 text-[#64748b]" />
               外观与字体
             </div>
 
             <div className="divide-y divide-[#eef0f4]">
+              <ThemeSelector />
+              <label className="flex justify-between px-5 py-4">显示像素助手<input type="checkbox" defaultChecked={localStorage.getItem('md-pixel')!=='off'} onChange={e=>{localStorage.setItem('md-pixel',e.target.checked?'on':'off');window.dispatchEvent(new Event('musedeck:pixel-changed'))}}/></label>
               {/* Muse Display Mode */}
               <div className="px-5 py-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -601,7 +612,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </section>
 
           {/* Section 2: Multi-Agent Workflow & Budget Guardrails */}
-          <section className="overflow-hidden rounded-2xl border border-[#e5e7ee] bg-white shadow-card">
+          <section hidden={category !== 1} className="overflow-hidden rounded-2xl border border-[#e5e7ee] bg-white shadow-card">
             <div className="flex items-center gap-2 border-b border-[#eaecef] bg-[#fafafa] px-5 py-3 text-[12px] font-semibold text-[#3f3f46]">
               <GitBranch className="h-3.5 w-3.5" />
               多智能体自治工作流与预算护栏
@@ -1124,7 +1135,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </section>
 
           {/* Section 3: Window & Exit Behavior */}
-          <section className="overflow-hidden rounded-2xl border border-[#e5e7ee] bg-white shadow-card">
+          <section hidden={category !== 2} className="overflow-hidden rounded-2xl border border-[#e5e7ee] bg-white shadow-card">
             <div className="flex items-center gap-2 border-b border-[#eaecef] bg-[#fafafa] px-5 py-3 text-[12px] font-semibold text-[#3f3f46]">
               <Power className="h-3.5 w-3.5" />
               退出与系统托盘
@@ -1205,7 +1216,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </section>
 
           {/* Section 3: Updates, Background Services & Maintenance */}
-          <section className="overflow-hidden rounded-2xl border border-[#e5e7ee] bg-white shadow-card">
+          <section hidden={category !== 3} className="overflow-hidden rounded-2xl border border-[#e5e7ee] bg-white shadow-card">
             <div className="flex items-center gap-2 border-b border-[#eaecef] bg-[#fafafa] px-5 py-3 text-[12px] font-semibold text-[#3f3f46]">
               <Monitor className="h-3.5 w-3.5" />
               软件更新、后台服务与数据管理
@@ -1219,7 +1230,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="flex items-center gap-2 font-medium text-[#111827]">
                       <span>软件版本与在线更新</span>
                       <span className="rounded-md bg-[#f4f4f5] px-2 py-0.5 font-mono text-[11px] text-[#52525b]">
-                        v1.2.0
+                        {version ? 'v' + version : ''}
                       </span>
                     </div>
                     <div className="mt-0.5 text-[11.5px] text-[#71717a]">
@@ -1612,6 +1623,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </button>
               </div>
 
+              <ProjectHistory projects={state.projects} />
               <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
                 <div>
                   <div className="font-medium text-[#111827]">配置数据与初始向导</div>

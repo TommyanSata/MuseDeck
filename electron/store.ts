@@ -1,3 +1,4 @@
+import { MessageHistory } from './messageHistory';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
@@ -541,23 +542,67 @@ function defaultState(): FmcState {
 export class FmcStore {
   private filePath: string;
   private state: FmcState;
+  private history: MessageHistory;
 
   constructor() {
     const dir = path.join(app.getPath('userData'), 'fmc-data');
     fs.mkdirSync(dir, { recursive: true });
     this.filePath = path.join(dir, 'state.json');
     this.state = this.load();
+    const migrated = 'historyVersion' in this.state;
+    const original = this.filePath + '.before-sqlite';
+    if (!migrated && !fs.existsSync(original)) {
+      fs.copyFileSync(this.filePath, original, fs.constants.COPYFILE_EXCL);
+    }
+    this.history = new MessageHistory(dir, this.state, id => this.historyPath(id));
+    this.state.messages = this.state.projects.flatMap(p => this.history.recent(p.id))
+      .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+    if (!migrated) {
+      try { this.saveState(this.state); }
+      catch (error) { this.history.close(); throw error; }
+    }
   }
 
+  recoveryNotice = '';
+  private lastBackup = 0;
+
   private load(): FmcState {
-    if (!fs.existsSync(this.filePath)) {
-      const init = defaultState();
-      this.saveState(init);
-      return init;
+    const backup = this.filePath + '.bak';
+    const candidates = [this.filePath, this.filePath + '.writing', backup, backup + '.prev', this.filePath + '.tmp'];
+    const failures: string[] = [];
+    for (const file of candidates) {
+      let state: FmcState;
+      try {
+        state = this.parseState(fs.readFileSync(file, 'utf8'));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        if (!(error instanceof SyntaxError || error instanceof TypeError)) throw error;
+        failures.push(file);
+        continue;
+      }
+      if (file !== this.filePath) {
+        // Keep damaged data for manual recovery before replacing anything.
+        if (failures.includes(this.filePath)) {
+          fs.copyFileSync(this.filePath, this.filePath + '.corrupt-' + Date.now(), fs.constants.COPYFILE_EXCL);
+        }
+        this.writeState(state);
+        this.recoveryNotice = '已从 ' + file + ' 恢复数据，最近更改可能缺失。请核对项目及配置。';
+      }
+      return state;
     }
-    try {
-      const raw = fs.readFileSync(this.filePath, 'utf-8');
+    if (failures.length || fs.existsSync(path.join(path.dirname(this.filePath), 'messages.sqlite'))) throw new Error('状态文件及可用备份均无法解析，原文件已保留。请检查 ' + this.filePath);
+    const init = defaultState();
+    this.writeState(init);
+    return init;
+  }
+
+  private parseState(raw: string): FmcState {
       const parsed = JSON.parse(raw) as Partial<FmcState>;
+      if (!parsed || !Array.isArray(parsed.projects) || !Array.isArray(parsed.messages) ||
+          !parsed.projects.every(p => typeof p?.id === 'string') ||
+          !parsed.messages.every(m => typeof m?.id === 'string')) {
+        throw new TypeError('无效的项目或消息数据');
+      }
       const base = defaultState();
       return {
         ...base,
@@ -625,19 +670,29 @@ export class FmcStore {
         researchNotes: Array.isArray(parsed.researchNotes) ? parsed.researchNotes : [],
         modelProfiles: parsed.modelProfiles || {},
         cliUpdatesCache: parsed.cliUpdatesCache || {},
-        messages: parsed.messages && parsed.messages.length > 0 ? parsed.messages : base.messages
+        messages: parsed.messages
       };
-    } catch {
-      const init = defaultState();
-      this.saveState(init);
-      return init;
-    }
+  }
+
+  private writeState(st: FmcState): void {
+    const tmp = this.filePath + '.writing';
+    const disk = this.history ? { ...st, messages: [], historyVersion: 1 } : st;
+    fs.writeFileSync(tmp, JSON.stringify(disk, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmp, this.filePath);
   }
 
   private saveState(st: FmcState): void {
-    const tmp = `${this.filePath}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(st, null, 2), 'utf-8');
-    fs.renameSync(tmp, this.filePath);
+    const now = Date.now();
+    if (now - this.lastBackup >= 60_000 && fs.existsSync(this.filePath)) {
+      const backup = this.filePath + '.bak';
+      const raw = fs.readFileSync(this.filePath, 'utf8');
+      this.parseState(raw);
+      fs.writeFileSync(backup + '.tmp', raw, { mode: 0o600 });
+      if (fs.existsSync(backup)) fs.renameSync(backup, backup + '.prev');
+      fs.renameSync(backup + '.tmp', backup);
+      this.lastBackup = now;
+    }
+    this.writeState(st);
   }
 
   getState(): FmcState {
@@ -706,6 +761,23 @@ export class FmcStore {
     return target;
   }
 
+  private historyPath(id: string): string {
+    const key = crypto.createHash('sha256').update(id).digest('hex');
+    return path.join(path.dirname(this.filePath), 'message-history', key + '.jsonl');
+  }
+
+  historyPage(id: string, before?: number) {
+    if (!this.state.projects.some(p => p.id === id)) throw new Error('项目不存在');
+    return this.history.page(id, before);
+  }
+
+  async exportHistory(id: string, destination: string) {
+    if (!this.state.projects.some(p => p.id === id)) throw new Error('项目不存在');
+    await this.history.export(id, destination);
+  }
+
+  close() { this.history.close(); }
+
   deleteProject(id: string): boolean {
     if (!id || id === 'proj-default') return false;
     const before = this.state.projects.length;
@@ -713,6 +785,8 @@ export class FmcStore {
     if (this.state.projects.length === before) return false;
     this.state.messages = this.state.messages.filter((m) => m.projectId !== id);
     this.saveState(this.state);
+    this.history.remove(id);
+    fs.rmSync(this.historyPath(id), { force: true });
     return true;
   }
 
@@ -722,10 +796,13 @@ export class FmcStore {
       id: `msg-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
       createdAt: new Date().toISOString()
     };
-    this.state.messages.push(full);
-    if (this.state.messages.length > 800) {
-      this.state.messages = this.state.messages.slice(-800);
+    this.history.put(full);
+    const recent = this.state.messages.filter(m => m.projectId === full.projectId && m.status !== 'running');
+    if (recent.length >= 800 && full.status !== 'running') {
+      const expired = new Set(recent.slice(0, recent.length - 799));
+      this.state.messages = this.state.messages.filter(m => !expired.has(m));
     }
+    this.state.messages.push(full);
     const proj = this.state.projects.find((p) => p.id === full.projectId);
     if (proj) proj.updatedAt = full.createdAt;
     this.saveState(this.state);
@@ -740,9 +817,7 @@ export class FmcStore {
     const target = this.state.messages.find((m) => m.id === id);
     if (!target) return undefined;
     Object.assign(target, patch);
-    if (!skipPersist) {
-      this.saveState(this.state);
-    }
+    if (!skipPersist) this.history.put(target);
     return target;
   }
 }

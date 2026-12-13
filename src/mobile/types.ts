@@ -18,7 +18,7 @@ import {
   WorkflowRunState
 } from '../types';
 
-export type MobileTab = 'groups' | 'chat' | 'spaces' | 'docs' | 'console';
+export type MobileTab = 'groups' | 'chat' | 'tasks' | 'docs' | 'console';
 
 export interface MobileSpaceItem {
   id: string;

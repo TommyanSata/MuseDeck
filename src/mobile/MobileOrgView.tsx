@@ -478,7 +478,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
             <div className="flex min-w-0 items-center gap-1.5">
               <span className="truncate text-[16px] font-medium leading-snug text-[#191919]">{grp.name}</span>
               {isHq && (
-                <span className="shrink-0 rounded-[4px] bg-[#07C160]/12 px-1.5 py-0.5 text-[10px] font-semibold text-[#07C160]">
+                <span className="shrink-0 rounded-[4px] bg-indigo-600/12 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-600">
                   大群
                 </span>
               )}
@@ -495,7 +495,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
 
           <div className="mt-1 flex items-center justify-between gap-2">
             <p className="truncate text-[13px] leading-snug text-[#888888]">
-              {busyCount > 0 && <span className="mr-1 font-medium text-[#07C160]">[执行中]</span>}
+              {busyCount > 0 && <span className="mr-1 font-medium text-indigo-600">[执行中]</span>}
               {!busyCount && waitingResume && (
                 <span className="mr-1 font-medium text-[#FA9D3B]">[待自动续跑]</span>
               )}
@@ -518,15 +518,15 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
     : [];
 
   return (
-    <div className="flex min-h-0 w-full min-w-0 flex-1 overflow-hidden bg-[#EDEDED] lg:grid lg:grid-cols-[336px_minmax(0,1fr)]">
+    <div className="flex min-h-0 w-full min-w-0 flex-1 overflow-hidden bg-[#f4f5fa] lg:grid lg:grid-cols-[336px_minmax(0,1fr)]">
       {/* ================= LEFT / WECHAT CHAT LIST PANE ================= */}
       <aside
         className={`${
           mobileShowDetail ? 'hidden lg:flex' : 'flex'
-        } min-h-0 min-w-0 w-full flex-1 flex-col overflow-hidden border-r border-[#DCDCDC] bg-[#EDEDED]`}
+        } min-h-0 min-w-0 w-full flex-1 flex-col overflow-hidden border-r border-[#DCDCDC] bg-[#f4f5fa]`}
       >
         {/* WeChat Search Bar + Quick Category Filter */}
-        <div className="shrink-0 bg-[#EDEDED] px-3 pt-2 pb-2 space-y-2">
+        <div className="shrink-0 bg-[#f4f5fa] px-3 pt-2 pb-2 space-y-2">
           <div className="flex items-center gap-2 rounded-[6px] bg-white px-3 py-1.5">
             <Search className="h-4 w-4 shrink-0 text-[#B2B2B2]" />
             <input
@@ -559,7 +559,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
                   onClick={() => setListFilter(f.id)}
                   className={`shrink-0 rounded-full px-3 py-1 text-[12px] font-medium transition-colors ${
                     active
-                      ? 'bg-[#07C160] text-white'
+                      ? 'bg-indigo-600 text-white'
                       : 'bg-white text-[#555555] active:bg-[#E5E5E5]'
                   }`}
                 >
@@ -571,7 +571,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
         </div>
 
         {/* Edge-to-edge WeChat Chat Rows */}
-        <div className="flex-1 overflow-y-auto overflow-x-hidden bg-[#EDEDED] pb-4">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden bg-[#f4f5fa] pb-4">
           {(listFilter === 'all' || listFilter === 'project') && projectGroups.length > 0 && (
             <section>
               {listFilter === 'all' && (
@@ -649,7 +649,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
       <div
         className={`${
           mobileShowDetail ? 'flex' : 'hidden lg:flex'
-        } min-h-0 min-w-0 w-full flex-1 flex-col overflow-x-hidden bg-[#EDEDED]`}
+        } min-h-0 min-w-0 w-full flex-1 flex-col overflow-x-hidden bg-[#f4f5fa]`}
       >
         {!activeGroup ? (
           <div className="my-auto p-6 text-center text-[14px] text-[#888888]">请选择或新建一个群聊</div>
@@ -657,7 +657,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
           <>
             {/* Authentic WeChat Chat Top Bar (#EDEDED + hairline) */}
             <div
-              className="flex w-full min-w-0 shrink-0 items-center justify-between gap-2 border-b border-[#DCDCDC] bg-[#EDEDED] px-2 pb-2"
+              className="flex w-full min-w-0 shrink-0 items-center justify-between gap-2 border-b border-[#DCDCDC] bg-[#f4f5fa] px-2 pb-2"
               style={{ paddingTop: 'max(10px, env(safe-area-inset-top))' }}
             >
               <button
@@ -675,7 +675,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
                   {activeGroup.kind !== 'member_dm' ? ` (${activeGroupMembers.length})` : ''}
                 </div>
                 {activeBusyCount > 0 && (
-                  <div className="mt-0.5 truncate text-[11px] font-medium text-[#07C160]">
+                  <div className="mt-0.5 truncate text-[11px] font-medium text-indigo-600">
                     {activeBusyCount} 位 CLI 成员正在执行中...
                   </div>
                 )}
@@ -723,7 +723,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
             >
               {activeMessages.length === 0 ? (
                 <div className="mx-auto mt-10 max-w-[290px] rounded-[8px] bg-white/85 px-5 py-6 text-center">
-                  <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-[10px] bg-[#07C160]/12 text-[#07C160]">
+                  <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-[10px] bg-indigo-600/12 text-indigo-600">
                     <Sparkles className="h-5 w-5" />
                   </div>
                   <div className="mt-3 text-[15px] font-semibold text-[#191919]">
@@ -802,7 +802,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
                                 </span>
                               )}
                               {msg.kind === 'report' && (
-                                <span className="rounded-[3px] bg-[#07C160]/12 px-1 py-0.2 text-[10px] font-medium text-[#07C160]">
+                                <span className="rounded-[3px] bg-indigo-600/12 px-1 py-0.2 text-[10px] font-medium text-indigo-600">
                                   汇报
                                 </span>
                               )}
@@ -815,7 +815,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
                             <span
                               className={`pointer-events-none absolute top-[12px] h-2.5 w-2.5 rotate-45 ${
                                 isBoss
-                                  ? '-right-[4px] bg-[#95EC69]'
+                                  ? '-right-[4px] bg-[#dedfff]'
                                   : '-left-[4px] bg-white'
                               }`}
                             />
@@ -825,7 +825,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
                                 setActiveBubbleMenuId((cur) => (cur === msg.id ? '' : msg.id));
                               }}
                               className={`relative rounded-[6px] px-3 py-2.5 text-[15px] leading-[1.52] text-[#191919] whitespace-pre-wrap break-words ${
-                                isBoss ? 'bg-[#95EC69]' : 'bg-white'
+                                isBoss ? 'bg-[#dedfff]' : 'bg-white'
                               }`}
                             >
                               {msg.content}
@@ -844,7 +844,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
                                       className="block w-full overflow-hidden rounded-[6px] border border-[#E5E5E5] bg-white text-left active:bg-[#F7F7F7]"
                                     >
                                       <div className="flex items-center gap-2.5 px-2.5 py-2">
-                                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[4px] bg-[#07C160]/12 text-[#07C160]">
+                                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[4px] bg-indigo-600/12 text-indigo-600">
                                           <FileText className="h-4 w-4" />
                                         </div>
                                         <div className="min-w-0 flex-1">
@@ -958,7 +958,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
                         key={m.id}
                         type="button"
                         onClick={() => insertMention(m)}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-[#E5E5E5] bg-white px-2.5 py-1 text-[12px] font-medium text-[#191919] active:bg-[#07C160] active:text-white"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-[6px] border border-[#E5E5E5] bg-white px-2.5 py-1 text-[12px] font-medium text-[#191919] active:bg-indigo-600 active:text-white"
                       >
                         <span>@{m.nickname}</span>
                       </button>
@@ -1004,7 +1004,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
                               setBusyResumeId('');
                             }
                           }}
-                          className="inline-flex items-center gap-0.5 rounded-[5px] bg-[#07C160] px-2.5 py-1 text-[11px] font-semibold text-white active:bg-[#06AD56] disabled:opacity-50"
+                          className="inline-flex items-center gap-0.5 rounded-[5px] bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white active:bg-indigo-700 disabled:opacity-50"
                         >
                           <Play className="h-2.5 w-2.5" />
                           续跑
@@ -1062,7 +1062,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
                   }}
                   className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border transition-colors ${
                     showMentionBar
-                      ? 'border-[#07C160] bg-[#07C160] text-white'
+                      ? 'border-indigo-600 bg-indigo-600 text-white'
                       : 'border-[#191919]/75 text-[#191919] active:bg-black/5'
                   }`}
                   title="@点名成员"
@@ -1093,7 +1093,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
                   <button
                     type="submit"
                     disabled={sending}
-                    className="flex h-[38px] shrink-0 items-center justify-center rounded-[6px] bg-[#07C160] px-3.5 text-[14.5px] font-medium text-white active:bg-[#06AD56] disabled:opacity-50"
+                    className="flex h-[38px] shrink-0 items-center justify-center rounded-[6px] bg-indigo-600 px-3.5 text-[14.5px] font-medium text-white active:bg-indigo-700 disabled:opacity-50"
                   >
                     {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : '发送'}
                   </button>
@@ -1225,7 +1225,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
       {readingFile && (
         <div className="fixed inset-0 z-50 flex flex-col bg-white">
           <div
-            className="flex shrink-0 items-center justify-between gap-2 border-b border-[#DCDCDC] bg-[#EDEDED] px-2 pb-2"
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-[#DCDCDC] bg-[#f4f5fa] px-2 pb-2"
             style={{ paddingTop: 'max(10px, env(safe-area-inset-top))' }}
           >
             <button
@@ -1245,7 +1245,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
                 setCopiedFile(true);
                 setTimeout(() => setCopiedFile(false), 1600);
               }}
-              className="inline-flex h-8 items-center gap-1 rounded-[6px] bg-[#07C160] px-2.5 text-[12px] font-medium text-white"
+              className="inline-flex h-8 items-center gap-1 rounded-[6px] bg-indigo-600 px-2.5 text-[12px] font-medium text-white"
             >
               {copiedFile ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
               {copiedFile ? '已复制' : '复制'}
@@ -1257,7 +1257,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
           >
             {readingFile.loading ? (
               <div className="flex items-center justify-center gap-2 py-12 text-[13px] text-[#888888]">
-                <Loader2 className="h-4 w-4 animate-spin text-[#07C160]" /> 正在读取共享文件...
+                <Loader2 className="h-4 w-4 animate-spin text-indigo-600" /> 正在读取共享文件...
               </div>
             ) : (
               <pre className="whitespace-pre-wrap break-words font-sans text-[14px] leading-[1.72] text-[#191919]">
@@ -1290,18 +1290,18 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
               value={newGroupName}
               onChange={(e) => setNewGroupName(e.target.value)}
               placeholder="项目群名称（如：论文精读 / 移动端改造）"
-              className="w-full rounded-[6px] border border-[#E5E5E5] bg-[#F7F7F7] px-3 py-2.5 text-[14px] text-[#191919] outline-none focus:border-[#07C160] focus:bg-white"
+              className="w-full rounded-[6px] border border-[#E5E5E5] bg-[#F7F7F7] px-3 py-2.5 text-[14px] text-[#191919] outline-none focus:border-indigo-600 focus:bg-white"
             />
             <input
               value={newGroupDesc}
               onChange={(e) => setNewGroupDesc(e.target.value)}
               placeholder="项目简介（可选）"
-              className="w-full rounded-[6px] border border-[#E5E5E5] bg-[#F7F7F7] px-3 py-2.5 text-[13.5px] text-[#191919] outline-none focus:border-[#07C160] focus:bg-white"
+              className="w-full rounded-[6px] border border-[#E5E5E5] bg-[#F7F7F7] px-3 py-2.5 text-[13.5px] text-[#191919] outline-none focus:border-indigo-600 focus:bg-white"
             />
             <button
               type="submit"
               disabled={!newGroupName.trim() || creatingGroup}
-              className="w-full rounded-[6px] bg-[#07C160] py-2.5 text-[15px] font-medium text-white active:bg-[#06AD56] disabled:opacity-45"
+              className="w-full rounded-[6px] bg-indigo-600 py-2.5 text-[15px] font-medium text-white active:bg-indigo-700 disabled:opacity-45"
             >
               {creatingGroup ? '创建中...' : '创建项目群'}
             </button>
@@ -1331,13 +1331,13 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
               value={deptName}
               onChange={(e) => setDeptName(e.target.value)}
               placeholder="部门名称（如：研发部 / 调研部）"
-              className="w-full rounded-[6px] border border-[#E5E5E5] bg-[#F7F7F7] px-3 py-2.5 text-[14px] text-[#191919] outline-none focus:border-[#07C160] focus:bg-white"
+              className="w-full rounded-[6px] border border-[#E5E5E5] bg-[#F7F7F7] px-3 py-2.5 text-[14px] text-[#191919] outline-none focus:border-indigo-600 focus:bg-white"
             />
             <input
               value={deptDesc}
               onChange={(e) => setDeptDesc(e.target.value)}
               placeholder="职责简介（可选）"
-              className="w-full rounded-[6px] border border-[#E5E5E5] bg-[#F7F7F7] px-3 py-2.5 text-[13.5px] text-[#191919] outline-none focus:border-[#07C160] focus:bg-white"
+              className="w-full rounded-[6px] border border-[#E5E5E5] bg-[#F7F7F7] px-3 py-2.5 text-[13.5px] text-[#191919] outline-none focus:border-indigo-600 focus:bg-white"
             />
             <div className="grid grid-cols-2 gap-2">
               <button
@@ -1345,7 +1345,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
                 onClick={() => setDeptLeadMode('cli_lead')}
                 className={`rounded-[6px] border p-2.5 text-left text-[12.5px] font-medium ${
                   deptLeadMode === 'cli_lead'
-                    ? 'border-[#07C160] bg-[#07C160] text-white'
+                    ? 'border-indigo-600 bg-indigo-600 text-white'
                     : 'border-[#E5E5E5] bg-white text-[#191919]'
                 }`}
               >
@@ -1356,7 +1356,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
                 onClick={() => setDeptLeadMode('muse_direct')}
                 className={`rounded-[6px] border p-2.5 text-left text-[12.5px] font-medium ${
                   deptLeadMode === 'muse_direct'
-                    ? 'border-[#07C160] bg-[#07C160] text-white'
+                    ? 'border-indigo-600 bg-indigo-600 text-white'
                     : 'border-[#E5E5E5] bg-white text-[#191919]'
                 }`}
               >
@@ -1379,7 +1379,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
             <button
               type="submit"
               disabled={!deptName.trim() || creatingDept}
-              className="w-full rounded-[6px] bg-[#07C160] py-2.5 text-[15px] font-medium text-white active:bg-[#06AD56] disabled:opacity-45"
+              className="w-full rounded-[6px] bg-indigo-600 py-2.5 text-[15px] font-medium text-white active:bg-indigo-700 disabled:opacity-45"
             >
               {creatingDept ? '创建中...' : '创建部门与部门群'}
             </button>

@@ -756,12 +756,7 @@ export class ControlServer {
       const cookieHeader = String(req.headers.cookie || '');
       const mobileCookieMatch = cookieHeader.match(/(?:^|;\s*)musedeck_mobile=([^;]+)/);
       const mobileCookieToken = mobileCookieMatch ? decodeURIComponent(mobileCookieMatch[1]) : '';
-      const hasValidMobileCookie =
-        Boolean(mobileCookieToken) &&
-        (mobileCookieToken === expectedToken ||
-          (this.store.getState().mobile?.pairedDevices || []).some(
-            (d) => d.token === mobileCookieToken
-          ));
+      const hasValidMobileCookie = this.mobileHub.allowsMobileToken(mobileCookieToken);
       const bypass = tokenParam === expectedToken || hasValidMobileCookie;
 
       if (!this.podcasts || !podId) {
@@ -846,12 +841,7 @@ export class ControlServer {
       const cookieHeader = String(req.headers.cookie || '');
       const mobileCookieMatch = cookieHeader.match(/(?:^|;\s*)musedeck_mobile=([^;]+)/);
       const mobileCookieToken = mobileCookieMatch ? decodeURIComponent(mobileCookieMatch[1]) : '';
-      const hasValidMobileCookie =
-        Boolean(mobileCookieToken) &&
-        (mobileCookieToken === expectedToken ||
-          (this.store.getState().mobile?.pairedDevices || []).some(
-            (d) => d.token === mobileCookieToken
-          ));
+      const hasValidMobileCookie = this.mobileHub.allowsMobileToken(mobileCookieToken);
       if ((tokenParam !== expectedToken && !hasValidMobileCookie) || !/^https?:\/\//i.test(targetUrl)) {
         res.writeHead(403);
         res.end('Forbidden');

@@ -1,3 +1,4 @@
+import { PanelLeft, Settings2 } from 'lucide-react';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Building2,
@@ -105,6 +106,30 @@ export const App: React.FC = () => {
   });
   const [activeTab, setActiveTab] = useState<NavTab>('muse');
   const [activeOrgGroupId, setActiveOrgGroupId] = useState<string>(popoutInfo?.groupId || '');
+  const [rail,setRail] = useState(localStorage.getItem('md-rail')==='1');
+  const [archived,setArchived] = useState(false);
+  const [marks,setMarks] = useState<Record<string,{pin?:boolean;star?:boolean;archive?:boolean;icon?:string;seen?:string}>>(()=>{
+    try{return JSON.parse(localStorage.getItem('md-projects')||'{}')}catch{return {}}
+  });
+  const mark = (id:string,patch:Partial<typeof marks[string]>)=>{
+    const next={...marks,[id]:{...marks[id],...patch}};
+    setMarks(next);localStorage.setItem('md-projects',JSON.stringify(next));
+  };
+  useEffect(()=>{
+    const g=state?.orgGroups?.find(g=>g.id===activeOrgGroupId);
+    if(activeTab==='group' && g?.projectId && g.lastMessageAt && marks[g.projectId]?.seen!==g.lastMessageAt) mark(g.projectId,{seen:g.lastMessageAt});
+  },[activeTab,activeOrgGroupId,state?.orgGroups]);
+  useEffect(()=>{
+    const initial=(state?.orgGroups||[]).filter(g=>g.projectId && !marks[g.projectId]?.seen && g.lastMessageAt);
+    if(!initial.length)return;
+    setMarks(old=>{
+      const next={...old};
+      initial.forEach(g=>{next[g.projectId!]={...next[g.projectId!],seen:g.lastMessageAt}});
+      localStorage.setItem('md-projects',JSON.stringify(next));
+      return next;
+    })
+  },[state?.orgGroups]);
+  const toggleRail=()=>{localStorage.setItem('md-rail',rail?'0':'1');setRail(!rail)};
   const [showDepartmentModal, setShowDepartmentModal] = useState(false);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [systemHealth, setSystemHealth] = useState<SystemHealthStatus | null>(null);
@@ -765,8 +790,14 @@ export const App: React.FC = () => {
   return (
     <div className="flex h-screen bg-white text-[#0f172a] select-none">
       {/* Resizable Left Sidebar — Alabaster Surface (Linear / Arc / Raycast style) */}
+      {rail && <aside className="md-rail">
+        <button title="展开侧栏" onClick={toggleRail}><PanelLeft size={18}/></button>
+        <button title="搜索" onClick={()=>setShowCommandPalette(true)}><Search size={18}/></button>
+        {([['muse','Muse',Sparkles],['group','项目',FolderKanban],['clis','智能体',Terminal],['bridge','远程连接',Radio],['settings','设置',Settings2]] as const).map(([key,label,Icon])=>
+          <button key={key} title={label} aria-pressed={activeTab===key} onClick={()=>{if(key==='group'){toggleRail();return}switchTab(key)}}><Icon size={18}/></button>)}
+      </aside>}
       <aside
-        style={{ width: `${leftWidth}px` }}
+        style={{ width: leftWidth, display:rail?'none':undefined }} data-compact={leftWidth<250} data-sidebar=""
         className="relative flex shrink-0 flex-col border-r border-[#e4e7ee] bg-[#f4f5f7]"
       >
         {/* Top Title & Action Icons */}
@@ -832,10 +863,10 @@ export const App: React.FC = () => {
           <div className="flex items-center gap-1">
             <button
               onClick={() => setShowCommandPalette(true)}
-              className="rounded-lg border border-[#dfe3ec] bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#64748b] shadow-2xs transition-colors hover:border-[#cbd5e1] hover:text-[#0f172a]"
+              className="whitespace-nowrap rounded-lg border border-[#dfe3ec] bg-white px-1 py-0.5 font-mono text-[10px] font-semibold text-[#64748b] shadow-2xs transition-colors hover:border-[#cbd5e1] hover:text-[#0f172a]"
               title="打开全局命令面板 (Ctrl+K)"
             >
-              ⌘K
+              {navigator.platform.includes('Mac')?'⌘K':'Ctrl K'}
             </button>
             <button
               onClick={() => {
@@ -851,26 +882,7 @@ export const App: React.FC = () => {
             >
               <Search className="h-3.5 w-3.5" />
             </button>
-            <button
-              onClick={() => switchTab('bridge')}
-              className="relative rounded-lg p-1.5 text-[#64748b] transition-colors hover:bg-[#e8ecf2] hover:text-[#0f172a]"
-              title={
-                tunnelStatus.state === 'running'
-                  ? 'Tailscale 永久域名在线'
-                  : '查看手机直连 & 公网隧道状态'
-              }
-            >
-              <Radio className="h-3.5 w-3.5" />
-              <span
-                className={`absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full ring-2 ring-[#f4f5f7] ${
-                  tunnelStatus.state === 'running'
-                    ? 'bg-emerald-500'
-                    : tunnelStatus.state === 'starting'
-                      ? 'animate-pulse bg-amber-400'
-                      : 'bg-[#cbd5e1]'
-                }`}
-              />
-            </button>
+            <button className="rounded-lg p-1.5 hover:bg-indigo-50" title="收起侧栏" onClick={toggleRail}><PanelLeft size={15}/></button>
           </div>
         </div>
 
@@ -1063,8 +1075,10 @@ export const App: React.FC = () => {
 
             // 1. Project Groups (公司大群 proj-default pinned first!)
             const projectGroups = allGroups
-              .filter((g) => g.kind === 'project' && matchesQuery(g))
+              .filter(g=>g.kind==='project' && matchesQuery(g) && (!!marks[g.projectId||'']?.archive===archived || !!q))
               .sort((a, b) => {
+                const rank=(g:OrgChatGroup)=>marks[g.projectId||'']?.pin?2:marks[g.projectId||'']?.star?1:0;
+                if(rank(a)!==rank(b))return rank(b)-rank(a);
                 if (a.projectId === 'proj-default') return -1;
                 if (b.projectId === 'proj-default') return 1;
                 return (b.lastMessageAt || '').localeCompare(a.lastMessageAt || '');
@@ -1113,7 +1127,7 @@ export const App: React.FC = () => {
                     setProjectMenu({
                       projectId: linkedProject.id,
                       x: Math.min(e.clientX, window.innerWidth - 210),
-                      y: Math.min(e.clientY, window.innerHeight - 190)
+                      y: Math.max(4, Math.min(e.clientY, window.innerHeight - 360))
                     });
                   }}
                   className={`group/item relative flex w-full items-center gap-2 rounded-xl px-2 py-2 transition-all duration-150 ${
@@ -1144,14 +1158,15 @@ export const App: React.FC = () => {
                         size="sm"
                       />
                     ) : (
-                      <OrgGroupMosaicAvatar members={gMembers} muse={state.muse} clis={clis} size="sm" />
+                        grp.kind==='project' ? <span className="md-project-icon" style={{color:['#6559cd','#108578','#ba7728','#3d78c2'][Array.from(grp.id).reduce((n,c)=>n+c.charCodeAt(0),0)%4]}}>{marks[grp.projectId||'']?.icon||<FolderKanban size={17}/>}</span> : <OrgGroupMosaicAvatar members={gMembers} muse={state.muse} clis={clis} size="sm" />
                     )}
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-1.5">
-                        <span className="truncate text-[12.5px] leading-snug">{grp.name}</span>
+                          <span className="truncate text-[13.5px] leading-snug">{marks[grp.projectId||'']?.pin?'↟ ':''}{marks[grp.projectId||'']?.star?'★ ':''}{grp.name}</span>
+                          {!isSel && marks[grp.projectId||'']?.seen && grp.lastMessageAt>marks[grp.projectId||''].seen! && <span title="有新消息" className="h-2 w-2 shrink-0 rounded-full bg-indigo-500"/>}
                         {busyCount > 0 ? (
-                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-red-50 px-1.5 py-0.5 text-[9.5px] font-semibold text-red-600 ring-1 ring-red-200/70">
-                            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-red-500" />
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-indigo-50 px-1.5 py-0.5 text-[9.5px] font-semibold text-red-600 ring-1 ring-red-200/70">
+                            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-indigo-500" />
                             {busyCount}忙
                           </span>
                         ) : grp.status === 'pending_confirm' ? (
@@ -1219,6 +1234,7 @@ export const App: React.FC = () => {
                     </div>
                   </div>
                   <div className="space-y-1">{projectGroups.map(renderGroupRow)}</div>
+                  {(archived||Object.values(marks).some(m=>m.archive)) && <button className="px-3 py-2 text-xs text-[#64748b]" onClick={()=>setArchived(!archived)}>{archived?'返回项目列表':'查看已归档项目'}</button>}
                 </div>
 
                 {/* Section 2: 部门群 */}
@@ -1302,7 +1318,7 @@ export const App: React.FC = () => {
           >
             <span className="flex items-center gap-2">
               <Terminal className="h-3.5 w-3.5 text-[#64748b]" />
-              <span>应用 / CLI 雷达</span>
+              <span>智能体管理</span>
             </span>
             <span className="rounded-md bg-[#e2e7f0] px-1.5 py-0.2 text-[10.5px] font-semibold text-[#475569] tabular-nums">
               {enabledClis.length}
@@ -1319,15 +1335,9 @@ export const App: React.FC = () => {
           >
             <span className="flex items-center gap-2">
               <Radio className="h-3.5 w-3.5 text-[#64748b]" />
-              <span>手机直连 & 公网</span>
+              <span>手机与远程连接</span>
             </span>
-            <span
-              className={`h-2 w-2 rounded-full ${
-                tunnelStatus.state === 'running' || (state.mobile?.pairedDevices?.length || 0) > 0
-                  ? 'bg-emerald-500 ring-2 ring-emerald-500/20'
-                  : 'bg-[#cbd5e1]'
-              }`}
-            />
+
           </button>
 
           <button
@@ -1349,33 +1359,7 @@ export const App: React.FC = () => {
             )}
           </button>
 
-          <button
-            onClick={() => void window.fmc.resetOnboarding()}
-            className={`mt-1.5 flex h-8 w-full items-center justify-between rounded-xl border px-2.5 text-[11.5px] font-semibold transition-all ${
-              state.onboardingCompleted
-                ? 'border-emerald-200/90 bg-emerald-50/80 text-emerald-900 hover:bg-emerald-100/80'
-                : 'border-amber-200/90 bg-amber-50/90 text-amber-900 hover:bg-amber-100/90'
-            }`}
-            title="重新打开初始设置引导（画像 / 隧道 / Muse / 手机直连）"
-          >
-            <span className="flex items-center gap-2">
-              {state.onboardingCompleted ? (
-                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-              ) : (
-                <RotateCcw className="h-3.5 w-3.5 text-amber-600" />
-              )}
-              <span>重新打开初始引导</span>
-            </span>
-            <span
-              className={`rounded-md px-1.5 py-0.2 text-[9.5px] font-semibold ${
-                state.onboardingCompleted
-                  ? 'bg-emerald-500/15 text-emerald-800'
-                  : 'bg-amber-500/15 text-amber-800'
-              }`}
-            >
-              {state.onboardingCompleted ? '已完成' : '待完成'}
-            </span>
-          </button>
+
 
           {systemHealth?.warningText && (
             <div
@@ -1387,9 +1371,7 @@ export const App: React.FC = () => {
           )}
 
           <div className="mt-1.5 flex items-center justify-between gap-1 px-1.5 pt-0.5 text-[10.5px] text-[#64748b]">
-            <span className="truncate font-mono tabular-nums">
-              :{state.controlApi.port} · {tunnelStatus.state === 'running' ? '443 在线' : '本地'}
-            </span>
+
             {systemHealth?.keepAwakeActive && (
               <span
                 className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-emerald-500/10 px-1.5 py-0.5 text-[9.5px] font-semibold text-emerald-700"
@@ -1681,6 +1663,8 @@ export const App: React.FC = () => {
             style={{ top: projectMenu.y, left: projectMenu.x }}
             className="fixed z-50 w-48 overflow-hidden rounded-xl border border-[#e4e4e7] bg-white p-1.5 text-[12.5px] shadow-popover"
           >
+            {(['pin','star','archive'] as const).map((key,i)=><button key={key} className="block w-full rounded-lg px-3 py-2 text-left hover:bg-indigo-50" onClick={()=>{mark(targetProj.id,{[key]:!marks[targetProj.id]?.[key]});setProjectMenu(null)}}>{marks[targetProj.id]?.[key]?['取消置顶','取消收藏','恢复项目'][i]:['置顶项目','收藏项目','归档项目'][i]}</button>)}
+            <div className="flex justify-around border-y py-2">{['','📂','🧪','📐','💡','🚀'].map(icon=><button key={icon} title={icon||'默认图标'} onClick={()=>{mark(targetProj.id,{icon});setProjectMenu(null)}}>{icon||'默认'}</button>)}</div>
             <button
               type="button"
               onClick={() => openProjectCliConfig(targetProj)}
@@ -1855,7 +1839,7 @@ export const App: React.FC = () => {
                 <div className="max-h-56 space-y-1.5 overflow-y-auto">
                   {enabledClis.length === 0 ? (
                     <p className="py-4 text-center text-[12px] text-[#8a8f98]">
-                      当前全局尚未启用任何 CLI，请先前往「应用 / CLI 雷达」开启。
+                      当前全局尚未启用任何 CLI，请先前往「智能体管理」开启。
                     </p>
                   ) : (
                     enabledClis.map((cli) => {

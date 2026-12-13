@@ -295,10 +295,10 @@ export const MobileGroupInfoSheet: React.FC<MobileGroupInfoSheetProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-40 flex flex-col bg-[#EDEDED] text-[#191919]">
+    <div className="fixed inset-0 z-40 flex flex-col bg-[#f4f5fa] text-[#191919]">
       {/* Authentic WeChat Top Header (#EDEDED) */}
       <header
-        className="flex shrink-0 items-center justify-between border-b border-[#DCDCDC] bg-[#EDEDED] px-2 pb-2"
+        className="flex shrink-0 items-center justify-between border-b border-[#DCDCDC] bg-[#f4f5fa] px-2 pb-2"
         style={{ paddingTop: 'max(10px, env(safe-area-inset-top))' }}
       >
         <button
@@ -529,7 +529,7 @@ export const MobileGroupInfoSheet: React.FC<MobileGroupInfoSheetProps> = ({
               aria-checked={showMemberStrip}
               onClick={() => onToggleMemberStrip(!showMemberStrip)}
               className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors ${
-                showMemberStrip ? 'bg-[#07C160]' : 'bg-[#D9D9D9]'
+                showMemberStrip ? 'bg-indigo-600' : 'bg-[#D9D9D9]'
               }`}
             >
               <span
@@ -559,7 +559,7 @@ export const MobileGroupInfoSheet: React.FC<MobileGroupInfoSheetProps> = ({
                   onClick={() => void handleSwitchDecisionMode(opt.id)}
                   className={`rounded-[6px] py-2 text-[12.5px] font-medium transition-colors ${
                     orgDecisionMode === opt.id
-                      ? 'bg-[#07C160] text-white'
+                      ? 'bg-indigo-600 text-white'
                       : 'bg-[#F2F2F2] text-[#555555] active:bg-[#E5E5E5]'
                   }`}
                 >

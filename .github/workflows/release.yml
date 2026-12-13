@@ -15,6 +15,21 @@ permissions:
   contents: write
 
 jobs:
+  reliability:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npm run test:integration
+      - run: npm run test:mobile
+
   build-windows:
     name: Windows (x64 .exe)
     runs-on: windows-latest
@@ -254,11 +269,15 @@ jobs:
 
   publish-release:
     name: Publish Multi-Platform GitHub Release
-    needs: [build-windows, build-macos, build-linux, build-android, build-ios]
-    if: always() && (startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '')
+    needs: [reliability, build-windows, build-macos, build-linux, build-android, build-ios]
+    if: success() && (startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
 
       - name: Download all platform build artifacts
         uses: actions/download-artifact@v4
@@ -269,6 +288,14 @@ jobs:
       - name: List collected artifacts
         run: ls -lh all-artifacts/
 
+      - name: Verify version metadata, release notes, and all 7 platform artifacts
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ -n "${{ inputs.release_tag }}" ]; then
+            TAG="${{ inputs.release_tag }}"
+          fi
+          node scripts/verify-release-artifacts.cjs --tag "$TAG" --dir all-artifacts
+
       - name: Publish or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -278,9 +305,13 @@ jobs:
             TAG="${{ inputs.release_tag }}"
           fi
           if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release view "$TAG" --json body -q .body > existing-release-body.md || true
+            node scripts/prepare-release-notes.cjs --tag "$TAG" --existing-body-file existing-release-body.md --out final-release-notes.md
+            gh release edit "$TAG" --notes-file final-release-notes.md
             gh release upload "$TAG" all-artifacts/* --clobber
           else
+            node scripts/prepare-release-notes.cjs --tag "$TAG" --out final-release-notes.md
             gh release create "$TAG" all-artifacts/* \
               --title "MuseDeck ${TAG} (全平台桌面端 + 移动端)" \
-              --generate-notes
+              --notes-file final-release-notes.md
           fi

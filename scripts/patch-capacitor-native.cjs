@@ -62,9 +62,12 @@ if (fs.existsSync(androidDir)) {
   if (fs.existsSync(mainActPath)) {
     const mainActSrc = `package com.musedeck.mobile;
 
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.view.View;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebView;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
@@ -73,24 +76,47 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
+    private boolean currentDark = false;
+
+    private void applySystemBarTheme(final boolean isDark) {
+        currentDark = isDark;
+        runOnUiThread(() -> {
+            int statusColor = Color.parseColor(isDark ? "#151720" : "#F4F5FA");
+            int navColor = Color.parseColor(isDark ? "#191C26" : "#FFFFFF");
+            getWindow().setStatusBarColor(statusColor);
+            getWindow().setNavigationBarColor(navColor);
+
+            View decorView = getWindow().getDecorView();
+            WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(getWindow(), decorView);
+            if (controller != null) {
+                controller.setAppearanceLightStatusBars(!isDark);
+                controller.setAppearanceLightNavigationBars(!isDark);
+            }
+
+            View content = findViewById(android.R.id.content);
+            if (content != null) {
+                content.setBackgroundColor(statusColor);
+            }
+        });
+    }
+
+    private class ThemeBridge {
+        @JavascriptInterface
+        public void setDark(boolean isDark) {
+            applySystemBarTheme(isDark);
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
-        getWindow().setStatusBarColor(Color.parseColor("#EDEDED"));
-        getWindow().setNavigationBarColor(Color.parseColor("#F7F7F7"));
-
-        View decorView = getWindow().getDecorView();
-        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(getWindow(), decorView);
-        if (controller != null) {
-            controller.setAppearanceLightStatusBars(true);
-            controller.setAppearanceLightNavigationBars(true);
-        }
+        int nightFlags = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        applySystemBarTheme(nightFlags == Configuration.UI_MODE_NIGHT_YES);
 
         View content = findViewById(android.R.id.content);
         if (content != null) {
-            content.setBackgroundColor(Color.parseColor("#EDEDED"));
             ViewCompat.setOnApplyWindowInsetsListener(content, (v, windowInsets) -> {
                 Insets bars = windowInsets.getInsets(
                     WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
@@ -101,11 +127,28 @@ public class MainActivity extends BridgeActivity {
                 return WindowInsetsCompat.CONSUMED;
             });
         }
+
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            WebView webView = getBridge().getWebView();
+            webView.addJavascriptInterface(new ThemeBridge(), "MuseDeckAndroidTheme");
+        }
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        applySystemBarTheme(currentDark);
+        if (getBridge() != null && getBridge().getWebView() != null) {
+            getBridge().getWebView().evaluateJavascript(
+                "window.dispatchEvent(new Event('musedeck:native-resume'));",
+                null
+            );
+        }
     }
 }
 `;
     fs.writeFileSync(mainActPath, mainActSrc, 'utf-8');
-    console.log('[patch-capacitor-native] Patched MainActivity.java (light system bars + safe-area & IME keyboard insets)');
+    console.log('[patch-capacitor-native] Patched MainActivity.java (dynamic theme-synced system bars + safe-area & IME insets)');
   }
 
   const gradlePath = path.join(androidDir, 'app', 'build.gradle');

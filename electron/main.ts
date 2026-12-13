@@ -1,4 +1,5 @@
-import { execFile } from 'child_process';
+import { registerHistoryIpc } from './historyIpc';
+import { getCustomIconPaths, resolveDefaultAppIconPath, resolveAppIconPath, wrapPngAsIco, clipImageFileToSquirclePng, updateWindowsShortcutsIcon } from './appIcons';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -47,11 +48,11 @@ import {
   computeSingleCliModelRecommendation,
   computeSmartRoleRecommendations
 } from './roleRecommender';
-import { readLocalCliSessionMessages, scanLocalCliSessions } from './sessionScanner';
+import { registerProjectIpc } from './projectIpc';
+import { registerRemoteIpc } from './remoteIpc';
 import { MdDocManager, PodcastManager, PublishedMdDoc, PublishedPodcast, PublishedSpace, SpaceManager } from './spaceManager';
 import {
   AppSettings,
-  CliId,
   CliPresetCliSnapshot,
   CliPresetGroup,
   CliUserConfig,
@@ -944,154 +945,6 @@ function hideAllEmbeddedViews(): void {
   activeEmbedded = null;
 }
 
-function getCustomIconPaths(): { pngPath: string; icoPath: string } {
-  const dir = path.join(app.getPath('userData'), 'fmc-data');
-  fs.mkdirSync(dir, { recursive: true });
-  return {
-    pngPath: path.join(dir, 'custom-muse-icon.png'),
-    icoPath: path.join(dir, 'custom-muse-icon.ico')
-  };
-}
-
-function resolveDefaultAppIconPath(): string {
-  const candidates =
-    process.platform === 'win32'
-      ? [
-          path.join(process.resourcesPath, 'build', 'icon.ico'),
-          path.join(process.resourcesPath, 'build', 'icon.png'),
-          path.join(app.getAppPath(), 'build', 'icon.ico'),
-          path.join(app.getAppPath(), 'build', 'icon.png')
-        ]
-      : [
-          path.join(process.resourcesPath, 'build', 'icon.png'),
-          path.join(app.getAppPath(), 'build', 'icon.png'),
-          path.join(process.resourcesPath, 'build', 'icon.ico'),
-          path.join(app.getAppPath(), 'build', 'icon.ico')
-        ];
-  return candidates.find((p) => fs.existsSync(p)) || '';
-}
-
-function resolveAppIconPath(): string {
-  try {
-    const { icoPath, pngPath } = getCustomIconPaths();
-    if (fs.existsSync(icoPath)) return icoPath;
-    if (fs.existsSync(pngPath)) return pngPath;
-  } catch {
-    // ignore before app ready
-  }
-  return resolveDefaultAppIconPath();
-}
-
-function wrapPngAsIco(pngBuf: Buffer): Buffer {
-  const header = Buffer.alloc(22);
-  header.writeUInt16LE(0, 0);
-  header.writeUInt16LE(1, 2);
-  header.writeUInt16LE(1, 4);
-  header.writeUInt8(0, 6); // 256px
-  header.writeUInt8(0, 7); // 256px
-  header.writeUInt8(0, 8);
-  header.writeUInt8(0, 9);
-  header.writeUInt16LE(1, 10);
-  header.writeUInt16LE(32, 12);
-  header.writeUInt32LE(pngBuf.length, 14);
-  header.writeUInt32LE(22, 18);
-  return Buffer.concat([header, pngBuf]);
-}
-
-function clipImageFileToSquirclePng(srcPath: string, pngOutPath: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const ps = `
-Add-Type -AssemblyName System.Drawing
-$img = [System.Drawing.Image]::FromFile($env:FMC_ICON_SRC)
-$size = 256
-$bmp = New-Object System.Drawing.Bitmap($size, $size, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
-$g = [System.Drawing.Graphics]::FromImage($bmp)
-$g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-$g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-$g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
-$g.Clear([System.Drawing.Color]::Transparent)
-$r = 56
-$p = New-Object System.Drawing.Drawing2D.GraphicsPath
-$p.AddArc(0, 0, $r, $r, 180, 90)
-$p.AddArc($size - $r, 0, $r, $r, 270, 90)
-$p.AddArc($size - $r, $size - $r, $r, $r, 0, 90)
-$p.AddArc(0, $size - $r, $r, $r, 90, 90)
-$p.CloseFigure()
-$g.SetClip($p)
-$g.FillRectangle([System.Drawing.Brushes]::WhiteSmoke, 0, 0, $size, $size)
-$minSide = [int]([Math]::Min($img.Width, $img.Height) / 1.06)
-$sx = [int](($img.Width - $minSide) / 2)
-$sy = [int](($img.Height - $minSide) / 2)
-$srcRect = New-Object System.Drawing.Rectangle($sx, $sy, $minSide, $minSide)
-$dstRect = New-Object System.Drawing.Rectangle(0, 0, $size, $size)
-$g.DrawImage($img, $dstRect, $srcRect, [System.Drawing.GraphicsUnit]::Pixel)
-$g.Dispose()
-$img.Dispose()
-$bmp.Save($env:FMC_ICON_DST, [System.Drawing.Imaging.ImageFormat]::Png)
-$bmp.Dispose()
-`;
-    execFile(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', ps],
-      {
-        windowsHide: true,
-        timeout: 15000,
-        env: { ...process.env, FMC_ICON_SRC: srcPath, FMC_ICON_DST: pngOutPath }
-      },
-      (err) => resolve(!err && fs.existsSync(pngOutPath))
-    );
-  });
-}
-
-function updateWindowsShortcutsIcon(icoPath: string): Promise<number> {
-  if (process.platform !== 'win32') return Promise.resolve(0);
-  return new Promise((resolve) => {
-    const ps = `
-$ico = $env:FMC_ICO_PATH
-$ws = New-Object -ComObject WScript.Shell
-$dirs = @(
-  [Environment]::GetFolderPath('Desktop'),
-  [Environment]::GetFolderPath('CommonDesktopDirectory'),
-  (Join-Path $env:APPDATA 'Microsoft\\Windows\\Start Menu\\Programs')
-)
-$names = @('MuseDeck.lnk', 'Feishu Muse Commander.lnk')
-$updated = 0
-foreach ($d in $dirs) {
-  if (-not $d -or -not (Test-Path $d)) { continue }
-  foreach ($n in $names) {
-    $lnk = Join-Path $d $n
-    if (Test-Path $lnk) {
-      try {
-        $sc = $ws.CreateShortcut($lnk)
-        $sc.IconLocation = "$ico,0"
-        $sc.Save()
-        $updated++
-      } catch {}
-    }
-  }
-}
-try {
-  Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class ShNotify { [DllImport("shell32.dll")] public static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2); }'
-  [ShNotify]::SHChangeNotify(0x08000000, 0, [IntPtr]::Zero, [IntPtr]::Zero)
-} catch {}
-Write-Output $updated
-`;
-    execFile(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', ps],
-      {
-        windowsHide: true,
-        timeout: 15000,
-        env: { ...process.env, FMC_ICO_PATH: icoPath }
-      },
-      (_err, stdout) => {
-        const count = Number.parseInt(String(stdout || '').trim(), 10);
-        resolve(Number.isFinite(count) ? count : 0);
-      }
-    );
-  });
-}
-
 function applyLiveAppIcon(iconPath: string): void {
   if (!iconPath || !fs.existsSync(iconPath)) return;
   const img = nativeImage.createFromPath(iconPath);
@@ -1361,14 +1214,14 @@ async function sendTextToMuseChat(
         true
       )) as boolean;
 
+      if (!focusedInput) return { ok:false, message:'图片未粘贴，请检查 Muse 登录状态' };
       if (focusedInput) {
         const prevText = clipboard.readText();
         const prevImg = clipboard.readImage();
         try {
           for (const imgPath of imagePaths.slice(0, 4)) {
-            if (!fs.existsSync(imgPath)) continue;
-            const nImg = nativeImage.createFromPath(imgPath);
-            if (nImg.isEmpty()) continue;
+            const nImg = imgPath.startsWith('data:') ? nativeImage.createFromDataURL(imgPath) : nativeImage.createFromPath(imgPath);
+            if (nImg.isEmpty()) return { ok:false, message:'图片读取失败' };
             clipboard.writeImage(nImg);
             view.webContents.focus();
             view.webContents.paste();
@@ -2132,11 +1985,14 @@ function registerIpcHandlers(): void {
     return st;
   });
 
-async function sendMuseChatInternal(text: string): Promise<{ ok: boolean; message: string }> {
+async function sendMuseChatInternal(text: string, images?: string[]): Promise<{ ok: boolean; message: string }> {
   syncUserApprovalFromChatOrButton(text);
-  recordMirroredNativeMessage('user', text);
-  startMuseActivityRun(text);
-  return sendTextToMuseChat(text);
+  const result = await sendTextToMuseChat(text, images);
+  if (result.ok) {
+    recordMirroredNativeMessage('user', text);
+    startMuseActivityRun(text);
+  }
+  return result;
 }
 
 async function readMuseMessagesInternal(): Promise<{
@@ -2913,7 +2769,13 @@ async function readMuseMessagesInternal(): Promise<{
   sendMuseChatBridge = sendMuseChatInternal;
   readMuseMessagesBridge = readMuseMessagesInternal;
 
-  ipcMain.handle('muse:sendChat', (_ev, text: string) => sendMuseChatInternal(text));
+  ipcMain.handle('muse:sendChat', (_ev, text: string, images?: string[]) => {
+    if (images && (!Array.isArray(images) || images.length > 4 ||
+        images.some(data => typeof data !== 'string' || data.length > 11500000 || !/^data:image\/(png|jpeg|webp);base64,/.test(data)))) {
+      return { ok: false, message: '图片格式或大小不支持' };
+    }
+    return sendMuseChatInternal(text, images);
+  });
   ipcMain.handle('muse:readMessages', () => readMuseMessagesInternal());
   ipcMain.handle('muse:getActivity', () => currentMuseActivity);
 
@@ -4676,156 +4538,6 @@ async function readMuseMessagesInternal(): Promise<{
     }
   });
 
-  ipcMain.handle(
-    'project:create',
-    (
-      _ev,
-      input: { name: string; description?: string; repoPath?: string; createdBy?: 'user' | 'muse' }
-    ) => {
-      const proj = store.addProject({
-        name: input.name,
-        description: input.description,
-        repoPath: input.repoPath,
-        createdBy: input.createdBy || 'user'
-      });
-      groupOrg?.syncProjectsAndMembers(true);
-      broadcast('state:changed', store.getState());
-      return proj;
-    }
-  );
-
-  ipcMain.handle(
-    'project:update',
-    (
-      _ev,
-      id: string,
-      patch: { name?: string; description?: string; repoPath?: string; allowedClis?: string[] | null }
-    ) => {
-      store.updateProject(id, patch);
-      groupOrg?.syncProjectsAndMembers(true);
-      const st = store.getState();
-      broadcast('state:changed', st);
-      return st;
-    }
-  );
-
-  ipcMain.handle('project:delete', (_ev, id: string) => {
-    store.deleteProject(id);
-    groupOrg?.syncProjectsAndMembers(true);
-    const st = store.getState();
-    broadcast('state:changed', st);
-    return st;
-  });
-
-  ipcMain.handle('sessions:scanLocal', (_ev, repoPath?: string) => {
-    return scanLocalCliSessions(repoPath);
-  });
-
-  ipcMain.handle(
-    'sessions:importLocal',
-    (
-      _ev,
-      items: Array<{
-        cliId: CliId;
-        externalSessionId: string;
-        filePath: string;
-        cwd: string;
-        title: string;
-      }>,
-      targetProjectId?: string
-    ) => {
-      let importedCount = 0;
-      for (const item of items || []) {
-        const parsed = readLocalCliSessionMessages(item.cliId, item.filePath);
-        if (!parsed.meta || parsed.messages.length === 0) continue;
-
-        let projId = targetProjectId;
-        if (!projId) {
-          const existingByPath = item.cwd
-            ? store
-                .getState()
-                .projects.find(
-                  (p) =>
-                    p.repoPath.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase() ===
-                    item.cwd.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
-                )
-            : undefined;
-          if (existingByPath) {
-            projId = existingByPath.id;
-          } else if (item.cwd) {
-            const created = store.addProject({
-              name: path.basename(item.cwd) || parsed.meta.projectGuessName,
-              description: `从本地 ${item.cliId} 历史会话自动归类导入`,
-              repoPath: item.cwd,
-              createdBy: 'user'
-            });
-            projId = created.id;
-          } else {
-            projId = store.getState().projects[0]?.id || 'proj-default';
-          }
-        }
-
-        const already = (store.getState().sessions || []).find(
-          (s) => s.projectId === projId && s.externalSessionId === item.externalSessionId
-        );
-        if (already) continue;
-
-        const now = new Date().toISOString();
-        const sessionId = `sess-${crypto.randomBytes(4).toString('hex')}`;
-        store.update((s) => {
-          if (!Array.isArray(s.sessions)) s.sessions = [];
-          s.sessions.unshift({
-            id: sessionId,
-            projectId: projId!,
-            cliId: item.cliId,
-            title: item.title || parsed.meta!.title,
-            externalSessionId: item.externalSessionId,
-            source: 'imported',
-            createdAt: parsed.messages[0]?.timestamp || now,
-            updatedAt: parsed.meta!.updatedAt || now
-          });
-        });
-
-        for (const msg of parsed.messages.slice(-40)) {
-          store.addMessage({
-            projectId: projId!,
-            sessionId,
-            source: msg.role === 'user' ? 'user' : 'cli',
-            agentId: item.cliId,
-            role: msg.role === 'user' ? 'directive' : 'output',
-            title: msg.role === 'user' ? '本地历史提问（已导入）' : `${item.cliId} 历史回复`,
-            content: msg.content,
-            status: 'done'
-          });
-        }
-        importedCount += 1;
-      }
-      groupOrg?.syncProjectsAndMembers(true);
-      const st = store.getState();
-      broadcast('state:changed', st);
-      return { state: st, importedCount };
-    }
-  );
-
-  ipcMain.handle('sessions:create', (_ev, projectId: string, cliId: CliId, title?: string) => {
-    const now = new Date().toISOString();
-    const session = {
-      id: `sess-${crypto.randomBytes(4).toString('hex')}`,
-      projectId,
-      cliId,
-      title: (title || '').trim() || `新对话 ${new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}`,
-      source: 'local' as const,
-      createdAt: now,
-      updatedAt: now
-    };
-    const st = store.update((s) => {
-      if (!Array.isArray(s.sessions)) s.sessions = [];
-      s.sessions.unshift(session);
-    });
-    broadcast('state:changed', st);
-    return { state: st, session };
-  });
-
   ipcMain.handle('benchmarks:get', () => benchmarks.getCache());
   ipcMain.handle('benchmarks:refresh', async () => {
     const res = await triggerMuseBenchmarkRefresh(true);
@@ -4956,53 +4668,6 @@ async function readMuseMessagesInternal(): Promise<{
   ipcMain.handle('questions:mutate', (_ev, payload) => mutateOpenQuestionInternal(payload));
 
   // Mobile Direct Workbench (/m PWA) pairing & device management IPCs
-  ipcMain.handle('mobile:getPairingInfo', async (_ev, options?: { regenerate?: boolean }) => {
-    if (!controlServer?.mobileHub) {
-      return {
-        ok: false,
-        code: '',
-        pin: '',
-        expiresAt: '',
-        publicUrl: '',
-        lanUrl: '',
-        lanIps: [],
-        allowLanAccess: false,
-        primaryPairUrl: '',
-        lanPairUrl: '',
-        qrSvgDataUrl: '',
-        lanQrSvgDataUrl: '',
-        onlineClients: 0,
-        pairedDevices: []
-      };
-    }
-    return controlServer.mobileHub.getPairingInfo(options);
-  });
-
-  ipcMain.handle(
-    'mobile:updateConfig',
-    (
-      _ev,
-      patch: {
-        preferredMode?: import('./store').MobileAccessMode;
-        enabled?: boolean;
-        customPasscode?: string;
-      }
-    ) => {
-      const st = store.update((s) => {
-        if (!s.mobile) {
-          s.mobile = { preferredMode: 'mobile_web', enabled: true, pairedDevices: [] };
-        }
-        if (patch.preferredMode) s.mobile.preferredMode = patch.preferredMode;
-        if (patch.enabled !== undefined) s.mobile.enabled = Boolean(patch.enabled);
-        if (patch.customPasscode !== undefined) {
-          s.mobile.customPasscode = String(patch.customPasscode || '').trim().slice(0, 32);
-        }
-      });
-      broadcast('state:changed', st);
-      return st;
-    }
-  );
-
   ipcMain.handle(
     'artifacts:sendToCli',
     async (
@@ -5106,16 +4771,6 @@ async function readMuseMessagesInternal(): Promise<{
       };
     }
   );
-
-  ipcMain.handle('mobile:revokeDevice', (_ev, deviceId: string) => {
-    controlServer?.mobileHub.disconnectDevice(deviceId);
-    const st = store.update((s) => {
-      if (!s.mobile) return;
-      s.mobile.pairedDevices = (s.mobile.pairedDevices || []).filter((d) => d.id !== deviceId);
-    });
-    broadcast('state:changed', st);
-    return st;
-  });
 
   ipcMain.handle('research:read', (_ev, id: string) => {
     const note = (store.getState().researchNotes || []).find((n) => n.id === id);
@@ -5720,6 +5375,10 @@ async function readMuseMessagesInternal(): Promise<{
     return true;
   });
 
+  registerHistoryIpc(store);
+  registerProjectIpc(store, groupOrg, checkpoints, broadcast);
+  registerRemoteIpc(store, controlServer, tunnel, broadcast);
+
   ipcMain.handle('shell:openDataDir', async () => {
     const dir = path.join(app.getPath('userData'), 'fmc-data');
     fs.mkdirSync(dir, { recursive: true });
@@ -5937,20 +5596,6 @@ async function readMuseMessagesInternal(): Promise<{
     return { ok: true, memberId: targetMember.id, taskId: res.task.taskId, state: store.getState() };
   });
 
-  ipcMain.handle('checkpoint:list', (_ev, filter?: { projectId?: string; agentId?: string }) =>
-    checkpoints ? checkpoints.listCheckpoints(filter) : []
-  );
-  ipcMain.handle(
-    'checkpoint:diff',
-    async (_ev, params: { cwd?: string; mode: 'turn' | 'uncommitted' | 'branch'; taskId?: string }) =>
-      checkpoints
-        ? checkpoints.getDiff(params)
-        : { ok: false, files: [], summary: '', error: 'Checkpoint manager not initialized' }
-  );
-  ipcMain.handle('checkpoint:revert', async (_ev, taskId: string) =>
-    checkpoints ? checkpoints.revertCheckpoint(taskId) : { ok: false, message: 'Checkpoint manager not initialized' }
-  );
-
   ipcMain.handle(
     'acp:saveAgent',
     (
@@ -6013,26 +5658,7 @@ async function readMuseMessagesInternal(): Promise<{
     return st;
   });
 
-  const formatGuestInfo = (rec: { token: string; groupId: string; groupName: string; createdAt: string; expiresAt: string }) => {
-    const st = store.getState();
-    const port = st.controlApi.port || 18787;
-    const base = (tunnel?.getStatus().url || st.controlApi.tunnelUrl || '').trim().replace(/\/+$/, '');
-    const localUrl = `http://127.0.0.1:${port}/g/${encodeURIComponent(rec.token)}`;
-    const url = base ? `${base}/g/${encodeURIComponent(rec.token)}` : localUrl;
-    return { ...rec, url, localUrl };
-  };
 
-  ipcMain.handle('guest:createLink', (_ev, groupId: string) => {
-    const rec = controlServer.guestShare.createLink(store, groupId);
-    return formatGuestInfo(rec);
-  });
-  ipcMain.handle('guest:getLink', (_ev, groupId: string) => {
-    const rec = controlServer.guestShare.getForGroup(groupId);
-    return rec ? formatGuestInfo(rec) : null;
-  });
-  ipcMain.handle('guest:revokeLink', (_ev, groupId: string) => {
-    return controlServer.guestShare.revokeForGroup(groupId) > 0;
-  });
 }
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -6045,7 +5671,16 @@ if (!gotSingleInstanceLock) {
 }
 
 app.whenReady().then(async () => {
-  store = new FmcStore();
+  try {
+    store = new FmcStore();
+  } catch (error) {
+    dialog.showErrorBox('MuseDeck 无法加载本地数据', String(error));
+    app.quit();
+    return;
+  }
+  if (store.recoveryNotice) {
+    dialog.showMessageBoxSync({ type: 'warning', message: store.recoveryNotice });
+  }
   checkpoints = new CheckpointManager();
   keepAwake = new KeepAwakeManager({
     keepAwakeOnTunnel: store.getState().settings?.keepAwakeOnTunnel !== false,
@@ -6375,3 +6010,5 @@ app.on('window-all-closed', () => {
     app.quit();
   }
 });
+
+app.on('will-quit', () => store?.close());

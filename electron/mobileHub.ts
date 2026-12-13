@@ -170,25 +170,6 @@ export function detectLanIps(): string[] {
   return Array.from(new Set(candidates.map((c) => c.ip)));
 }
 
-function parseCookies(header: string | undefined): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!header) return out;
-  for (const part of header.split(';')) {
-    const idx = part.indexOf('=');
-    if (idx <= 0) continue;
-    const k = part.slice(0, idx).trim();
-    const v = part.slice(idx + 1).trim();
-    if (k) {
-      try {
-        out[k] = decodeURIComponent(v);
-      } catch {
-        out[k] = v;
-      }
-    }
-  }
-  return out;
-}
-
 function describeUserAgent(uaRaw: string | undefined, customName?: string): string {
   const cleanCustom = (customName || '').trim().slice(0, 40);
   if (cleanCustom) return cleanCustom;
@@ -221,6 +202,23 @@ function describeUserAgent(uaRaw: string | undefined, customName?: string): stri
 }
 
 export class MobileHub {
+  private readonly chatRequests = new Map<string, Promise<{ ok: boolean; message: string }>>();
+
+  private sendChatOnce(deviceId: string, requestId: string, text: string) {
+    const send = () => this.hooks
+      ? this.hooks.sendChatMessage(text)
+      : Promise.resolve({ ok: false, message: '桌面端发送桥接未就绪' });
+    if (!/^[a-f0-9]{32}$/.test(requestId)) return send();
+    const key = deviceId + ':' + requestId;
+    const existing = this.chatRequests.get(key);
+    if (existing) return existing;
+    if (this.chatRequests.size >= 2048) return Promise.resolve({ ok: false, message: '消息繁忙，请稍后重试' });
+    const result = send();
+    this.chatRequests.set(key, result);
+    setTimeout(() => this.chatRequests.delete(key), 10 * 60_000).unref();
+    return result;
+  }
+
   private store: FmcStore;
   private workflow: WorkflowManager;
   private spaces?: SpaceManager;
@@ -350,6 +348,20 @@ export class MobileHub {
       // ignore
     }
     this.hooks?.onMobileClientsChanged?.(this.sseClients.size);
+  }
+
+  refreshAccess(): void {
+    const mobile = this.store.getState().mobile;
+    if (!mobile?.enabled) this.tickets = [];
+    const allowed = new Set(mobile?.enabled ? mobile.pairedDevices.map(d => d.id) : []);
+    for (const [cid, client] of this.sseClients) {
+      if (!allowed.has(client.deviceId)) this.removeClient(cid);
+    }
+  }
+
+  allowsMobileToken(token: string): boolean {
+    const mobile = this.store.getState().mobile;
+    return !!token && !!mobile?.enabled && mobile.pairedDevices.some(d => d.token === token);
   }
 
   disconnectDevice(deviceId: string): void {
@@ -537,15 +549,10 @@ export class MobileHub {
     const st = this.store.getState();
     const authHeader = String(req.headers.authorization || '');
     const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    const cookies = parseCookies(req.headers.cookie);
-    const cookieToken = cookies['musedeck_mobile'] || '';
-    const queryToken = parsed.searchParams.get('mtoken') || '';
-    const token = bearer || cookieToken || queryToken;
-    if (!token) return { ok: false, deviceId: '', deviceName: '' };
-
-    if (token === st.controlApi.token) {
-      return { ok: true, deviceId: 'master', deviceName: 'Master Token' };
-    }
+    const queryToken = req.method === 'GET' && parsed.pathname === '/api/mobile/stream'
+      ? parsed.searchParams.get('mtoken') || '' : '';
+    const token = bearer || queryToken;
+    if (!this.allowsMobileToken(token)) return { ok: false, deviceId: '', deviceName: '' };
 
     const devices = st.mobile?.pairedDevices || [];
     const matched = devices.find((d) => d.token === token);
@@ -567,7 +574,7 @@ export class MobileHub {
   private buildSetCookieHeader(req: http.IncomingMessage, token: string): string {
     const proto = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
     const isHttps = proto === 'https' || Boolean((req.socket as { encrypted?: boolean }).encrypted);
-    return `musedeck_mobile=${encodeURIComponent(token)}; Path=/; Max-Age=31536000; SameSite=Lax${
+    return `musedeck_mobile=${encodeURIComponent(token)}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax${
       isHttps ? '; Secure' : ''
     }`;
   }
@@ -840,14 +847,21 @@ self.addEventListener('fetch', (event) => {
       return true;
     }
 
+    if (req.method === 'POST' && pathname === '/api/mobile/logout') {
+      this.sendMobileJson(req, res, 200, { ok: true }, {
+        'Set-Cookie': 'musedeck_mobile=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax'
+      });
+      return true;
+    }
+
+    if (!this.store.getState().mobile?.enabled) {
+      this.sendMobileJson(req, res, 403, { ok: false, error: '电脑端已关闭手机直连' });
+      return true;
+    }
+
     // 1. Public pairing exchange endpoint (validates one-time QR code, 6-digit temporary PIN, OR user's custom fixed passcode)
     if (req.method === 'POST' && pathname === '/api/mobile/pair') {
       const st = this.store.getState();
-      if (st.mobile?.enabled === false) {
-        this.sendMobileJson(req, res, 403, { ok: false, error: '电脑端已关闭手机直连开关' });
-        return true;
-      }
-
       const clientIp =
         String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() ||
         req.socket.remoteAddress ||
@@ -864,6 +878,10 @@ self.addEventListener('fetch', (event) => {
 
       this.pruneTickets();
       const body = await this.readJsonBody(req);
+      if (!this.store.getState().mobile?.enabled) {
+        this.sendMobileJson(req, res, 403, { ok: false, error: '手机直连已关闭' });
+        return true;
+      }
       const code = String(body.code || '').trim();
       const pin = String(body.pin || '').trim();
       const pinCompact = pin.replace(/\s+/g, '');
@@ -914,6 +932,7 @@ self.addEventListener('fetch', (event) => {
         }
         s.mobile.pairedDevices = [device, ...(s.mobile.pairedDevices || [])].slice(0, 12);
       });
+      this.refreshAccess();
       this.hooks?.onStateChanged();
 
       const port = st.controlApi.port || 18787;
@@ -946,11 +965,7 @@ self.addEventListener('fetch', (event) => {
     if (req.method === 'POST' && pathname === '/api/mobile/session') {
       const body = await this.readJsonBody(req);
       const token = String(body.token || '').trim();
-      const st = this.store.getState();
-      const matched =
-        token &&
-        (token === st.controlApi.token ||
-          (st.mobile?.pairedDevices || []).some((d) => d.token === token));
+      const matched = this.allowsMobileToken(token);
       if (!matched) {
         this.sendMobileJson(req, res, 401, { ok: false, error: '设备凭证已失效，请重新扫码配对' });
         return true;
@@ -1089,9 +1104,7 @@ self.addEventListener('fetch', (event) => {
         this.sendMobileJson(req, res, 400, { ok: false, error: '消息不能为空' });
         return true;
       }
-      const result = this.hooks
-        ? await this.hooks.sendChatMessage(text)
-        : { ok: false, message: '桌面端发送桥接未就绪' };
+      const result = await this.sendChatOnce(auth.deviceId, String(body.requestId || ''), text);
       this.sendMobileJson(req, res, 200, result);
       return true;
     }
@@ -1175,6 +1188,11 @@ self.addEventListener('fetch', (event) => {
       const lvl = String(body.level || '') as PermissionLevel;
       if (!['ask_review', 'default', 'auto', 'turbo'].includes(lvl)) {
         this.sendMobileJson(req, res, 400, { ok: false, error: '无效的权限等级' });
+        return true;
+      }
+      const levels: PermissionLevel[] = ['ask_review', 'default', 'auto', 'turbo'];
+      if (levels.indexOf(lvl) > levels.indexOf(this.store.getState().permissionLevel)) {
+        this.sendMobileJson(req, res, 403, { ok: false, error: '请在电脑端提高执行权限' });
         return true;
       }
       this.hooks?.setPermissionLevel(lvl);
@@ -1736,7 +1754,13 @@ self.addEventListener('fetch', (event) => {
         rawMode === 'turn' ? 'turn' : rawMode === 'branch' ? 'branch' : 'uncommitted';
       const cwd = parsed.searchParams.get('cwd') || undefined;
       const taskId = parsed.searchParams.get('taskId') || undefined;
-      const diff = await this.checkpoints.getDiff({ cwd, mode, taskId });
+      const state = this.store.getState();
+      const known = [...state.projects, ...(state.orgGroups || [])].some(p => p.repoPath && p.repoPath === cwd);
+      if (mode !== 'turn' && !known) {
+        this.sendMobileJson(req, res, 403, { ok: false, error: '请先在电脑端关联项目目录' });
+        return true;
+      }
+      const diff = await this.checkpoints.getDiff({ cwd: known ? cwd : undefined, mode, taskId });
       this.sendMobileJson(req, res, 200, diff);
       return true;
     }
@@ -1748,6 +1772,10 @@ self.addEventListener('fetch', (event) => {
       }
       const body = await this.readJsonBody(req);
       const taskId = String(body.taskId || '').trim();
+      if (this.store.getState().permissionLevel === 'ask_review') {
+        this.sendMobileJson(req, res, 403, { ok: false, message: '只读规划模式不允许回退文件' });
+        return true;
+      }
       const resRev = await this.checkpoints.revertCheckpoint(taskId);
       this.sendMobileJson(req, res, 200, resRev);
       return true;

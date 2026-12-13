@@ -79,6 +79,7 @@ const QUICK_PROMPTS = [
 ];
 
 // Keep last rendered messages in memory across tab switches for instant zero-flash return
+let cachedPictures:string[]=[];
 let cachedNativeMessages: MuseChatMessage[] = [];
 
 function renderInlineRich(text: string): React.ReactNode[] {
@@ -334,8 +335,35 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
   onOpenOrgGroup,
   isPopout = false
 }) => {
+  const [panel,setPanel]=useState<'任务'|'资源'|'活动'|null>(null);
+  const [picker,setPicker]=useState<'添加'|'提及'|'调度'|'指令'|null>(null);
+  const [showPixelHelper,setShowPixelHelper]=useState(()=>localStorage.getItem('md-pixel')!=='off');
+  useEffect(()=>{
+    const sync=()=>setShowPixelHelper(localStorage.getItem('md-pixel')!=='off');
+    window.addEventListener('musedeck:pixel-changed',sync);
+    window.addEventListener('storage',sync);
+    return ()=>{window.removeEventListener('musedeck:pixel-changed',sync);window.removeEventListener('storage',sync)};
+  },[]);
+  const [pictures,setPictures]=useState<string[]>(()=>cachedPictures);
+  useEffect(()=>{cachedPictures=pictures},[pictures]);
+  const fileRef=useRef<HTMLInputElement>(null);
+  const field=useRef<HTMLTextAreaElement>(null);
+  const addFile=async(file:File)=>{
+    if(file.type.startsWith('image/')){
+      if(!/^image\/(png|jpeg|webp)$/.test(file.type)||file.size>8*1024*1024||pictures.length>=4)return alert('最多 4 张 PNG、JPEG 或 WebP，每张不超过 8 MB');
+      const reader=new FileReader();
+      reader.onload=()=>setPictures(old=>[...old,String(reader.result)].slice(0,4));
+      reader.readAsDataURL(file);
+    } else {
+      if(file.size>64000 || !/\.(md|txt|json|csv|ts|js|py|css|html|log)$/i.test(file.name)) return alert('请选择小于 64 KB 的文本或代码文件');
+      const content=await file.text();
+      setInput(prev=>prev+'\n【'+file.name+'】\n'+content+'\n');
+    }
+    field.current?.focus();
+  };
   const [viewMode, setViewMode] = useState<'native' | 'web'>('native');
-  const [showInspector, setShowInspector] = useState(true);
+  const [showInspector, setShowInspector] = useState(()=>localStorage.getItem('md-inspector')!=='off' && window.innerWidth>=920);
+  const toggleInspector=()=>{localStorage.setItem('md-inspector',showInspector?'off':'on');setShowInspector(!showInspector)};
   const [rightWidth, setRightWidth] = useState<number>(() => {
     try {
       const saved = Number.parseInt(window.localStorage.getItem('musedeck:right-sidebar-width') || '', 10);
@@ -346,7 +374,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
     return 296;
   });
   const [draggingRight, setDraggingRight] = useState(false);
-  const [showAllBgTasks, setShowAllBgTasks] = useState(false);
+  const [showAllBgTasks, setShowAllBgTasks] = useState(true);
   const [showMobilePairModal, setShowMobilePairModal] = useState(false);
   const [sendToCliTarget, setSendToCliTarget] = useState<{
     kind: 'space' | 'md';
@@ -664,7 +692,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
   }, [viewMode]);
 
   const sendText = async (raw: string, clearComposer = false) => {
-    const clean = raw.trim();
+    const clean = raw.trim() || (clearComposer && pictures.length ? '请查看这张图片。' : '');
     if (!clean || sending) return;
     const quotePrefix =
       clearComposer && replyingTo
@@ -674,20 +702,15 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
     if ((state.muse.unreadProactiveCount || 0) > 0) {
       void window.fmc.clearProactiveUnread();
     }
-    if (clearComposer) {
-      setInput('');
-      setReplyingTo(null);
-      try {
-        window.localStorage.removeItem('musedeck:muse-chat-draft');
-      } catch {
-        // ignore
-      }
-    }
+    setPicker(null);
     setMultiOptionPicks({});
     setSending(true);
     setMessages((prev) => [...prev, { role: 'user', text }]);
     try {
-      const res = await window.fmc.sendMuseChat(text);
+      const res = await window.fmc.sendMuseChat(text, clearComposer ? pictures : undefined).catch(()=>({ok:false,message:'连接中断，请核对后重试'}));
+      if(res.ok && clearComposer) {
+        setInput(prev=>prev===raw?'':prev);setReplyingTo(null);setPictures([]);
+      }
       if (!res.ok) {
         setMessages((prev) => [
           ...prev,
@@ -734,14 +757,24 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
   );
   const recentTasks = state.messages
     .filter((m) => m.source === 'cli')
-    .slice(-5)
-    .reverse();
+    .reverse().sort((a,b)=>Number(b.status==='running')-Number(a.status==='running')).slice(0,30);
+  const runningCount=state.messages.filter(m=>m.source==='cli'&&m.status==='running').length;
 
   const allQuestions = state.openQuestions || [];
   const openQuestions = allQuestions.filter((q) => q.status === 'open');
   const resolvedQuestions = allQuestions.filter((q) => q.status === 'resolved');
   const researchNotes = (state.researchNotes || []).slice(0, 6);
   const unreadProactive = state.muse.unreadProactiveCount || 0;
+  const waiting=hasPendingPermission||workflowStatus?.phase?.startsWith('awaiting');
+  const hasResources=[...spaces,...mdDocs,...podcasts].some(r=>r.pinnedToSidebar!==false)||researchNotes.length>0;
+  const activePanel=panel || (waiting||runningCliIds.length||!hasResources?'任务':'资源');
+  useEffect(()=>{if(waiting){setPanel('任务');setShowInspector(true)}},[waiting]);
+  useEffect(()=>{const el=field.current;if(el){el.style.height='auto';el.style.height=Math.min(180,Math.max(54,el.scrollHeight))+'px'}},[input,viewMode]);
+  const query=input.match(/(?:^|\s)@([^\s@]*)$/)?.[1]?.toLowerCase()||'';
+  const suggestions=picker==='提及'?[...enabledClis.map(c=>c.name),...state.projects.map(p=>p.name)].filter(q=>q.toLowerCase().includes(query)):QUICK_PROMPTS;
+  const insertChoice=(q:string)=>{
+    setInput(prev=>prev.replace(/(^|\s)[@/]([^\s@/]*)$/,'$1')+(picker==='提及'?'@'+q+' ':q));setPicker(null);field.current?.focus()
+  };
 
   const handleQuickAddQuestion = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -839,28 +872,22 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
   }
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-[#f8f9fb]">
+    <div className="md-desk flex h-full flex-col overflow-hidden bg-[#f8f9fb]" onClick={()=>setPicker(null)}>
       {/* Slim Unified Top Header */}
       <header className="flex h-12 shrink-0 items-center justify-between border-b border-[#e5e7ee] bg-white/95 px-5 backdrop-blur-md">
         <div className="flex min-w-0 items-center gap-2.5">
           <h2 className="truncate text-[14px] font-bold tracking-tight text-[#0f172a]">Muse 总管</h2>
-          <span
-            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-              tunnelStatus.state === 'running'
-                ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/70'
-                : 'bg-[#f1f5f9] text-[#475569]'
-            }`}
-          >
-            <span
-              className={`h-1.5 w-1.5 rounded-full ${
-                tunnelStatus.state === 'running' ? 'bg-emerald-500' : 'bg-[#94a3b8]'
-              }`}
-            />
-            {tunnelStatus.state === 'running' ? 'Tailscale 443' : '原生对话'}
-          </span>
+          <span className="md-presence">{waiting?'等待确认':activity?.active||sending?'工作中':'对话'}</span>
         </div>
 
         <div className="flex items-center gap-1">
+          <details className="md-connect relative" onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node))e.currentTarget.open=false}}>
+            <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-2 text-xs">
+              <span className={'h-2 w-2 rounded-full '+(tunnelStatus.state==='running'?'bg-emerald-500':'bg-slate-400')}/>
+              {tunnelStatus.state==='running'?'远程已连接':'本地模式'} <ChevronDown size={13}/>
+            </summary>
+            <div className="md-popup absolute right-0 top-full z-50 flex w-56 flex-col bg-white">
+              <button onClick={onNavigateBridge}><Radio size={15}/>{tunnelStatus.mode || '连接设置'} · 远程连接</button>
           <button
             onClick={async () => {
               if (syncingBrief) return;
@@ -902,6 +929,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
             <Smartphone className="h-3.5 w-3.5" />
             手机扫码
           </button>
+            </div></details>
 
           {!isPopout && (
             <>
@@ -932,13 +960,13 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
           <div className="mx-1 h-4 w-[1px] bg-[#e5e7ee]" />
 
           <button
-            onClick={() => setShowInspector((v) => !v)}
+            onClick={toggleInspector}
             className={`flex h-8 w-8 items-center justify-center rounded-xl border transition-colors ${
               showInspector
                 ? 'border-[#e2e5ec] bg-[#f4f5f7] text-[#0f172a]'
                 : 'border-transparent text-[#64748b] hover:bg-[#f1f5f9] hover:text-[#0f172a]'
             }`}
-            title={showInspector ? '收起右侧概览栏' : '展开右侧概览栏'}
+            title={showInspector ? '收起工作台' : '展开工作台'}
           >
             <PanelRight className="h-4 w-4" />
           </button>
@@ -1165,25 +1193,16 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
           <div className="flex-1 overflow-y-auto">
             <div className="mx-auto flex min-h-full max-w-[760px] flex-col px-6 py-6">
               {messages.length === 0 ? (
-                <div className="my-auto flex flex-col items-center justify-center py-12 text-center">
-                  <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-2xl border border-[#eaecef] bg-[#fafafa] text-[#18181b]">
-                    <Sparkles className="h-5 w-5" />
-                  </div>
-                  <h3 className="text-[15px] font-semibold text-[#111827]">向 Muse 总管下发任务</h3>
-                  <p className="mt-1.5 max-w-md text-[12.5px] leading-relaxed text-[#71717a]">
-                    统一桌面端原生对话界面，后台与内嵌 Muse 会话实时同步。如尚未登录，请先点右上角「网页视图」完成一次登录。
-                  </p>
-                  <p className="mt-2 max-w-md rounded-xl border border-amber-200/70 bg-amber-50/60 px-3 py-1.5 text-[11.5px] text-amber-900">
-                    🌐 提示：Meta Muse 目前在国内直连网络下无法访问，若网页加载不出来或一直无响应，请尝试开启 VPN / 代理后重试。
-                  </p>
-                  <div className="mt-5 flex flex-wrap justify-center gap-2">
-                    {QUICK_PROMPTS.map((q) => (
-                      <button
-                        key={q}
-                        onClick={() => void sendText(q)}
-                        className="rounded-xl border border-[#eaecef] bg-[#fafafa] px-3 py-1.5 text-[12px] text-[#3f3f46] transition-colors hover:border-[#d4d4d8] hover:bg-[#f4f4f5] hover:text-[#111827]"
-                      >
-                        {q}
+                <div className="md-welcome my-auto flex flex-col items-center justify-center text-center">
+                  <div className="md-orbit"><Sparkles size={29}/></div>
+                  <h3>今天想完成什么？</h3>
+                  <p>交给 Muse，或输入 @ 指定智能体和项目</p>
+                  <div className="md-prompts">
+                    {QUICK_PROMPTS.map((q,i)=>(
+                      <button key={q} title={q} onClick={()=>{setInput(q);field.current?.focus()}}>
+                        {i===0?<Terminal size={17}/>:i===1?<Globe size={17}/>:<Lightbulb size={17}/>}
+                        <span>{['检查环境','调研资料','梳理议题'][i]}</span>
+                        <small>{['查看可用智能体','查找最新文档','整理待定事项'][i]}</small>
                       </button>
                     ))}
                   </div>
@@ -1340,6 +1359,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                                   <button
                                     key={act.id}
                                     type="button"
+                                    data-tone={act.kind === 'approve' ? 'primary' : act.kind === 'danger' ? 'danger' : undefined}
                                     onClick={() => void window.fmc.clickMuseAction(act.id)}
                                     className="group/act flex flex-col overflow-hidden rounded-xl border border-[#e4e4e7] bg-[#fafafa] text-left transition-all hover:border-[#18181b] hover:bg-white"
                                   >
@@ -1362,6 +1382,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                                   <button
                                     key={act.id}
                                     type="button"
+                                    data-tone={act.kind === 'approve' ? 'primary' : act.kind === 'danger' ? 'danger' : undefined}
                                     onClick={() => void window.fmc.clickMuseAction(act.id)}
                                     className={`rounded-lg px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
                                       act.kind === 'approve'
@@ -1936,7 +1957,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                           {m.podcastCard && !m.text ? (
                             <div className="max-w-[90%]">{renderRichMedia()}</div>
                           ) : (
-                            <div className="max-w-[90%] rounded-2xl rounded-tl-sm border border-[#e5e7ee] bg-white px-4 py-3 text-[13.5px] leading-[1.72] text-[#0f172a] shadow-bubble transition-shadow hover:shadow-card">
+                            <div className="max-w-[90%] rounded-2xl rounded-tl-sm border border-[#e5e7ee] bg-white px-4 py-3 text-[15px] leading-[1.75] text-[#0f172a] shadow-bubble transition-shadow hover:shadow-card">
                               {m.text && (
                                 <ChatRichBody
                                   text={m.text}
@@ -2297,14 +2318,14 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
           {/* Floating Codex-style Composer with Perched Pixel Stage */}
           <div className="shrink-0 bg-gradient-to-t from-[#f8f9fb] via-[#f8f9fb] to-[#f8f9fb]/80 px-5 pt-0 pb-4">
             <form onSubmit={(e) => void handleSend(e)} className="mx-auto max-w-[760px]">
-              <MusePixelStage
+              {showPixelHelper && <div className={'md-pixels '+(waiting?'waiting':sending||runningCliIds.length||activity?.active?'working':'')}><MusePixelStage
                 museAvatarUrl={state.muse.avatarUrl}
                 runningCliIds={runningCliIds}
                 clis={clis}
                 hasUnreadProactive={unreadProactive > 0}
                 openQuestionCount={openQuestions.length}
-              />
-              <div className="relative z-10 rounded-2xl border border-[#dfe3ec] bg-white px-3.5 pt-3 pb-2 shadow-composer transition-all focus-within:border-[#94a3b8] focus-within:shadow-composer-focus">
+              /></div>}
+              <div className="md-composer relative z-10 rounded-2xl border border-[#dfe3ec] bg-white px-3.5 pt-3 pb-2 shadow-composer transition-all focus-within:border-[#94a3b8] focus-within:shadow-composer-focus">
                 {replyingTo && (
                   <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-[#e4e4e7] bg-[#fafafa] px-3 py-1.5 text-[11.5px] text-[#52525b]">
                     <span className="truncate">
@@ -2320,17 +2341,22 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                     </button>
                   </div>
                 )}
-                <textarea
+                <input hidden type="file" ref={fileRef} onChange={e=>{const f=e.target.files?.[0];if(f)void addFile(f);e.target.value=''}}/>
+                {pictures.length>0 && <div className="flex gap-2">{pictures.map((src,i)=><button key={i} type="button" disabled={sending} title="移除图片" onClick={()=>setPictures(p=>p.filter((_,j)=>i!==j))}><img className="h-12 w-12 rounded-lg object-cover" src={src}/>×</button>)}</div>}
+                <textarea ref={field} onPaste={e=>{const f=e.clipboardData.files[0];if(f?.type.startsWith('image/')){e.preventDefault();void addFile(f)}}}
                   rows={2}
                   value={input}
-                  onChange={(e) => setInput(e.target.value)}
+                  onChange={e=>{const v=e.target.value;setInput(v);setPicker(/(?:^|\s)@[^\s@]*$/.test(v)?'提及':/(?:^|\s)\/[^\s/]*$/.test(v)?'指令':null)}}
                   onKeyDown={(e) => {
+                    if(e.nativeEvent.isComposing)return;
+                    if(e.key==='Enter'&&!e.shiftKey&&(picker==='提及'||picker==='指令')&&suggestions.length){e.preventDefault();insertChoice(suggestions[0]);return}
+                    if(e.key==='Escape'){setPicker(null);return}
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault();
                       void handleSend(e);
                     }
                   }}
-                  placeholder="输入消息给 Muse 总管（Enter 发送，Shift+Enter 换行）..."
+                  placeholder="给 Muse 发送消息，输入 / 查看指令"
                   className="w-full resize-none bg-transparent text-[13.5px] leading-relaxed text-[#111827] placeholder-[#a1a1aa] outline-none"
                 />
 
@@ -2369,28 +2395,17 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                   <div className="mb-1.5 text-[11.5px] text-[#52525b]">{voiceTip}</div>
                 )}
 
-                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 pt-1">
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-[#71717a]">
-                    <button
-                      type="button"
-                      onClick={onNavigateClis}
-                      className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 transition-colors hover:bg-[#f4f4f5] hover:text-[#111827]"
-                    >
-                      <Terminal className="h-3.5 w-3.5 text-[#71717a]" />
-                      <span>{enabledCliCountLabel(enabledClis.length)}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onNavigateBridge}
-                      className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 transition-colors hover:bg-[#f4f4f5] hover:text-[#111827]"
-                    >
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                          tunnelStatus.state === 'running' ? 'bg-emerald-500' : 'bg-[#d4d4d8]'
-                        }`}
-                      />
-                      <span>{tunnelStatus.state === 'running' ? '公网 443 就绪' : '隧道未开启'}</span>
-                    </button>
+                <div className="md-tools mt-1.5 flex items-center justify-between gap-1 pt-1" onClick={e=>e.stopPropagation()}>
+                  <div className="flex items-center gap-1">
+                    {(['添加','提及','调度'] as const).map((name,i)=><button className="md-tool" key={name} title={name} type="button" aria-expanded={picker===name} onClick={()=>setPicker(picker===name?null:name)}>
+                      {i===0?<Plus size={18}/>:i===1?'@':<><Sparkles size={14}/><span>调度</span><ChevronDown size={12}/></>}</button>)}
+                    {picker && <div className="md-popup absolute bottom-full left-0 z-40 mb-2 max-h-60 w-64 overflow-y-auto bg-white" onClick={()=>setPicker(null)}>
+                      {picker==='添加'?<>
+                        <button type="button" onClick={()=>fileRef.current?.click()}><Plus size={15}/>图片或文本文件</button>
+                        <button type="button" onClick={async()=>{const p=await window.fmc.pickDirectory();if(p)setInput(prev=>prev+' '+p+' ')}}>插入文件夹路径</button>
+                        <button type="button" onClick={async()=>{try{const item=(await navigator.clipboard.read()).find(i=>i.types.includes('image/png'));if(!item)throw Error();void addFile(new File([await item.getType('image/png')],'截图.png',{type:'image/png'}))}catch{alert('请先截图，再粘贴到输入框')}}}>粘贴剪贴板截图</button>
+                      </>:picker==='调度'?<>
+                        <button type="button" onClick={onNavigateClis}><Terminal size={14}/>{enabledCliCountLabel(enabledClis.length)}</button>
                     <button
                       type="button"
                       onClick={() => void handleToggleAutonomousThinking()}
@@ -2433,6 +2448,12 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                       <Users className="h-3 w-3" />
                       <span>建群组队</span>
                     </button>
+                      </>:<>
+                        <div className="px-3 py-2 text-xs text-[#64748b]">{picker==='提及'?'由 Muse 根据提及对象调度':'选择指令后可继续编辑'}</div>
+                        {!suggestions.length&&<p className="p-3 text-sm">没有匹配的项目或智能体</p>}
+                        {suggestions.map((q,i)=><button key={i} type="button" onClick={()=>insertChoice(q)}>{picker==='提及'?'@ ':''}{q}</button>)}
+                      </>}
+                    </div>}
                   </div>
 
                   <div className="flex items-center gap-1.5">
@@ -2458,7 +2479,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
 
                     <button
                       type="submit"
-                      disabled={sending || !input.trim()}
+                      disabled={sending || (!input.trim() && !pictures.length)}
                       className="flex h-8 w-8 items-center justify-center rounded-full bg-[#18181b] text-white transition-colors hover:bg-[#27272a] disabled:bg-[#e4e4e7] disabled:text-[#a1a1aa]"
                       title="发送"
                     >
@@ -2478,7 +2499,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
         {/* Resizable Right Inspector (Clean Segmented Card Aesthetic) */}
         {showInspector && (
           <aside
-            style={{ width: `${rightWidth}px` }}
+            style={{ width: 'min('+rightWidth+'px, 36%)' }} data-inspector=""
             className="relative flex shrink-0 flex-col overflow-y-auto border-l border-[#e5e7ee] bg-[#f6f7fa] p-3 text-[12px]"
           >
             {/* Left-edge Drag-Resize Handle */}
@@ -2498,96 +2519,16 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
               title="左右拖拽调整右侧栏宽度（双击恢复默认）"
             />
 
+            <div className="md-tabs">{(['任务','资源','活动'] as const).map(name=><button key={name} aria-pressed={name===activePanel} onClick={()=>setPanel(name)}>{name}{name==='任务'&&runningCount?' · '+runningCount:''}</button>)}</div>
             <div className="space-y-3">
               {/* Unified Segmented Overview + Background Tasks + Files/Spaces + Task Progress Card */}
               <div className="overflow-hidden rounded-2xl border border-[#e5e7ee] bg-white shadow-card divide-y divide-[#eef0f4]">
-                {/* 1. 概览 (Status & Quick Jumps) */}
-                <div className="p-3.5">
-                  <div className="mb-2 text-[11px] font-medium text-[#8a8f98]">概览</div>
-                  <div className="space-y-1">
-                    <button
-                      type="button"
-                      onClick={() => setShowMobilePairModal(true)}
-                      className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[#f4f4f5]"
-                    >
-                      <span className="inline-flex items-center gap-2 text-[#111827]">
-                        <Smartphone className="h-3.5 w-3.5 text-[#52525b]" />
-                        <span>手机直连 (/m)</span>
-                      </span>
-                      <span className="inline-flex items-center gap-1 text-[11px] text-[#71717a]">
-                        <span
-                          className={`h-1.5 w-1.5 rounded-full ${
-                            (state.mobile?.pairedDevices?.length || 0) > 0 ? 'bg-emerald-500' : 'bg-[#d4d4d8]'
-                          }`}
-                        />
-                        {(state.mobile?.pairedDevices?.length || 0) > 0
-                          ? `已绑 ${state.mobile?.pairedDevices?.length} 台`
-                          : '扫码'}
-                        <ChevronRight className="h-3 w-3 text-[#a1a1aa]" />
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={onNavigateBridge}
-                      className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[#f4f4f5]"
-                    >
-                      <span className="inline-flex items-center gap-2 text-[#111827]">
-                        <Radio className="h-3.5 w-3.5 text-[#52525b]" />
-                        <span>公网 443 隧道</span>
-                      </span>
-                      <span className="inline-flex items-center gap-1 text-[11px] text-[#71717a]">
-                        <span
-                          className={`h-1.5 w-1.5 rounded-full ${
-                            tunnelStatus.state === 'running'
-                              ? 'bg-emerald-500'
-                              : 'bg-[#d4d4d8]'
-                          }`}
-                        />
-                        {tunnelStatus.state === 'running' ? '443 在线' : '未连接'}
-                        <ChevronRight className="h-3 w-3 text-[#a1a1aa]" />
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={onNavigateClis}
-                      className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[#f4f4f5]"
-                    >
-                      <span className="inline-flex items-center gap-2 text-[#111827]">
-                        <Terminal className="h-3.5 w-3.5 text-[#52525b]" />
-                        <span>已启用 CLI</span>
-                      </span>
-                      <span className="inline-flex items-center gap-1 text-[11px] text-[#71717a]">
-                        <span>{enabledClis.length} 个</span>
-                        <ChevronRight className="h-3 w-3 text-[#a1a1aa]" />
-                      </span>
-                    </button>
-
-                    {activeTunnelUrl && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await navigator.clipboard.writeText(activeTunnelUrl);
-                          setCopiedDomain(true);
-                          setTimeout(() => setCopiedDomain(false), 1800);
-                        }}
-                        className="mt-1 flex w-full items-center justify-between gap-2 rounded-lg bg-[#fafafa] px-2.5 py-1.5 text-left text-[11px] transition-colors hover:bg-[#f4f4f5]"
-                        title="点击复制公网永久域名"
-                      >
-                        <span className="truncate font-mono text-[#52525b]">
-                          {activeTunnelUrl.replace(/^https?:\/\//, '')}
-                        </span>
-                        {copiedDomain ? (
-                          <Check className="h-3 w-3 shrink-0 text-emerald-600" />
-                        ) : (
-                          <Copy className="h-3 w-3 shrink-0 text-[#a1a1aa]" />
-                        )}
-                      </button>
-                    )}
+                {activePanel==='任务' && <>
+                  <div className="md-task-hero">
+                    <span>{waiting?'等待你的确认':runningCliIds.length?'正在执行':'任务概览'}</span>
+                    <strong>{runningCount}<small> 项进行中</small></strong>
+                    <button onClick={onNavigateClis}>{enabledClis.length} 个智能体已启用 <ChevronRight size={14}/></button>
                   </div>
-                </div>
-
                 {/* 2. 后台任务 (CLI Dispatches) */}
                 <div className="p-3.5">
                   <button
@@ -2608,12 +2549,14 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                         <ChevronRight className="h-3.5 w-3.5 text-[#a1a1aa]" />
                       ))}
                   </button>
+                  {!recentTasks.length && <p className="py-4 text-xs leading-5 text-[#71717a]">暂无任务。发送指令后，可以在这里查看执行进度。</p>}
                   {showAllBgTasks && recentTasks.length > 0 && (
                     <div className="mt-2 space-y-1.5">
-                      {recentTasks.slice(0, 8).map((t) => (
-                        <div
+                      {recentTasks.map((t) => (
+                        <details
                           key={t.id}
-                          className="flex items-center gap-2 rounded-lg px-1.5 py-1 text-[11.5px] hover:bg-[#fafafa]"
+                          className="rounded-lg text-[12px]">
+                          <summary className="flex cursor-pointer items-center gap-2 rounded-lg px-1.5 py-2 hover:bg-[#fafafa]"
                         >
                           <span
                             className={`h-1.5 w-1.5 shrink-0 rounded-full ${
@@ -2624,16 +2567,18 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                                   : 'bg-emerald-500'
                             }`}
                           />
-                          <span className="min-w-0 flex-1 truncate text-[#27272a]">{t.title}</span>
+                          <span className="min-w-0 flex-1 truncate text-[#27272a]">{t.title||t.content.slice(0,48)}</span>
                           <span className="shrink-0 font-mono text-[10px] text-[#a1a1aa]">
                             {t.agentId || 'cli'}
                           </span>
-                        </div>
+                          </summary><pre className="max-h-52 overflow-auto whitespace-pre-wrap break-words p-2 text-xs">{t.content}</pre>
+                        </details>
                       ))}
                     </div>
                   )}
                 </div>
-
+                </>}
+                {activePanel==='资源' && <>
                 {/* 3. 常驻分类档案区：交互空间 / 播客音频 / Markdown 文档 / 云端调研笔记 */}
                 {(() => {
                   const pinnedSpaces = spaces.filter((s) => s.pinnedToSidebar !== false);
@@ -2691,11 +2636,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                             +HTML
                           </button>
                         </div>
-                        {pinnedSpaces.length === 0 ? (
-                          <div className="py-0.5 text-[11px] text-[#a1a1aa]">
-                            打开空间后点「加入右侧常驻」即可固定于此
-                          </div>
-                        ) : (
+                        {pinnedSpaces.length === 0 ? null : (
                           <div className="space-y-1">
                             {pinnedSpaces.map((sp) => (
                               <div
@@ -2738,6 +2679,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                                   </button>
                                   <button
                                     type="button"
+                                    data-tone="danger"
                                     onClick={async () => {
                                       const list = await window.fmc.deleteSpace(sp.id);
                                       setSpaces(list);
@@ -2776,11 +2718,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                             +播客
                           </button>
                         </div>
-                        {pinnedPodcasts.length === 0 ? (
-                          <div className="py-0.5 text-[11px] text-[#a1a1aa]">
-                            播客卡片点击「常驻右侧」后即可随时回听
-                          </div>
-                        ) : (
+                        {pinnedPodcasts.length === 0 ? null : (
                           <div className="space-y-1">
                             {pinnedPodcasts.map((pod) => (
                               <div
@@ -2829,6 +2767,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                                   </button>
                                   <button
                                     type="button"
+                                    data-tone="danger"
                                     onClick={async () => {
                                       const list = await window.fmc.deletePodcast(pod.id);
                                       setPodcasts(list);
@@ -2867,11 +2806,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                             +MD
                           </button>
                         </div>
-                        {pinnedMdDocs.length === 0 ? (
-                          <div className="py-0.5 text-[11px] text-[#a1a1aa]">
-                            打开 MD 文档后点「加入右侧常驻」即可固定于此
-                          </div>
-                        ) : (
+                        {pinnedMdDocs.length === 0 ? null : (
                           <div className="space-y-1">
                             {pinnedMdDocs.map((doc) => (
                               <div
@@ -2919,6 +2854,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                                   </button>
                                   <button
                                     type="button"
+                                    data-tone="danger"
                                     onClick={async () => {
                                       const list = await window.fmc.deleteMdDoc(doc.id);
                                       setMdDocs(list);
@@ -2946,11 +2882,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                             </span>
                           </div>
                         </div>
-                        {researchNotes.length === 0 ? (
-                          <div className="py-0.5 text-[11px] text-[#a1a1aa]">
-                            Muse 深度调研沉淀的笔记将自动归档于此，点击直接阅读
-                          </div>
-                        ) : (
+                        {researchNotes.length === 0 ? null : (
                           <div className="space-y-1">
                             {researchNotes.map((note) => (
                               <div
@@ -2971,6 +2903,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                                 <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
                                   <button
                                     type="button"
+                                    data-tone="danger"
                                     onClick={() => void window.fmc.deleteResearchNote(note.id)}
                                     className="rounded p-1 text-[#a1a1aa] hover:bg-white hover:text-red-600"
                                     title="移除笔记"
@@ -2986,7 +2919,8 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                     </div>
                   );
                 })()}
-
+                </>}
+                {activePanel==='活动' && <>
                 {/* 4. 任务进度 (Exact Reference-Style Green-Dot Timeline Card!) */}
                 {(() => {
                   const steps = activity?.steps || [];
@@ -3088,10 +3022,11 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                     </div>
                   );
                 })()}
+                </>}
               </div>
 
               {/* Separate Clean Card: 未决议题池 (记悬念) */}
-              <div className="rounded-2xl border border-[#e5e7ee] bg-white p-3.5 shadow-card">
+              {activePanel==='任务' && <div className="rounded-2xl border border-[#e5e7ee] bg-white p-3.5 shadow-card">
                 <div className="mb-2 flex items-center justify-between">
                   <div className="flex items-center gap-2">
                     <span className="text-[11.5px] font-medium text-[#71717a]">未决议题池</span>
@@ -3222,7 +3157,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                     )}
                   </div>
                 )}
-              </div>
+              </div>}
             </div>
           </aside>
         )}

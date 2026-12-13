@@ -1,3 +1,4 @@
+import { ThemeSelector } from '../appearance';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App as CapApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
@@ -67,6 +68,38 @@ import {
   MobileTab
 } from './types';
 
+function emptyBootstrap(): MobileBootstrapData {
+    return {
+      messages: [],
+      hasPendingPermission: false,
+      museLive: { isBusy: false, statusText: '', hasPendingPermission: false },
+      workflow: null,
+      permissionLevel: 'auto',
+      spaces: [],
+      mdDocs: [],
+      podcasts: [],
+      projects: [],
+      openQuestions: [],
+      recentCliMessages: [],
+      enabledClis: [],
+      activePresetName: 'Muse 智能决策组',
+      orgGroups: [],
+      orgMembers: [],
+      orgDepartments: [],
+      orgMessages: [],
+      orgSharedFiles: [],
+      orgPendingQuotaResumes: [],
+      cliQuotas: {},
+      pendingMuseProposal: null,
+      orgDecisionMode: 'smart',
+      autonomousThinkingEnabled: true,
+      availableClis: [],
+      systemHealth: null,
+      endpoints: { lanUrl: '', publicUrl: '', desktopHost: '' }
+    };
+}
+
+const STORAGE_PENDING_KEY = "musedeck:mobile:pending";
 const STORAGE_TOKEN_KEY = 'musedeck:mobile:token';
 const STORAGE_DEVICE_KEY = 'musedeck:mobile:device';
 const STORAGE_CACHE_KEY = 'musedeck:mobile:cache:v1';
@@ -307,10 +340,21 @@ export const MobileApp: React.FC = () => {
   const [pinInput, setPinInput] = useState('');
   const [deviceNickname, setDeviceNickname] = useState('');
 
-  const [tab, setTab] = useState<MobileTab>('groups');
+  const [tab,setTab]=useState<MobileTab>(()=>{
+    const saved=localStorage.getItem('md-mobile-tab');
+    return token && saved && ['groups','chat','tasks','docs','console'].includes(saved)?saved as MobileTab:'chat'
+  });
+  useEffect(()=>{if(token)localStorage.setItem('md-mobile-tab',tab)},[token,tab]);
+  const [photo,setPhoto]=useState('');
+  const [selection,selectText]=useState('');
+  const [retry,setRetry]=useState('');
+  const hold=useRef<number>();
+  const clearHold=()=>window.clearTimeout(hold.current);
+  useEffect(()=>()=>clearHold(),[]);
+  const [taskFilter,filterTasks]=useState<'全部'|'运行中'|'异常'>('全部');
   const [selectedGroupId, setSelectedGroupId] = useState('');
   const [proposingGroup, setProposingGroup] = useState(false);
-  const [docsSubTab, setDocsSubTab] = useState<'md' | 'podcasts' | 'questions'>('md');
+  const [docsSubTab,setDocsSubTab]=useState<'spaces'|'md'|'podcasts'|'questions'>('md');
   const [capturingPodcast, setCapturingPodcast] = useState(false);
   const [connState, setConnState] = useState<'connecting' | 'online' | 'reconnecting'>('connecting');
   const [syncing, setSyncing] = useState(false);
@@ -323,34 +367,7 @@ export const MobileApp: React.FC = () => {
     } catch {
       // ignore
     }
-    return {
-      messages: [],
-      hasPendingPermission: false,
-      museLive: { isBusy: false, statusText: '', hasPendingPermission: false },
-      workflow: null,
-      permissionLevel: 'auto',
-      spaces: [],
-      mdDocs: [],
-      podcasts: [],
-      projects: [],
-      openQuestions: [],
-      recentCliMessages: [],
-      enabledClis: [],
-      activePresetName: 'Muse 智能决策组',
-      orgGroups: [],
-      orgMembers: [],
-      orgDepartments: [],
-      orgMessages: [],
-      orgSharedFiles: [],
-      orgPendingQuotaResumes: [],
-      cliQuotas: {},
-      pendingMuseProposal: null,
-      orgDecisionMode: 'smart',
-      autonomousThinkingEnabled: true,
-      availableClis: [],
-      systemHealth: null,
-      endpoints: { lanUrl: '', publicUrl: '', desktopHost: '' }
-    };
+    return emptyBootstrap();
   });
 
   const [draft, setDraft] = useState<string>(() => localStorage.getItem(STORAGE_DRAFT_KEY) || '');
@@ -423,6 +440,7 @@ export const MobileApp: React.FC = () => {
 
   const persistCache = useCallback((next: MobileBootstrapData) => {
     try {
+      if (!tokenRef.current) return;
       localStorage.setItem(STORAGE_CACHE_KEY, JSON.stringify(next));
       if (next.endpoints?.lanUrl || next.endpoints?.publicUrl) {
         localStorage.setItem(STORAGE_ENDPOINTS_KEY, JSON.stringify(next.endpoints));
@@ -463,6 +481,25 @@ export const MobileApp: React.FC = () => {
     [persistCache]
   );
 
+  const sendingRef = useRef(false);
+  const pending = useRef<{ text: string; id: string } | null>(null);
+  const handleLogout = useCallback(() => {
+    if (!serverBaseRef.current) {
+      void fetch('/api/mobile/logout', { method: 'POST', credentials: 'same-origin' }).catch(() => {});
+    }
+    tokenRef.current = '';
+    speechRecRef.current?.stop();
+    speechRecRef.current = null;
+    setListeningVoice(false);
+    pending.current = null;
+    setDraft('');
+    setData(emptyBootstrap());setTab('chat');setRetry('');setPhoto('');selectText('');localStorage.removeItem('md-mobile-tab');
+    setToken('');
+    for (const key of [STORAGE_TOKEN_KEY, STORAGE_CACHE_KEY, STORAGE_DRAFT_KEY, STORAGE_PENDING_KEY, STORAGE_ENDPOINTS_KEY]) {
+      localStorage.removeItem(key);
+    }
+  }, []);
+
   const apiFetch = useCallback(
     async <T,>(url: string, init?: RequestInit): Promise<T & { ok?: boolean; unauthorized?: boolean; error?: string }> => {
       const headers: Record<string, string> = {
@@ -472,6 +509,7 @@ export const MobileApp: React.FC = () => {
       if (tokenRef.current) {
         headers['Authorization'] = `Bearer ${tokenRef.current}`;
       }
+      const session = tokenRef.current;
       const targetUrl = resolveUrl(url);
       const isCrossOrigin = Boolean(serverBaseRef.current);
       const resp = await fetch(targetUrl, {
@@ -484,13 +522,11 @@ export const MobileApp: React.FC = () => {
         unauthorized?: boolean;
         error?: string;
       };
-      if (resp.status === 401 || json.unauthorized) {
-        localStorage.removeItem(STORAGE_TOKEN_KEY);
-        setToken('');
-      }
+      if (session && session !== tokenRef.current) throw new Error('会话已更换');
+      if (session && (resp.status === 401 || json.unauthorized)) handleLogout();
       return json;
     },
-    [resolveUrl]
+    [resolveUrl, handleLogout]
   );
 
   const loadBootstrap = useCallback(
@@ -832,7 +868,8 @@ export const MobileApp: React.FC = () => {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_DRAFT_KEY, draft);
+      if (draft && tokenRef.current) localStorage.setItem(STORAGE_DRAFT_KEY, draft);
+      else localStorage.removeItem(STORAGE_DRAFT_KEY);
     } catch {
       // ignore
     }
@@ -1019,13 +1056,14 @@ export const MobileApp: React.FC = () => {
       rec.lang = 'zh-CN';
       rec.interimResults = true;
       rec.continuous = true;
+      const voiceSession = tokenRef.current;
       const baseDraft = draft ? `${draft} ` : '';
       rec.onresult = (ev) => {
         let spoken = '';
         for (let i = 0; i < ev.results.length; i += 1) {
           spoken += ev.results[i][0]?.transcript || '';
         }
-        if (spoken.trim()) {
+        if (spoken.trim() && voiceSession === tokenRef.current) {
           setDraft(baseDraft + spoken.trim());
         }
       };
@@ -1049,28 +1087,48 @@ export const MobileApp: React.FC = () => {
 
   const handleSend = async (overrideText?: string, clearComposer = true) => {
     const text = (overrideText !== undefined ? overrideText : draft).trim();
-    if (!text || sending) return;
-    if (clearComposer) setDraft('');
+    if (!text || sendingRef.current || !tokenRef.current) return;
+    const session = tokenRef.current;
+    const original = draft;setRetry('');
+    sendingRef.current = true;
     setSending(true);
-    // Optimistic append for instant zero-lag feel
-    const nowTime = new Date().toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
-    setData((prev) => ({
-      ...prev,
-      messages: [...prev.messages, { role: 'user', text, time: nowTime }]
-    }));
-    setTimeout(() => chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }), 30);
-
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 45000);
     try {
+      if (!pending.current && clearComposer) {
+        try { pending.current = JSON.parse(localStorage.getItem(STORAGE_PENDING_KEY) || 'null'); } catch { /* storage unavailable */ }
+      }
+      if (pending.current?.text !== text || !pending.current.id) {
+        const id = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
+        pending.current = { text, id };
+      }
+      if (clearComposer) {
+        try { localStorage.setItem(STORAGE_PENDING_KEY, JSON.stringify(pending.current)); } catch { /* retry in memory */ }
+      }
       const res = await apiFetch<{ ok: boolean; message?: string }>('/api/mobile/chat/send', {
         method: 'POST',
-        body: JSON.stringify({ text })
+        signal: controller.signal,
+        body: JSON.stringify({ text, requestId: pending.current.id })
       });
-      if (!res.ok) {
-        showToast(res.message || res.error || '发送失败，请重试');
+      if (session !== tokenRef.current) return;
+      if (res.error && /^HTTP /.test(res.error)) throw new Error(res.error);
+      pending.current = null;
+      if (clearComposer) {
+        try { localStorage.removeItem(STORAGE_PENDING_KEY); } catch { /* storage unavailable */ }
       }
+      if (!res.ok) {
+        if(clearComposer)setRetry(original);
+        showToast(res.message || res.error || '发送失败，请重试');
+        return;
+      }
+      if (clearComposer) setDraft(current => current === original ? '' : current);
+      showToast('桌面端已接收');
+      void loadBootstrap(true);
     } catch {
-      showToast('网络不稳定，消息可能未送达');
+      if(session===tokenRef.current){if(clearComposer)setRetry(original);showToast('未确认送达，请先核对对话再重试')}
     } finally {
+      clearTimeout(timeout);
+      sendingRef.current = false;
       setSending(false);
     }
   };
@@ -1179,12 +1237,6 @@ export const MobileApp: React.FC = () => {
     window.location.href = `${clean}/m/#resume=${encodeURIComponent(token)}`;
   };
 
-  const handleLogout = () => {
-    localStorage.removeItem(STORAGE_TOKEN_KEY);
-    localStorage.removeItem(STORAGE_CACHE_KEY);
-    setToken('');
-  };
-
   const openQuestionsCount = useMemo(
     () => (data.openQuestions || []).filter((q) => q.status === 'open').length,
     [data.openQuestions]
@@ -1235,6 +1287,8 @@ export const MobileApp: React.FC = () => {
 
   // ================= UNIFIED BACK STACK (ANDROID BACK + SWIPE-BACK + PWA POPSTATE) =================
   const handleBackNavigation = useCallback((): boolean => {
+    if(photo){setPhoto('');return true}
+    if(selection){selectText('');return true}
     if (showQrScanner) {
       setShowQrScanner(false);
       return true;
@@ -1264,7 +1318,7 @@ export const MobileApp: React.FC = () => {
       return true;
     }
     return false;
-  }, [showQrScanner, showTopPlusMenu, token, showPwaGuide, activeSpace, activeDoc, tab]);
+  }, [photo,selection,showQrScanner, showTopPlusMenu, token, showPwaGuide, activeSpace, activeDoc, tab]);
 
   const handleBackRef = useRef(handleBackNavigation);
   handleBackRef.current = handleBackNavigation;
@@ -1370,7 +1424,7 @@ export const MobileApp: React.FC = () => {
 
           {pairingBusy ? (
             <div className="mt-10 flex flex-col items-center gap-2.5 py-6 text-[13.5px] text-[#7F7F7F]">
-              <Loader2 className="h-6 w-6 animate-spin text-[#07C160]" />
+              <Loader2 className="h-6 w-6 animate-spin text-indigo-600" />
               <span>正在安全验证配对凭证...</span>
             </div>
           ) : (
@@ -1382,7 +1436,7 @@ export const MobileApp: React.FC = () => {
                   setPairError('');
                   setShowQrScanner(true);
                 }}
-                className="flex w-full items-center justify-center gap-2 rounded-[8px] bg-[#07C160] py-3.5 text-[16px] font-medium text-white active:bg-[#06AD56]"
+                className="flex w-full items-center justify-center gap-2 rounded-[8px] bg-indigo-600 py-3.5 text-[16px] font-medium text-white active:bg-indigo-700"
               >
                 <QrCode className="h-5 w-5" />
                 <span>扫一扫连接电脑端</span>
@@ -1404,7 +1458,7 @@ export const MobileApp: React.FC = () => {
                     value={serverInput}
                     onChange={(e) => setServerInput(e.target.value)}
                     placeholder="https://fmc-hub.xxxx.ts.net 或 http://192.168.1.5:18787"
-                    className="w-full border-b border-[#E5E5E5] bg-transparent py-2.5 font-mono text-[13px] text-[#191919] placeholder-[#B2B2B2] outline-none focus:border-[#07C160]"
+                    className="w-full border-b border-[#E5E5E5] bg-transparent py-2.5 font-mono text-[13px] text-[#191919] placeholder-[#B2B2B2] outline-none focus:border-indigo-600"
                   />
                 </div>
               )}
@@ -1420,7 +1474,7 @@ export const MobileApp: React.FC = () => {
                   value={pinInput}
                   onChange={(e) => setPinInput(e.target.value.slice(0, 32))}
                   placeholder="输入配对码"
-                  className="w-full border-b border-[#E5E5E5] bg-transparent py-2.5 font-mono text-[18px] font-semibold tracking-[0.14em] text-[#191919] placeholder-[#B2B2B2] outline-none focus:border-[#07C160]"
+                  className="w-full border-b border-[#E5E5E5] bg-transparent py-2.5 font-mono text-[18px] font-semibold tracking-[0.14em] text-[#191919] placeholder-[#B2B2B2] outline-none focus:border-indigo-600"
                 />
               </div>
 
@@ -1430,7 +1484,7 @@ export const MobileApp: React.FC = () => {
                   value={deviceNickname}
                   onChange={(e) => setDeviceNickname(e.target.value)}
                   placeholder="例如 我的手机 / 平板"
-                  className="w-full border-b border-[#E5E5E5] bg-transparent py-2.5 text-[14px] text-[#191919] placeholder-[#B2B2B2] outline-none focus:border-[#07C160]"
+                  className="w-full border-b border-[#E5E5E5] bg-transparent py-2.5 text-[14px] text-[#191919] placeholder-[#B2B2B2] outline-none focus:border-indigo-600"
                 />
               </div>
 
@@ -1446,7 +1500,7 @@ export const MobileApp: React.FC = () => {
                 disabled={pinInput.trim().length < 4 && !serverInput.includes('#pair=')}
                 className="flex w-full items-center justify-center gap-2 rounded-[8px] bg-[#F2F2F2] py-3 text-[15px] font-medium text-[#191919] active:bg-[#E5E5E5] disabled:opacity-40"
               >
-                <KeyRound className="h-4 w-4 text-[#07C160]" />
+                <KeyRound className="h-4 w-4 text-indigo-600" />
                 验证配对码登录
               </button>
             </form>
@@ -1473,6 +1527,7 @@ export const MobileApp: React.FC = () => {
   })();
 
   const hideOuterChromeOnPhone = tab === 'groups' && orgInDetail;
+  const filteredTasks=data.recentCliMessages.filter(m=>taskFilter==='全部'||m.status===(taskFilter==='运行中'?'running':'error'));
   const tabHeaderTitle =
     tab === 'groups'
       ? `MuseDeck${busyOrgMembersCount > 0 ? ` (${busyOrgMembersCount})` : ''}`
@@ -1480,14 +1535,17 @@ export const MobileApp: React.FC = () => {
         ? data.museLive.isBusy
           ? 'Muse 总管 (输入中...)'
           : 'Muse 总管'
-        : tab === 'spaces'
-          ? '交互空间'
-          : tab === 'docs'
-            ? '文档与播客'
-            : '我';
+        : tab==='tasks'?'工作台':tab==='docs'?'资源':'我的';
 
   return (
-    <div className="flex h-[100dvh] w-full max-w-[100vw] flex-col overflow-hidden bg-[#EDEDED] text-[#191919]">
+    <div className="flex h-[100dvh] w-full max-w-[100vw] flex-col overflow-hidden bg-[#f4f5fa] text-[#191919]">
+      {photo && <button aria-label="关闭图片" className="fixed inset-0 z-[100] flex items-center justify-center bg-black/95" onClick={()=>setPhoto('')}><img src={photo} alt="大图" className="max-h-full max-w-full object-contain"/><span className="absolute right-6 top-12 text-2xl text-white">×</span></button>}
+      {selection && <div className="fixed inset-0 z-[90] flex items-end bg-black/30" onClick={()=>selectText('')}>
+        <div className="w-full rounded-t-2xl bg-white p-5 pb-10">
+          <p className="mb-4 line-clamp-2 text-sm text-[#71717a]">{selection}</p>
+          <button className="w-1/2 py-3" onClick={()=>{setDraft(v=>'【引用】'+selection.slice(0,240)+'\n'+v);setTimeout(()=>document.querySelector('textarea')?.focus(),50)}}>引用回复</button>
+          <button className="w-1/2 py-3" onClick={async()=>{try{await navigator.clipboard.writeText(selection);showToast('已复制')}catch{showToast('当前环境无法复制')}}}>复制文字</button>
+        </div></div>}
       {/* WeChat Dark Toast Notification */}
       {toast && (
         <div className="pointer-events-none fixed left-1/2 top-14 z-[85] -translate-x-1/2 rounded-[6px] bg-[#4C4C4C]/95 px-4 py-2 text-[13px] font-medium text-white shadow-lg">
@@ -1500,7 +1558,7 @@ export const MobileApp: React.FC = () => {
         <header
           className={`${
             hideOuterChromeOnPhone ? 'hidden lg:flex' : 'flex'
-          } relative shrink-0 items-center justify-between border-b border-[#DCDCDC] bg-[#EDEDED] px-4 pb-2.5`}
+          } relative shrink-0 items-center justify-between border-b border-[#DCDCDC] bg-[#f4f5fa] px-4 pb-2.5`}
           style={{ paddingTop: 'max(10px, env(safe-area-inset-top))' }}
         >
           <div className="flex min-w-0 items-center gap-2">
@@ -1510,13 +1568,13 @@ export const MobileApp: React.FC = () => {
             <span
               className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
                 connState === 'online'
-                  ? 'bg-[#07C160]/12 text-[#07C160]'
+                  ? 'bg-indigo-600/12 text-indigo-600'
                   : 'bg-[#FA9D3B]/15 text-[#B45309]'
               }`}
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  connState === 'online' ? 'bg-[#07C160]' : 'animate-pulse bg-[#FA9D3B]'
+                  connState === 'online' ? 'bg-indigo-600' : 'animate-pulse bg-[#FA9D3B]'
                 }`}
               />
               {connState === 'online' ? (isLanNow ? '局域网' : '公网') : '重连'}
@@ -1530,7 +1588,7 @@ export const MobileApp: React.FC = () => {
               className="flex h-8 w-8 items-center justify-center rounded-lg text-[#191919] active:bg-black/5"
               aria-label="刷新同步"
             >
-              <RefreshCw className={`h-[18px] w-[18px] ${syncing ? 'animate-spin text-[#07C160]' : ''}`} />
+              <RefreshCw className={`h-[18px] w-[18px] ${syncing ? 'animate-spin text-indigo-600' : ''}`} />
             </button>
             <button
               type="button"
@@ -1638,11 +1696,11 @@ export const MobileApp: React.FC = () => {
 
       {/* ================= TAB 1: WECHAT-STYLE MUSE 1V1 CHAT ================= */}
       {tab === 'chat' && (
-        <div className="flex min-h-0 flex-1 flex-col bg-[#EDEDED]">
+        <div className="flex min-h-0 flex-1 flex-col bg-[#f4f5fa]">
           <div className="flex-1 space-y-3.5 overflow-y-auto px-3 py-3">
             {data.messages.length === 0 ? (
               <div className="mx-auto mt-10 max-w-xs rounded-[8px] bg-white/90 p-5 text-center">
-                <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-[10px] bg-[#07C160]/12 text-[#07C160]">
+                <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-[10px] bg-indigo-600/12 text-indigo-600">
                   <Sparkles className="h-5 w-5" />
                 </div>
                 <div className="mt-2.5 text-[15px] font-semibold text-[#191919]">
@@ -1742,29 +1800,24 @@ export const MobileApp: React.FC = () => {
                           你
                         </div>
                       ) : (
-                        <img
-                          src={data.museAvatarUrl || (isNativeShell ? './icon.png' : '/m/icon.png')}
-                          alt="Muse"
-                          className="h-10 w-10 shrink-0 rounded-[6px] border border-[#DCDCDC] bg-[#191919] object-cover"
-                          onError={(e) => {
-                            (e.currentTarget as HTMLImageElement).src = isNativeShell ? './icon.png' : '/m/icon.png';
-                          }}
-                        />
+                        data.museAvatarUrl ? <img src={resolveUrl(data.museAvatarUrl)} alt="Muse" className="h-10 w-10 shrink-0 rounded-xl object-cover" /> :
+                          <span className="md-mobile-avatar"><Sparkles size={20}/></span>
                       )}
 
                       <div className={`relative max-w-[78%] ${isUser ? 'items-end' : 'items-start'}`}>
                         {/* Bubble Tail */}
                         <span
                           className={`pointer-events-none absolute top-[12px] h-2.5 w-2.5 rotate-45 ${
-                            isUser ? '-right-[4px] bg-[#95EC69]' : '-left-[4px] bg-white'
+                            isUser ? '-right-[4px] bg-[#dedfff]' : '-left-[4px] bg-white'
                           }`}
                         />
                         <div
                           className={`relative rounded-[6px] px-3 py-2.5 text-[#191919] ${
-                            isUser ? 'bg-[#95EC69]' : 'bg-white'
+                            isUser ? 'bg-[#dedfff]' : 'bg-white'
                           }`}
                         >
-                          {displayText && <MobileRichText text={displayText} dark={false} />}
+                      {displayText && <div onTouchStart={()=>{clearHold();hold.current=window.setTimeout(()=>selectText(displayText),550)}} onTouchMove={clearHold} onTouchEnd={clearHold} onTouchCancel={clearHold} onContextMenu={e=>{e.preventDefault();selectText(displayText)}}>
+                        <MobileRichText text={displayText} dark={false} /></div>}
 
                       {/* Inline Images */}
                       {m.images && m.images.length > 0 && (
@@ -1772,13 +1825,11 @@ export const MobileApp: React.FC = () => {
                           {m.images.map((im, iIdx) => (
                             <a
                               key={iIdx}
-                              href={im.src}
-                              target="_blank"
-                              rel="noopener noreferrer"
+                              href={resolveUrl(im.src)} onClick={e=>{e.preventDefault();setPhoto(resolveUrl(im.src))}}
                               className="block overflow-hidden rounded-xl border border-[#eaecef]"
                             >
                               <img
-                                src={im.src}
+                                src={resolveUrl(im.src)}
                                 alt={im.alt || '配图'}
                                 loading="lazy"
                                 className="max-h-64 w-full object-contain bg-[#fafafa]"
@@ -1839,7 +1890,7 @@ export const MobileApp: React.FC = () => {
                               {matchedSpace?.title || m.spaceCard.title}
                             </div>
                           </div>
-                          <span className="shrink-0 rounded-[5px] bg-[#07C160] px-2.5 py-1 text-[11.5px] font-medium text-white">
+                          <span className="shrink-0 rounded-[5px] bg-indigo-600 px-2.5 py-1 text-[11.5px] font-medium text-white">
                             {matchedSpace ? '全屏打开' : '捕获打开'}
                           </span>
                         </button>
@@ -1901,7 +1952,7 @@ export const MobileApp: React.FC = () => {
                           className="mt-2.5 flex w-full items-center justify-between gap-2 rounded-[6px] border border-[#E5E5E5] bg-[#F7F7F7] px-3 py-2.5 text-left active:bg-[#ECECEC]"
                         >
                           <div className="min-w-0">
-                            <div className="flex items-center gap-1 text-[11px] font-semibold text-[#07C160]">
+                            <div className="flex items-center gap-1 text-[11px] font-semibold text-indigo-600">
                               <FileText className="h-3.5 w-3.5" />
                               Markdown 文档
                             </div>
@@ -1909,7 +1960,7 @@ export const MobileApp: React.FC = () => {
                               {matchedDoc?.title || m.mdCard.title}
                             </div>
                           </div>
-                          <span className="shrink-0 rounded-[5px] bg-[#07C160] px-2.5 py-1 text-[11.5px] font-medium text-white">
+                          <span className="shrink-0 rounded-[5px] bg-indigo-600 px-2.5 py-1 text-[11.5px] font-medium text-white">
                             {matchedDoc ? '阅读' : '收录阅读'}
                           </span>
                         </button>
@@ -2066,7 +2117,7 @@ export const MobileApp: React.FC = () => {
                               key={opt.letter}
                               type="button"
                               onClick={() => void handleSend(opt.letter, false)}
-                              className="inline-flex items-center gap-1 rounded-[6px] border border-[#07C160] bg-[#07C160]/10 px-3 py-1.5 text-[12.5px] font-semibold text-[#07C160] active:bg-[#07C160] active:text-white"
+                              className="inline-flex items-center gap-1 rounded-[6px] border border-indigo-600 bg-indigo-600/10 px-3 py-1.5 text-[12.5px] font-semibold text-indigo-600 active:bg-indigo-600 active:text-white"
                             >
                               选 {opt.letter}
                             </button>
@@ -2275,13 +2326,14 @@ export const MobileApp: React.FC = () => {
 
           {/* WeChat-Style Muse Composer Bar (#F7F7F7) */}
           <div className="shrink-0 border-t border-[#E5E5E5] bg-[#F7F7F7] px-2.5 py-2">
+            {retry && retry===draft && <button type="button" data-tone="warning" className="mb-2 w-full rounded-xl border p-2 text-xs" onClick={()=>void handleSend()}>未确认送达，核对后点此重试</button>}
             <div className="mb-1.5 flex items-center justify-between gap-2 px-0.5">
               <button
                 type="button"
                 onClick={() => void handleToggleAutonomous()}
                 className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
                   data.autonomousThinkingEnabled !== false
-                    ? 'bg-[#07C160]/12 text-[#07C160]'
+                    ? 'bg-indigo-600/12 text-indigo-600'
                     : 'bg-[#E5E5E5] text-[#666666]'
                 }`}
               >
@@ -2331,6 +2383,7 @@ export const MobileApp: React.FC = () => {
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return;
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
                     void handleSend();
@@ -2343,7 +2396,7 @@ export const MobileApp: React.FC = () => {
                 type="button"
                 disabled={!draft.trim() || sending}
                 onClick={() => void handleSend()}
-                className="flex h-[38px] shrink-0 items-center justify-center rounded-[6px] bg-[#07C160] px-3.5 text-[14.5px] font-medium text-white active:bg-[#06AD56] disabled:bg-[#C8EBD7] disabled:text-white/90"
+                className="flex h-[38px] shrink-0 items-center justify-center rounded-[6px] bg-indigo-600 px-3.5 text-[14.5px] font-medium text-white active:bg-indigo-700 disabled:bg-indigo-200 disabled:text-white/90"
                 aria-label="发送"
               >
                 {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : '发送'}
@@ -2354,7 +2407,10 @@ export const MobileApp: React.FC = () => {
       )}
 
       {/* ================= TAB 2: INTERACTIVE SPACES ================= */}
-      {tab === 'spaces' && (
+      {tab==='docs' && <div className="flex shrink-0 justify-around border-b bg-white py-2">
+        {(['spaces','md','podcasts','questions'] as const).map((key,i)=><button key={key} onClick={()=>setDocsSubTab(key)} className={'rounded-xl px-3 py-2 text-sm '+(docsSubTab===key?'bg-indigo-50 font-semibold text-indigo-700':'text-[#71717a]')}>{['空间','文档','播客','议题'][i]}</button>)}
+      </div>}
+      {tab==='docs' && docsSubTab==='spaces' && (
         <div className="flex-1 overflow-y-auto px-4 py-4">
           <div className="mb-3 flex items-center justify-between gap-2">
             <div>
@@ -2365,7 +2421,7 @@ export const MobileApp: React.FC = () => {
               type="button"
               disabled={capturingSpace}
               onClick={() => void handleCaptureSpace()}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-[6px] bg-[#07C160] px-3 py-2 text-[12.5px] font-medium text-white active:bg-[#06AD56] disabled:opacity-50"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-[6px] bg-indigo-600 px-3 py-2 text-[12.5px] font-medium text-white active:bg-indigo-700 disabled:opacity-50"
             >
               {capturingSpace ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -2423,43 +2479,8 @@ export const MobileApp: React.FC = () => {
       )}
 
       {/* ================= TAB 3: MD DOCS & OPEN QUESTIONS ================= */}
-      {tab === 'docs' && (
+      {tab === 'docs' && docsSubTab!=='spaces' && (
         <div className="flex min-h-0 flex-1 flex-col">
-          <div className="shrink-0 border-b border-[#E5E5E5] bg-white px-2">
-            <div className="grid grid-cols-3 text-[13px]">
-              <button
-                type="button"
-                onClick={() => setDocsSubTab('md')}
-                className={`relative py-2.5 transition-colors ${
-                  docsSubTab === 'md' ? 'font-semibold text-[#07C160]' : 'text-[#7F7F7F]'
-                }`}
-              >
-                文档 ({data.mdDocs.length})
-                {docsSubTab === 'md' && <span className="absolute bottom-0 left-7 right-7 h-[2.5px] rounded-full bg-[#07C160]" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => setDocsSubTab('podcasts')}
-                className={`relative py-2.5 transition-colors ${
-                  docsSubTab === 'podcasts' ? 'font-semibold text-[#07C160]' : 'text-[#7F7F7F]'
-                }`}
-              >
-                播客 ({(data.podcasts || []).length})
-                {docsSubTab === 'podcasts' && <span className="absolute bottom-0 left-7 right-7 h-[2.5px] rounded-full bg-[#07C160]" />}
-              </button>
-              <button
-                type="button"
-                onClick={() => setDocsSubTab('questions')}
-                className={`relative py-2.5 transition-colors ${
-                  docsSubTab === 'questions' ? 'font-semibold text-[#07C160]' : 'text-[#7F7F7F]'
-                }`}
-              >
-                议题 ({openQuestionsCount})
-                {docsSubTab === 'questions' && <span className="absolute bottom-0 left-7 right-7 h-[2.5px] rounded-full bg-[#07C160]" />}
-              </button>
-            </div>
-          </div>
-
           <div className="flex-1 overflow-y-auto px-4 py-3.5">
             {docsSubTab === 'podcasts' ? (
               <div className="space-y-3">
@@ -2494,7 +2515,7 @@ export const MobileApp: React.FC = () => {
                         setCapturingPodcast(false);
                       }
                     }}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-[#07C160] px-3 py-1.5 text-[12px] font-medium text-white active:bg-[#06AD56] disabled:opacity-50"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-indigo-600 px-3 py-1.5 text-[12px] font-medium text-white active:bg-indigo-700 disabled:opacity-50"
                   >
                     {capturingPodcast ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -2569,7 +2590,7 @@ export const MobileApp: React.FC = () => {
                         setCapturingMd(false);
                       }
                     }}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-[#07C160] px-3 py-1.5 text-[12px] font-medium text-white active:bg-[#06AD56] disabled:opacity-50"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-indigo-600 px-3 py-1.5 text-[12px] font-medium text-white active:bg-indigo-700 disabled:opacity-50"
                   >
                     {capturingMd ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -2631,7 +2652,7 @@ export const MobileApp: React.FC = () => {
                     type="button"
                     disabled={!newQuestionText.trim() || addingQuestion}
                     onClick={() => void handleAddQuestion()}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-[#07C160] px-3.5 py-2 text-[13px] font-medium text-white active:bg-[#06AD56] disabled:opacity-40"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-indigo-600 px-3.5 py-2 text-[13px] font-medium text-white active:bg-indigo-700 disabled:opacity-40"
                   >
                     <Plus className="h-4 w-4" />
                     记下
@@ -2697,7 +2718,7 @@ export const MobileApp: React.FC = () => {
 
       {/* ================= TAB 4: AUTHENTIC WECHAT "我" PROFILE & CONSOLE ================= */}
       {tab === 'console' && (
-        <div className="flex-1 overflow-y-auto bg-[#EDEDED] pb-6 space-y-2.5">
+        <div className="flex-1 overflow-y-auto bg-[#f4f5fa] pb-6 space-y-2.5">
           {/* WeChat Signature Pure-White Profile Hero */}
           <section
             className="flex items-center gap-4 border-b border-[#E5E5E5] bg-white px-5 pb-6"
@@ -2718,7 +2739,7 @@ export const MobileApp: React.FC = () => {
               <div className="mt-1 flex items-center gap-1.5 text-[13px] text-[#7F7F7F]">
                 <span
                   className={`h-2 w-2 rounded-full ${
-                    connState === 'online' ? 'bg-[#07C160]' : 'animate-pulse bg-[#FA9D3B]'
+                    connState === 'online' ? 'bg-indigo-600' : 'animate-pulse bg-[#FA9D3B]'
                   }`}
                 />
                 <span className="truncate">
@@ -2745,7 +2766,7 @@ export const MobileApp: React.FC = () => {
                 className="flex w-full items-center justify-between px-4 py-3.5 text-left active:bg-[#ECECEC]"
               >
                 <div className="flex items-center gap-3 text-[15px] text-[#191919]">
-                  <Wifi className="h-5 w-5 text-[#07C160]" />
+                  <Wifi className="h-5 w-5 text-indigo-600" />
                   <span>在家切换局域网直连（5ms 秒连）</span>
                 </div>
                 <ChevronRight className="h-4 w-4 text-[#B2B2B2]" />
@@ -2770,7 +2791,7 @@ export const MobileApp: React.FC = () => {
               className="flex w-full items-center justify-between px-4 py-3.5 text-left active:bg-[#ECECEC]"
             >
               <div className="flex items-center gap-3 text-[15px] text-[#191919]">
-                <QrCode className="h-5 w-5 text-[#07C160]" />
+                <QrCode className="h-5 w-5 text-indigo-600" />
                 <span>扫一扫配对 / 切换电脑端</span>
               </div>
               <ChevronRight className="h-4 w-4 text-[#B2B2B2]" />
@@ -2800,7 +2821,7 @@ export const MobileApp: React.FC = () => {
           <section className="border-y border-[#E5E5E5] bg-white px-4 py-3.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-[15px] font-medium text-[#191919]">
-                <Terminal className="h-4.5 w-4.5 text-[#07C160]" />
+                <Terminal className="h-4.5 w-4.5 text-indigo-600" />
                 CLI 实时限额雷达 (5h / 周限)
               </div>
               <button
@@ -2826,7 +2847,7 @@ export const MobileApp: React.FC = () => {
                     setRefreshingQuotas(false);
                   }
                 }}
-                className="inline-flex items-center gap-1 rounded-[6px] bg-[#07C160]/12 px-2.5 py-1 text-[12px] font-medium text-[#07C160] active:bg-[#07C160]/20 disabled:opacity-50"
+                className="inline-flex items-center gap-1 rounded-[6px] bg-indigo-600/12 px-2.5 py-1 text-[12px] font-medium text-indigo-600 active:bg-indigo-600/20 disabled:opacity-50"
               >
                 <RefreshCw className={`h-3 w-3 ${refreshingQuotas ? 'animate-spin' : ''}`} />
                 {refreshingQuotas ? '读取中' : '刷新额度'}
@@ -2870,13 +2891,13 @@ export const MobileApp: React.FC = () => {
             <section className="border-y border-[#E5E5E5] bg-white px-4 py-3.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-[15px] font-medium text-[#191919]">
-                  <ShieldCheck className={`h-4.5 w-4.5 ${data.systemHealth.keepAwakeActive ? 'text-[#07C160]' : 'text-[#B2B2B2]'}`} />
+                  <ShieldCheck className={`h-4.5 w-4.5 ${data.systemHealth.keepAwakeActive ? 'text-indigo-600' : 'text-[#B2B2B2]'}`} />
                   电脑端健康与防休眠
                 </div>
                 <span
                   className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
                     data.systemHealth.keepAwakeActive
-                      ? 'bg-[#07C160]/12 text-[#07C160]'
+                      ? 'bg-indigo-600/12 text-indigo-600'
                       : 'bg-[#F2F2F2] text-[#7F7F7F]'
                   }`}
                 >
@@ -2936,7 +2957,7 @@ export const MobileApp: React.FC = () => {
                     }}
                     className={`rounded-[6px] py-2 text-[12.5px] font-medium transition-colors ${
                       (data.orgDecisionMode || 'smart') === m.id
-                        ? 'bg-[#07C160] text-white'
+                        ? 'bg-indigo-600 text-white'
                         : 'bg-[#F2F2F2] text-[#555555] active:bg-[#E5E5E5]'
                     }`}
                   >
@@ -2948,7 +2969,7 @@ export const MobileApp: React.FC = () => {
 
             <div className="border-t border-[#EFEFEF] pt-3.5">
               <div className="flex items-center gap-2 text-[15px] font-medium text-[#191919]">
-                <Shield className="h-4.5 w-4.5 text-[#07C160]" />
+                <Shield className="h-4.5 w-4.5 text-indigo-600" />
                 本地 CLI 执行权限
               </div>
               <div className="mt-2.5 grid grid-cols-2 gap-2">
@@ -2971,11 +2992,11 @@ export const MobileApp: React.FC = () => {
                       if (res.ok) {
                         setData((prev) => ({ ...prev, permissionLevel: p.id }));
                         showToast(`已切换为：${p.label}`);
-                      }
+                      } else showToast(res.error || '权限切换失败');
                     }}
                     className={`rounded-[6px] py-2 text-[12.5px] font-medium transition-colors ${
                       data.permissionLevel === p.id
-                        ? 'bg-[#07C160] text-white'
+                        ? 'bg-indigo-600 text-white'
                         : 'bg-[#F2F2F2] text-[#555555] active:bg-[#E5E5E5]'
                     }`}
                   >
@@ -2999,21 +3020,31 @@ export const MobileApp: React.FC = () => {
             </div>
           </section>
 
-          {/* Block 5: Recent Local CLI Execution Logs */}
+          <ThemeSelector/>
+          <button type="button" data-tone="danger" className="w-full bg-white py-4 font-medium" onClick={handleLogout}>退出登录（重新配对）</button>
+        </div>
+      )}
+      {tab==='tasks' && (<div className="min-h-0 flex-1 space-y-3 overflow-auto p-4">
+        <div className="md-task-hero rounded-2xl">
+          <div className="flex justify-between"><span>任务概览</span><button className="text-xs" onClick={()=>void loadBootstrap(true)}>刷新</button></div>
+          <strong>{runningTasksCount}<small> 项进行中</small></strong>
+          <button onClick={()=>setTab('chat')}>{data.hasPendingPermission||data.pendingMuseProposal||data.workflow?.phase?.startsWith('awaiting')?'等待确认 · 前往 Muse 处理':'向 Muse 分配新任务'} <ChevronRight size={14}/></button>
+        </div>
+        <div className="flex gap-2">{(['全部','运行中','异常'] as const).map(name=><button className={'rounded-full px-4 py-2 text-sm '+(taskFilter===name?'bg-indigo-600 text-white':'bg-white')} key={name} onClick={()=>filterTasks(name)}>{name}</button>)}</div>
           <section className="border-y border-[#E5E5E5] bg-white px-4 py-3.5">
             <div className="mb-2.5 flex items-center justify-between">
               <div className="flex items-center gap-2 text-[15px] font-medium text-[#191919]">
                 <Terminal className="h-4.5 w-4.5 text-[#576B95]" />
                 最近本地 CLI 执行记录
               </div>
-              <span className="text-[12px] text-[#888888]">{data.recentCliMessages.length} 条</span>
+              <span className="text-[12px] text-[#888888]">{filteredTasks.length} 条</span>
             </div>
 
-            {data.recentCliMessages.length === 0 ? (
+            {filteredTasks.length === 0 ? (
               <div className="py-5 text-center text-[13px] text-[#B2B2B2]">暂无 CLI 调度记录</div>
             ) : (
               <div className="divide-y divide-[#EFEFEF]">
-                {data.recentCliMessages.map((msg) => {
+                {filteredTasks.map((msg) => {
                   const expanded = Boolean(expandedCliIds[msg.id]);
                   const isRunning = msg.status === 'running';
                   return (
@@ -3033,15 +3064,15 @@ export const MobileApp: React.FC = () => {
                                   ? 'animate-pulse bg-[#FA9D3B]'
                                   : msg.status === 'error'
                                     ? 'bg-[#FA5151]'
-                                    : 'bg-[#07C160]'
+                                    : 'bg-indigo-600'
                               }`}
                             />
                             <span className="truncate">
                               {msg.agentId || msg.source}
                               {msg.model ? ` (${msg.model})` : ''}
                             </span>
-                            <span className="ml-auto shrink-0 font-normal text-[11px] text-[#B2B2B2]">
-                              {formatTimeShort(msg.createdAt)}
+                            <span className="ml-auto shrink-0 font-normal text-[11px] text-[#71717a]">
+                              {isRunning?'运行中':msg.status==='error'?'异常':msg.status==='done'?'已完成':msg.status==='cancelled'?'已取消':''} · {formatTimeShort(msg.createdAt)}
                             </span>
                           </div>
                           <div className="mt-1 line-clamp-2 text-[12.5px] text-[#7F7F7F]">
@@ -3051,6 +3082,7 @@ export const MobileApp: React.FC = () => {
                         {isRunning && msg.taskId && (
                           <button
                             type="button"
+                            data-tone="danger-solid"
                             onClick={async () => {
                               await apiFetch('/api/mobile/tasks/cancel', {
                                 method: 'POST',
@@ -3058,7 +3090,7 @@ export const MobileApp: React.FC = () => {
                               });
                               showToast('已发送终止任务信号');
                             }}
-                            className="inline-flex shrink-0 items-center gap-1 rounded-[5px] bg-[#FA5151] px-2.5 py-1 text-[11.5px] font-medium text-white"
+                            className="inline-flex shrink-0 items-center gap-1 rounded-[5px] px-2.5 py-1 text-[11.5px] font-medium"
                           >
                             <StopCircle className="h-3 w-3" />
                             终止
@@ -3077,15 +3109,7 @@ export const MobileApp: React.FC = () => {
             )}
           </section>
 
-          {/* Iconic WeChat Full-Width White Centered Red Logout Row */}
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="flex w-full items-center justify-center gap-1.5 border-y border-[#E5E5E5] bg-white py-3.5 text-[15.5px] font-medium text-[#FA5151] active:bg-[#ECECEC]"
-          >
-            <LogOut className="h-4 w-4" />
-            退出登录（重新配对）
-          </button>
+
         </div>
       )}
 
@@ -3098,16 +3122,16 @@ export const MobileApp: React.FC = () => {
       >
         {(
           [
-            { id: 'groups', label: '群聊', icon: Users, badge: busyOrgMembersCount },
+            { id: 'groups', label: '消息', icon: Users, badge: busyOrgMembersCount },
             { id: 'chat', label: 'Muse', icon: MessageSquare, badge: data.pendingMuseProposal ? 1 : 0 },
-            { id: 'spaces', label: '空间', icon: Sparkles, badge: data.spaces.length },
+            { id: 'tasks', label: '工作台', icon: Terminal, badge: runningTasksCount },
             {
               id: 'docs',
-              label: '文档',
+              label: '资源',
               icon: FileText,
               badge: data.mdDocs.length + (data.podcasts || []).length + openQuestionsCount
             },
-            { id: 'console', label: '我', icon: User, badge: runningTasksCount }
+            { id: 'console', label: '我的', icon: User, badge: 0 }
           ] as const
         ).map((it) => {
           const Icon = it.icon;
@@ -3118,7 +3142,7 @@ export const MobileApp: React.FC = () => {
               type="button"
               onClick={() => setTab(it.id)}
               className={`relative flex flex-col items-center justify-center gap-0.5 pt-2 pb-1 transition-colors ${
-                active ? 'text-[#07C160]' : 'text-[#191919]'
+                active ? 'text-indigo-600' : 'text-[#191919]'
               }`}
             >
               <div className="relative">
@@ -3129,7 +3153,7 @@ export const MobileApp: React.FC = () => {
                   </span>
                 )}
               </div>
-              <span className={`text-[10.5px] ${active ? 'font-semibold text-[#07C160]' : 'text-[#555555]'}`}>
+              <span className={`text-[10.5px] ${active ? 'font-semibold text-indigo-600' : 'text-[#555555]'}`}>
                 {it.label}
               </span>
             </button>
@@ -3141,7 +3165,7 @@ export const MobileApp: React.FC = () => {
       {activeSpace && (
         <div className="fixed inset-0 z-50 flex flex-col bg-white">
           <div
-            className="flex shrink-0 items-center justify-between gap-2 border-b border-[#DCDCDC] bg-[#EDEDED] px-2 pb-2"
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-[#DCDCDC] bg-[#f4f5fa] px-2 pb-2"
             style={{ paddingTop: 'max(10px, env(safe-area-inset-top))' }}
           >
             <button
@@ -3177,7 +3201,7 @@ export const MobileApp: React.FC = () => {
               }}
               className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-[6px] px-2 text-[11.5px] font-medium ${
                 activeSpace.pinnedToSidebar !== false
-                  ? 'bg-[#07C160]/12 text-[#07C160]'
+                  ? 'bg-indigo-600/12 text-indigo-600'
                   : 'bg-[#191919] text-white'
               }`}
               title={activeSpace.pinnedToSidebar !== false ? '已常驻电脑右侧栏' : '加入电脑右侧栏常驻'}
@@ -3217,7 +3241,7 @@ export const MobileApp: React.FC = () => {
       {activeDoc && (
         <div className="fixed inset-0 z-50 flex flex-col bg-white">
           <div
-            className="flex shrink-0 items-center justify-between gap-2 border-b border-[#DCDCDC] bg-[#EDEDED] px-2 pb-2"
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-[#DCDCDC] bg-[#f4f5fa] px-2 pb-2"
             style={{ paddingTop: 'max(10px, env(safe-area-inset-top))' }}
           >
             <button
@@ -3257,7 +3281,7 @@ export const MobileApp: React.FC = () => {
                 }}
                 className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-[6px] px-2 text-[11.5px] font-medium ${
                   activeDoc.doc.pinnedToSidebar !== false
-                    ? 'bg-[#07C160]/12 text-[#07C160]'
+                    ? 'bg-indigo-600/12 text-indigo-600'
                     : 'bg-[#191919] text-white'
                 }`}
                 title={activeDoc.doc.pinnedToSidebar !== false ? '已常驻电脑右侧栏' : '加入电脑右侧栏常驻'}
@@ -3282,7 +3306,7 @@ export const MobileApp: React.FC = () => {
                 setCopiedDoc(true);
                 setTimeout(() => setCopiedDoc(false), 1800);
               }}
-              className="inline-flex h-8 items-center gap-1 rounded-[6px] bg-[#07C160] px-2.5 text-[12px] font-medium text-white"
+              className="inline-flex h-8 items-center gap-1 rounded-[6px] bg-indigo-600 px-2.5 text-[12px] font-medium text-white"
             >
               {copiedDoc ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
               {copiedDoc ? '已复制' : '复制'}

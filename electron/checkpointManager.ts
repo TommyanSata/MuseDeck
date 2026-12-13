@@ -384,69 +384,60 @@ export class CheckpointManager {
     }
   }
 
-  /**
-   * Reverts working tree changes introduced by a specific turn back to its pre-turn hidden ref snapshot.
-   * Captures a safety backup snapshot first (`*-before-revert`) so the user can never lose work!
-   */
+  private reverting = false;
+
   async revertCheckpoint(taskId: string): Promise<{ ok: boolean; message: string; checkpoint?: GitCheckpointRecord }> {
-    const rec = this.records.find((r) => r.taskId === taskId);
-    if (!rec) return { ok: false, message: '未找到该回合快照记录' };
-    if (!(await this.isGitRepo(rec.cwd))) {
-      return { ok: false, message: '目录不再是有效 Git 仓库' };
-    }
-
-    const safeId = taskId.replace(/[^a-zA-Z0-9_-]/g, '');
-    await this.writeHiddenSnapshot(
-      rec.cwd,
-      `${safeId}-before-revert-${Date.now().toString(36)}`,
-      `MuseDeck safety backup before reverting ${taskId}`
-    );
-
+    const rec = this.records.find(r => r.taskId === taskId);
+    if (!rec?.endRef) return { ok: false, message: '缺少结束快照，无法确定本轮改动，已停止回退。' };
+    if (this.reverting) return { ok: false, message: '已有回退操作正在执行。' };
+    if (rec.revertedAt) return { ok: false, message: '本轮已回退。' };
+    this.reverting = true;
+    const { cwd, baseRef, endRef } = rec;
+    let temp = '';
+    let backup: string | null = null;
     try {
-      // Remove files newly added in this turn (present in endRef but absent in baseRef)
-      if (rec.endRef) {
-        const addedOut = await this.git(
-          rec.cwd,
-          ['diff', '--name-only', '--diff-filter=A', rec.baseRef, rec.endRef],
-          undefined,
-          6000
-        );
-        for (const rel of addedOut.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)) {
-          const abs = path.join(rec.cwd, rel);
-          if (fs.existsSync(abs)) {
-            fs.unlinkSync(abs);
-          }
+      const root = (await this.git(cwd, ['rev-parse', '--show-toplevel'])).trimEnd();
+      const changes = async (from: string, to: string) =>
+        (await this.git(root, ['diff', '--no-renames', '--name-only', '-z', from, to, '--'])).split('\0').filter(Boolean);
+      const files = await changes(baseRef, endRef);
+      if (!files.length) return { ok: false, message: '本轮没有可回退的文件。' };
+      backup = await this.writeHiddenSnapshot(root, 'before-revert-' + crypto.randomUUID(), 'Before revert ' + taskId);
+      if (!backup) return { ok: false, message: '备份失败，未修改工作区。' };
+      const later = new Set(await changes(endRef, backup));
+      const absent = new Set((await this.git(root, ['diff', '--no-renames', '--diff-filter=D', '--name-only', '-z', baseRef, endRef])).split('\0'));
+      const conflict = files.find(file => later.has(file) ||
+        (absent.has(file) && fs.lstatSync(path.join(root, file), { throwIfNoEntry: false })));
+      if (conflict) return { ok: false, message: '文件在任务后已变化，已停止回退：' + conflict };
+
+      // Use the end tree as a disposable index so restore can remove newly added
+      // files without changing staged content. Treat every name as a literal.
+      temp = fs.mkdtempSync(path.join(os.tmpdir(), 'musedeck-restore-'));
+      const list = path.join(temp, 'paths');
+      fs.writeFileSync(list, files.join('\0') + '\0');
+      const env = { GIT_INDEX_FILE: path.join(temp, 'index'), GIT_LITERAL_PATHSPECS: '1' };
+      const restore = async (from: string, to: string) => {
+        await this.git(root, ['read-tree', from], env);
+        await this.git(root, ['restore', '--worktree', '--source=' + to,
+          '--pathspec-from-file=' + list, '--pathspec-file-nul'], env, 30000);
+      };
+      try {
+        await restore(endRef, baseRef);
+      } catch (error) {
+        try {
+          await restore(baseRef, backup);
+        } catch {
+          throw new Error('回退及自动恢复未完成，请检查工作区。备份为 ' + backup);
         }
+        throw error;
       }
-
-      // Restore all files modified or deleted during this turn back to baseRef without moving HEAD!
-      const changedOut = rec.endRef
-        ? await this.git(
-            rec.cwd,
-            ['diff', '--name-only', '--diff-filter=MRDT', rec.baseRef, rec.endRef],
-            undefined,
-            6000
-          )
-        : '';
-      const toRestore = changedOut.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-      if (toRestore.length > 0) {
-        await this.git(rec.cwd, ['checkout', rec.baseRef, '--', ...toRestore], undefined, 10_000);
-      } else if (!rec.endRef) {
-        await this.git(rec.cwd, ['checkout', rec.baseRef, '--', '.'], undefined, 10_000);
-      }
-
       rec.revertedAt = new Date().toISOString();
       this.save();
-      return {
-        ok: true,
-        message: `已安全回退本轮改动至快照 ${rec.baseRef}（原现场已自动保留备份快照）`,
-        checkpoint: rec
-      };
+      return { ok: true, message: '已回退本轮工作区改动，暂存区保持不变。备份为 ' + backup, checkpoint: rec };
     } catch (err) {
-      return {
-        ok: false,
-        message: `回退快照失败：${err instanceof Error ? err.message : String(err)}`
-      };
+      return { ok: false, message: '回退失败：' + String(err) + (backup ? ' 备份为 ' + backup : '') };
+    } finally {
+      this.reverting = false;
+      if (temp) fs.rmSync(temp, { recursive: true, force: true });
     }
   }
 }

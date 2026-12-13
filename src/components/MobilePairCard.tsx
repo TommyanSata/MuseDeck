@@ -61,6 +61,7 @@ export const MobilePairCard: React.FC<MobilePairCardProps> = ({
     loadInfo,
     state.controlApi.tunnelUrl,
     state.controlApi.allowLanAccess,
+    state.mobile?.enabled,
     state.mobile?.pairedDevices?.length
   ]);
 
@@ -127,6 +128,12 @@ export const MobilePairCard: React.FC<MobilePairCardProps> = ({
 
   return (
     <div className={compact ? 'space-y-3' : 'grid grid-cols-1 gap-5 lg:grid-cols-12'}>
+      <label className="col-span-full flex items-center gap-2 rounded-xl border bg-white p-3 text-xs">
+        <input type="checkbox" checked={state.mobile?.enabled !== false}
+          onChange={e => void window.fmc.updateMobileConfig({ enabled: e.target.checked })} />
+        允许手机直连
+        <span className="text-zinc-500">关闭后断开实时连接并暂停所有已配对手机的访问，保留配对记录。</span>
+      </label>
       {/* Left / Main QR Pairing Column */}
       <div
         className={`${

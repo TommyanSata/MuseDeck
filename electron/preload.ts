@@ -46,8 +46,10 @@ contextBridge.exposeInMainWorld('fmc', {
   resetWorkflow: () => ipcRenderer.invoke('workflow:reset'),
   performCloseAction: (action: 'tray' | 'quit', remember: boolean) =>
     ipcRenderer.invoke('window:closeAction', action, remember),
+  historyPage: (id: string, before?: number) => ipcRenderer.invoke('history:page', id, before),
+  exportHistory: (id: string) => ipcRenderer.invoke('history:export', id),
   openDataDir: () => ipcRenderer.invoke('shell:openDataDir'),
-  sendMuseChat: (text: string) => ipcRenderer.invoke('muse:sendChat', text),
+  sendMuseChat: (text: string, images?: string[]) => ipcRenderer.invoke('muse:sendChat', text, images),
   readMuseMessages: () => ipcRenderer.invoke('muse:readMessages'),
   getMuseActivity: () => ipcRenderer.invoke('muse:getActivity'),
   startMuseVoice: () => ipcRenderer.invoke('muse:voiceStart'),
