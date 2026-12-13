@@ -69,6 +69,7 @@ export interface FmcApi {
   historyPage: (id: string, before?: number) => Promise<{ items: FmcState['messages']; next: number | null }>;
   exportHistory: (id: string) => Promise<string>;
   openDataDir: () => Promise<boolean>;
+  museActions: (request: import('../electron/actionCatalog').Request) => Promise<import('../electron/actionCatalog').Reply>;
   sendMuseChat: (text: string, images?: string[]) => Promise<{ ok: boolean; message: string }>;
   readMuseMessages: () => Promise<{
     messages: import('./types').MuseChatMessage[];
@@ -328,6 +329,8 @@ export interface FmcApi {
     memberIds?: string[];
   }) => Promise<{ group: import('./types').OrgChatGroup; state: FmcState }>;
   orgDeleteGroup: (groupId: string) => Promise<FmcState>;
+  archiveEmployee:(id:string,restore?:boolean)=>Promise<FmcState>;
+  brainVersions: (id:string,key:string,rev?:number)=>Promise<{id:number;stamp:string;body?:string}[]>;
   orgCreateDepartment: (input: {
     name: string;
     description: string;
@@ -353,7 +356,7 @@ export interface FmcApi {
     patch: Partial<
       Pick<
         import('./types').OrgMember,
-        'nickname' | 'cliId' | 'model' | 'reasoningEffort' | 'persona' | 'departmentId' | 'isDepartmentLead'
+        'nickname' | 'cliId' | 'model' | 'reasoningEffort' | 'persona' | 'departmentId' | 'isDepartmentLead' | 'teamName' | 'isTeamLead'
       >
     >
   ) => Promise<{ member: import('./types').OrgMember | null; state: FmcState }>;

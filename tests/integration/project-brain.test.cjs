@@ -129,6 +129,21 @@ test('ProjectBrain 9-doc synthesis, secret redaction, multi-session bindings, in
     const afterReview = brain.reviewTaskRecord(proj, rev.id, 'accepted', '老板', 'LGTM');
     assert.ok(afterReview.docs.progress.includes('已完成数据库索引优化并补全 12 项单元测试'));
 
+    const repeated = brain.reviewTaskRecord(proj, rev.id, 'accepted', '另一端');
+    assert.equal(repeated.docs.progress,afterReview.docs.progress);
+    assert.throws(()=>brain.reviewTaskRecord(proj,rev.id,'rejected','手机'),/已经处理/);
+    assert.equal(brain.getSnapshot(proj).meta.governance.reviews[0].status,'accepted');
+    brain.setPrimaryBinding(proj.id,binding.id,'engineer-a');
+    assert.equal(brain.getPrimaryResumeBinding(proj.id,'codex','engineer-a').id,binding.id);
+    assert.equal(brain.getPrimaryResumeBinding(proj.id,'codex','engineer-b'),null);
+    brain.updateDoc(proj,'progress','manual edit');
+    const [version] = brain.revisions(proj.id,'progress');
+    assert.equal(brain.revisions(proj.id,'progress',version.id)[0].body,afterReview.docs.progress);
+    const onboardAgain=brain.initializeFromOnboarding({projectId:proj.id,projectName:proj.name,repoPath:repoDir,
+      takeoverMode:'multi_cli',redactSecrets:true,sessions:[]});
+    assert.equal(onboardAgain.docs.progress,'manual edit');
+    assert.equal(brain.getSnapshot(proj).docs.progress,'manual edit');
+
     // 6. Export Markdown on demand -> creates 12 files (9 docs + 3 archive files)
     const exportDir = path.join(tmpDir, 'exported-brain');
     const exp = brain.exportBrainToMarkdown(proj, exportDir);
@@ -177,4 +192,26 @@ test('CliRunner strict worktree isolation aborts dispatch instead of falling bac
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('Codex uses parent command options before resume and read-only policy blocks unverified providers', async ()=>{
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(),'fmc-policy-'));
+  installElectronMock(tmp);
+  try {
+    const {CliRunner} = require('../../dist-electron/cliRunner.js');
+    const {ProjectBrainManager} = require('../../dist-electron/projectBrain.js');
+    const project={id:'x',name:'x',repoPath:tmp};
+    const store={getState:()=>({projects:[project],cliConfigs:{},permissionLevel:'turbo'})};
+    const runner=new CliRunner(store,()=>{});
+    runner.projectBrain=new ProjectBrainManager(tmp);
+    runner.projectBrain.updateGovernance(project,{takeoverMode:'readonly'});
+    const blocked=await runner.dispatch({projectId:'x',agentId:'claude',source:'user',prompt:'edit'});
+    assert.equal(blocked.status,'error');
+    assert.match(blocked.output,/只读/);
+    const {args}=runner.buildCommand('codex','question','', '',undefined,'ask_review',undefined,'thread');
+    assert.ok(args.indexOf('--sandbox')>=0 && args.indexOf('--sandbox')<args.indexOf('resume'));
+    assert.equal(args[args.indexOf('--sandbox')+1],'read-only');
+    assert.deepEqual(args.slice(-3),['resume','thread','-']);
+    assert.ok(!runner.buildCommand('codex','question','','').args.includes('--full-auto'));
+  } finally {fs.rmSync(tmp,{recursive:true,force:true});}
 });

@@ -1,3 +1,4 @@
+import { MuseActions } from './museActions';
 import { registerHistoryIpc } from './historyIpc';
 import { getCustomIconPaths, resolveDefaultAppIconPath, resolveAppIconPath, wrapPngAsIco, clipImageFileToSquirclePng, updateWindowsShortcutsIcon } from './appIcons';
 import crypto from 'crypto';
@@ -1092,7 +1093,7 @@ function openPopoutWindow(req: {
     req.kind === 'group'
       ? `group:${req.groupId || ''}`
       : req.kind === 'member'
-        ? `member:${req.memberId || ''}:${req.projectId || ''}`
+        ? `member:${req.memberId || ''}:${req.projectId || ''}:${req.groupId || ''}`
         : 'muse';
 
   const existing = popoutWindows.get(key);
@@ -4473,6 +4474,7 @@ async function readMuseMessagesInternal(): Promise<{
           [cliId]: {
             enabled: Boolean(cfg.enabled),
             defaultModel: cfg.defaultModel || '',
+            allowedModels: cfg.allowedModels,
             reasoningEffort: cfg.reasoningEffort,
             roleWeights: cfg.roleWeights ? { ...cfg.roleWeights } : undefined,
             roles: cfg.roles ? [...cfg.roles] : undefined
@@ -5201,6 +5203,7 @@ async function readMuseMessagesInternal(): Promise<{
           out[cid] = {
             enabled: Boolean(cfg.enabled),
             defaultModel: cfg.defaultModel || '',
+            allowedModels: cfg.allowedModels,
             reasoningEffort: cfg.reasoningEffort,
             roleWeights: cfg.roleWeights ? { ...cfg.roleWeights } : undefined,
             roles: cfg.roles ? [...cfg.roles] : undefined
@@ -5230,6 +5233,7 @@ async function readMuseMessagesInternal(): Promise<{
             ...prev,
             enabled: snap.enabled,
             defaultModel: snap.defaultModel || prev.defaultModel,
+            allowedModels: snap.allowedModels ?? prev.allowedModels,
             reasoningEffort: snap.reasoningEffort || prev.reasoningEffort,
             roleWeights: snap.roleWeights ? { ...snap.roleWeights } : prev.roleWeights,
             roles: snap.roles ? [...snap.roles] : prev.roles
@@ -5500,6 +5504,10 @@ async function readMuseMessagesInternal(): Promise<{
   ipcMain.handle('org:createDepartment', (_ev, input: Parameters<GroupOrgManager['createDepartment']>[0]) => {
     const res = groupOrg.createDepartment(input);
     return { ...res, state: store.getState() };
+  });
+  ipcMain.handle('org:archiveEmployee',(_,id:string,restore:boolean)=>{
+    groupOrg.archiveEmployee(id,restore);
+    return store.getState();
   });
   ipcMain.handle('org:deleteDepartment', (_ev, deptId: string) => {
     groupOrg.deleteDepartment(deptId);
@@ -5777,6 +5785,11 @@ app.whenReady().then(async () => {
   );
   quotas = new QuotaManager(store);
   projectBrain = new ProjectBrainManager();
+  runner.projectBrain = projectBrain;
+  ipcMain.handle('brain:versions', (_, id: string, key: import('./projectBrain').ProjectBrainDocKey, revision?: number) => {
+    if (!store.getState().projects.some(p=>p.id===id)) throw new Error('项目不存在');
+    return projectBrain.revisions(id,key,revision);
+  });
   spaces = new SpaceManager();
   mdDocs = new MdDocManager();
   podcasts = new PodcastManager();
@@ -5824,6 +5837,17 @@ app.whenReady().then(async () => {
   );
   runner.setCheckpointManager(checkpoints);
   controlServer.setGroupOrg(groupOrg);
+  const museActions = new MuseActions(store, groupOrg, () => getFastClis(store.getState()), () => benchmarks.getCache(), (kind) => {
+    broadcast('state:changed', store.getState());
+    pushSanitizedMobileStateSoon();
+    if (kind === 'reminders') {
+      benchmarks.startDailyScheduler(store.getState().workflow.autoFetchBenchmarks !== false,
+        async () => (await triggerMuseBenchmarkRefresh(false)).ok);
+    }
+    if (kind === 'workflow') broadcast('workflow:status', workflow.getStatus());
+  });
+  controlServer.mobileHub.actions = museActions;
+  ipcMain.handle('muse:actions', (_ev, request) => museActions.request('desktop', request));
   controlServer.setCheckpoints(checkpoints);
   controlServer.setMobileHooks({
     getChatMessages: async (forceRead) => {

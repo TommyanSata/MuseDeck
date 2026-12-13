@@ -29,6 +29,7 @@ jobs:
       - run: npm run build
       - run: npm run test:integration
       - run: npm run test:mobile
+      - run: npm run test:staffing
 
   build-windows:
     name: Windows (x64 .exe)
@@ -194,7 +195,11 @@ jobs:
             rm -f "$GITHUB_WORKSPACE/musedeck-release.keystore"
             APK_SRC="android/app/build/outputs/apk/release/app-release.apk"
           else
-            echo "Android release signing secrets not set -> falling back to Debug APK"
+            if [[ "${GITHUB_REF}" == refs/tags/v* ]] || [ -n "${{ inputs.release_tag }}" ]; then
+              echo "::error::Android release signing secrets are required for release tags to avoid shipping an incompatible Debug APK."
+              exit 1
+            fi
+            echo "Android release signing secrets not set -> falling back to Debug APK (non-release CI build)"
             node scripts/patch-capacitor-native.cjs
             npx cap sync android
             cd android

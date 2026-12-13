@@ -1,3 +1,5 @@
+import { MuseActions, type ActionHandle } from '../components/MuseActions';
+import type { Request as MuseRequest, Reply as MuseReply } from '../../electron/actionCatalog';
 import { ThemeSelector } from '../appearance';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App as CapApp } from '@capacitor/app';
@@ -438,6 +440,7 @@ export const MobileApp: React.FC = () => {
   const speechRecRef = useRef<{ stop: () => void } | null>(null);
   const lastActivityRunRef = useRef('');
 
+  const actionsRef = useRef<ActionHandle>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const tokenRef = useRef(token);
   tokenRef.current = token;
@@ -673,6 +676,13 @@ export const MobileApp: React.FC = () => {
     },
     [apiFetch, persistCache]
   );
+
+  const callActions = async (request: MuseRequest) => {
+    const reply = await apiFetch<MuseReply>('/api/mobile/actions', {method:'POST', body:JSON.stringify(request)});
+    if (request.op === 'confirm' && reply.ticket) void loadBootstrap(false);
+    return reply;
+  };
+  const openActionGroup = (id: string) => { setSelectedGroupId(id); setTab('groups'); };
 
   const checkAppUpdate = useCallback(
     async (manual = false) => {
@@ -1307,9 +1317,15 @@ export const MobileApp: React.FC = () => {
   };
 
   const handleSend = async (overrideText?: string, clearComposer = true) => {
-    const text = (overrideText !== undefined ? overrideText : draft).trim();
+    let text = (overrideText !== undefined ? overrideText : draft).trim();
     if (!text || sendingRef.current || !tokenRef.current) return;
     const session = tokenRef.current;
+    const route = overrideText === undefined && actionsRef.current?.route(text);
+    if (route === 'busy') return;
+    if (route) {
+      setDraft(''); setRetry(''); return;
+    }
+    if (overrideText === undefined) text = text.replace(/^\/\//, '');
     const original = draft;setRetry('');
     sendingRef.current = true;
     setSending(true);
@@ -1975,11 +1991,16 @@ export const MobileApp: React.FC = () => {
                   </div>
                 )}
                 <div className="mt-2.5 text-[15px] font-semibold text-[#191919]">
-                  已直连 Muse 总管秘书
+                  今天想完成什么？
                 </div>
                 <p className="mt-1 text-[12.5px] leading-relaxed text-[#7F7F7F]">
-                  发消息或语音即可让云端 Muse 调研、建群组队或调度电脑上的 Codex / Claude / Antigravity。
+                  告诉我你的目标，或从下方开始。更改项目和设置前，我会先请你确认。
                 </p>
+                <div className="mt-3 flex flex-wrap justify-center gap-2">
+                  {['导入本地项目', '规划组织', '使用说明'].map(label =>
+                    <button type="button" key={label} className="rounded-full bg-indigo-50 px-3 py-2 text-xs font-medium text-indigo-700"
+                      onClick={() => actionsRef.current?.route(label)}>{label}</button>)}
+                </div>
               </div>
             ) : (
               data.messages.map((m, idx) => {
@@ -2678,6 +2699,7 @@ export const MobileApp: React.FC = () => {
             <div ref={chatEndRef} />
           </div>
 
+          <MuseActions key={serverBase+token} ref={actionsRef} request={callActions} openGroup={openActionGroup} />
           {/* WeChat-Style Muse Composer Bar (#F7F7F7) */}
           <div className="shrink-0 border-t border-[#E5E5E5] bg-[#F7F7F7] px-2.5 py-2">
             {retry && retry===draft && <button type="button" data-tone="warning" className="mb-2 w-full rounded-xl border p-2 text-xs" onClick={()=>void handleSend()}>未确认送达，核对后点此重试</button>}
@@ -3110,6 +3132,8 @@ export const MobileApp: React.FC = () => {
               <QrCode className="h-5 w-5" />
             </button>
           </section>
+
+          <MuseActions key={serverBase+token} settings request={callActions} openGroup={openActionGroup} />
 
           {/* Block 1: Connection Channel & Quick Actions (WeChat Grouped List) */}
           <section className="border-y border-[#E5E5E5] bg-white divide-y divide-[#EFEFEF]">

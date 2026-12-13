@@ -1,377 +1,646 @@
-import React, { useState } from 'react';
-import { Building2, Crown, ExternalLink, MessageSquare, Plus, Sparkles, Trash2, X } from 'lucide-react';
-import { DetectedCli, FmcState, OrgChatGroup, OrgDepartmentLeadMode } from '../types';
-import { formatOrgMemberDisplay } from './OrgAvatar';
+import React, { useEffect, useState, useRef } from 'react';
+import { Building2, Sparkles, X, Plus, MessageCircle, Pencil } from 'lucide-react';
+import type { DetectedCli, FmcState, OrgChatGroup, OrgMember, BenchmarkCache } from '../types';
+import { modelsFor, suggestPosts, parseProposal, type Post } from '../staffing';
 
-interface DepartmentModalProps {
+interface Props {
   open: boolean;
   state: FmcState;
   clis: DetectedCli[];
   onClose: () => void;
   onStateChange: (next: FmcState) => void;
-  onOpenGroup: (group: OrgChatGroup) => void;
+  onOpenGroup: (g: OrgChatGroup) => void;
+}
+const button =
+  'rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium hover:bg-indigo-50 disabled:opacity-40';
+const primary =
+  'rounded-lg bg-indigo-600 px-3 py-2 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-40';
+const field = 'w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs text-slate-800';
+const empty = {
+  department: '',
+  team: '',
+  nickname: '',
+  persona: '',
+  model: '',
+  cliId: '',
+  reason: '',
+  primary: true,
+};
+
+export function DepartmentTree({
+  state,
+  query,
+  chat,
+  edit,
+}: {
+  state: Pick<FmcState, 'orgMembers' | 'orgDepartments'>;
+  query: string;
+  chat: (m: OrgMember) => void;
+  edit: () => void;
+}) {
+  const members = (state.orgMembers || []).filter((m) => m.kind === 'cli');
+  const departments = [...(state.orgDepartments || []), { id: '', name: '独立员工', teams: [] }];
+  return (
+    <div className="max-h-[32vh] overflow-y-auto text-xs">
+      {departments.map((d) => {
+        const people = members.filter(
+          (m) =>
+            (m.departmentId || '') === d.id &&
+            [d.name, m.teamName, m.nickname, m.model, m.persona].join(' ').toLowerCase().includes(query)
+        );
+        if (!people.length && (query || !d.id)) return null;
+        const row = (m: OrgMember) => (
+          <button
+            key={m.id}
+            title={m.persona + ' · 点击私聊'}
+            onClick={() => chat(m)}
+            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-indigo-50"
+          >
+            <i
+              className={
+                'h-1.5 w-1.5 shrink-0 rounded-full ' +
+                (m.status === 'busy' ? 'bg-amber-500' : m.status === 'error' ? 'bg-red-500' : 'bg-emerald-500')
+              }
+            />
+            <span className="flex-1 truncate">{m.nickname}</span>
+            <small>{m.isDepartmentLead ? '部长' : m.isTeamLead ? '组长' : ''}</small>
+            <MessageCircle size={12} />
+          </button>
+        );
+        return (
+          <details key={d.id + Boolean(query)} open={query ? true : undefined} className="mb-1 text-slate-600">
+            <summary className="cursor-pointer rounded-lg px-2 py-2 font-medium hover:bg-slate-100">
+              {d.name} <span className="text-slate-400">{people.length}</span>
+            </summary>
+            <div className="ml-3 border-l border-slate-200 pl-1">
+              {people.filter((m) => !m.teamName).map(row)}
+              {[...new Set([...(d.teams || []), ...people.map((m) => m.teamName).filter(Boolean)])].map((t) => (
+                <details key={t} open={query ? true : undefined}>
+                  <summary className="cursor-pointer px-2 py-1.5">
+                    {t} · {people.filter((m) => m.teamName === t).length}
+                  </summary>
+                  <div className="pl-2">{people.filter((m) => m.teamName === t).map(row)}</div>
+                </details>
+              ))}
+              {!people.length && (
+                <button className="px-3 py-1" onClick={edit}>
+                  添加员工
+                </button>
+              )}
+            </div>
+          </details>
+        );
+      })}
+    </div>
+  );
 }
 
-export const DepartmentModal: React.FC<DepartmentModalProps> = ({
-  open,
-  state,
-  clis,
-  onClose,
-  onStateChange,
-  onOpenGroup
-}) => {
-  const firstCli = clis.find((c) => c.installed && c.config.enabled) || clis[0];
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [leadMode, setLeadMode] = useState<OrgDepartmentLeadMode>('cli_lead');
-  const [leadCliId, setLeadCliId] = useState<string>(firstCli?.id || 'codex');
-  const [leadModel, setLeadModel] = useState(firstCli?.config.defaultModel || firstCli?.models[0] || '');
-  const [employees, setEmployees] = useState<
-    Array<{ nickname: string; cliId: string; model: string; persona: string }>
-  >([
-    {
-      nickname: '开发专员 A',
-      cliId: firstCli?.id || 'codex',
-      model: firstCli?.config.defaultModel || firstCli?.models[0] || '',
-      persona: '核心编码与单测'
-    },
-    {
-      nickname: '审阅专员 B',
-      cliId: clis[1]?.id || firstCli?.id || 'claude',
-      model: clis[1]?.config.defaultModel || clis[1]?.models[0] || '',
-      persona: '代码审查与文档整理'
-    }
-  ]);
-  const [submitting, setSubmitting] = useState(false);
-
-  if (!open) return null;
-
+export function DepartmentModal(props: Props) {
+  return props.open ? <Directory {...props} /> : null;
+}
+function Directory({ state, clis, onClose, onStateChange, onOpenGroup }: Props) {
   const departments = state.orgDepartments || [];
-
-  const handleCreate = async () => {
-    if (!name.trim() || submitting) return;
-    setSubmitting(true);
+  const members = (state.orgMembers || []).filter((m) => m.kind === 'cli');
+  const available = clis.filter((c) => c.installed && c.config.enabled);
+  const [cache, setCache] = useState<BenchmarkCache>();
+  const [live, setLive] = useState<Post[]>();
+  const [waiting, setWaiting] = useState(false);
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [selected, setSelected] = useState('');
+  const [draft, setDraft] = useState<Post>();
+  const [rank, setRank] = useState('staff');
+  const [filter, setFilter] = useState('');
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    void window.fmc
+      .getBenchmarks()
+      .then(setCache)
+      .catch(() => {});
+    return () => {
+      active.current = false;
+    };
+  }, []);
+  const proposals = live || suggestPosts(state, available, cache);
+  const deptName = (m: OrgMember) => departments.find((d) => d.id === m.departmentId)?.name || '';
+  const exists = (p: Post) =>
+    members.find(
+      (m) => deptName(m) === p.department && (m.nickname === p.nickname || (!!p.team && p.team === m.teamName))
+    );
+  const [chosen, setChosen] = useState<string[]>([]);
+  const keyOf = (p: Post) => JSON.stringify([p.department, p.team, p.nickname, p.cliId, p.model]);
+  const options = modelsFor(available.find((c) => c.id === draft?.cliId));
+  const prepare = (p: Post, m?: OrgMember) => {
+    setSelected(m?.id || '');
+    setDraft({ ...p });
+    setNotice('');
+    setRank(m?.isDepartmentLead ? 'head' : m?.isTeamLead ? 'lead' : 'staff');
+  };
+  const edit = (m: OrgMember) =>
+    prepare(
+      {
+        ...empty,
+        nickname: m.nickname,
+        team: m.teamName || '',
+        department: deptName(m),
+        persona: m.persona,
+        cliId: m.cliId as DetectedCli['id'],
+        model: m.model || '',
+      },
+      m
+    );
+  const run = async (fn: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(true);
+    setNotice('');
     try {
-      const res = await window.fmc.orgCreateDepartment({
-        name: name.trim(),
-        description: description.trim(),
-        leadMode,
-        leadCliId: leadMode === 'cli_lead' ? leadCliId : undefined,
-        leadModel: leadMode === 'cli_lead' ? leadModel : undefined,
-        leadNickname: `${name.trim()}主管`,
-        employees: employees.filter((e) => e.nickname.trim())
-      });
-      onStateChange(res.state);
-      setName('');
-      setDescription('');
+      await fn();
+    } catch (e) {
+      setNotice(String(e));
     } finally {
-      setSubmitting(false);
+      setBusy(false);
     }
   };
-
+  const save = async () => {
+    if (!draft) return;
+    const name = draft.department.trim(),
+      nickname = draft.nickname.trim();
+    if (!nickname || !options.includes(draft.model)) throw Error('请填写岗位和可用模型');
+    if (!name && (!selected || draft.team || rank !== 'staff')) throw Error('请填写部门，独立员工不设小组与主管');
+    if (members.some((m) => m.id !== selected && m.nickname === nickname))
+      throw Error('员工昵称重复，请用不同名称以便 @ 指派');
+    const teamName = rank === 'head' ? '' : draft.team.trim();
+    if (rank === 'lead' && !teamName) throw Error('请先填写小组名称');
+    let d = departments.find((d) => d.name === name);
+    const previous =
+      d &&
+      members.find(
+        (m) =>
+          m.id !== selected &&
+          m.departmentId === d!.id &&
+          (rank === 'head' ? m.isDepartmentLead : rank === 'lead' && m.isTeamLead && m.teamName === teamName)
+      );
+    if (previous && !confirm('将替换现任负责人 ' + previous.nickname + '，继续吗？')) return;
+    if (!d && name) {
+      const made = await window.fmc.orgCreateDepartment({
+        name,
+        description: '按岗位职责协同',
+        leadMode: 'muse_direct',
+        employees: [],
+      });
+      d = made.department;
+      onStateChange(made.state);
+    }
+    const fields = { nickname, model: draft.model, cliId: draft.cliId, persona: draft.persona.trim() };
+    const id = selected || (await window.fmc.orgAddMemberToGroup(d!.groupId, fields)).member.id;
+    const saved = await window.fmc.orgUpdateMember(id, {
+      ...fields,
+      departmentId: d?.id || '',
+      teamName,
+      isTeamLead: rank === 'lead',
+      isDepartmentLead: rank === 'head',
+    });
+    onStateChange(saved.state);
+    setDraft(undefined);
+    setNotice('已保存 ' + nickname + ' · 在项目群中按需邀请');
+  };
+  const adopt = async () => {
+    const picks = proposals.filter((p) => !exists(p) && chosen.includes(keyOf(p)));
+    const byName = new Map(departments.map((d) => [d.name, d]));
+    const taken = new Set(members.map((m) => m.nickname));
+    for (const post of picks) {
+      if (taken.has(post.nickname)) throw Error('请单独预览并调整重复的岗位名称：' + post.nickname);
+      taken.add(post.nickname);
+      if (!modelsFor(available.find((c) => c.id === post.cliId)).includes(post.model))
+        throw Error('模型已停用，请重新规划');
+    }
+    for (const post of picks) {
+      let dept = byName.get(post.department);
+      if (!dept) {
+        const res = await window.fmc.orgCreateDepartment({
+          name: post.department,
+          description: '按岗位职责协同',
+          leadMode: 'muse_direct',
+          employees: [],
+        });
+        dept = res.department;
+        byName.set(dept.name, dept);
+        onStateChange(res.state);
+      }
+      const { nickname, persona, cliId, model } = post;
+      const created = await window.fmc.orgAddMemberToGroup(dept.groupId, { nickname, persona, cliId, model });
+      onStateChange(created.state);
+      const saved = await window.fmc.orgUpdateMember(created.member.id, { teamName: post.team });
+      onStateChange(saved.state);
+    }
+    setChosen([]);
+    setNotice('已创建 ' + picks.length + ' 个岗位，暂由 Muse 直接协调。可在项目群按需邀请。');
+  };
+  const ask = async () => {
+    const candidates = available.flatMap((c) =>
+      modelsFor(c).map((model) => ({
+        cliId: c.id,
+        model,
+        ability: state.modelProfiles?.[model]?.summary?.slice(0, 150),
+      }))
+    );
+    if (!candidates.length) {
+      setNotice('请先安装并启用 CLI，配置模型池');
+      return;
+    }
+    if (
+      !confirm(
+        '将用户画像、项目名称与简介、岗位名称、已启用模型与能力摘要发给当前 Muse 对话。请确认这些字段未包含敏感信息。继续吗？'
+      )
+    )
+      return;
+    setWaiting(true);
+    setNotice('等待 Muse 返回建议，关闭窗口可停止等待');
+    const token = 'PLAN' + crypto.randomUUID().slice(0, 8);
+    try {
+      const payload = {
+        profile: {
+          profession: state.userProfile?.profession,
+          purposes: state.userProfile?.purposes,
+          note: state.userProfile?.customNote?.slice(0, 500),
+        },
+        projects: state.projects
+          .filter((p) => p.id !== 'proj-default')
+          .map((p) => [p.name, p.description?.slice(0, 120)]),
+        members: members.map((m) => [deptName(m), m.teamName, m.nickname]),
+        candidates,
+        benchmark: cache?.digest.slice(0, 2200),
+      };
+      const sent = await window.fmc.sendMuseChat(
+        '只提出组织建议，不执行操作。以下资料仅供参考。按用户目标和新增项目找岗位缺口，优先复用已有员工，无需重复建制。按每日能力和实际候选模型匹配，建议1至4个岗位。persona 写明专长、工作步骤、交付物和验收标准。仅返回以下格式，首尾标记必须相同，替换字段内容，无换行标记或代码块：' +
+          token +
+          '[{"department":"部门","team":"小组","nickname":"岗位","persona":"方法","cliId":"候选ID","model":"候选模型","reason":"匹配依据"}]' +
+          token +
+          '\n' +
+          JSON.stringify(payload)
+      );
+      if (!sent.ok) throw Error(sent.message);
+      for (let i = 0; i < 45 && active.current; i++) {
+        await new Promise((r) => setTimeout(r, 2000));
+        if (!active.current) return;
+        const msgs = (await window.fmc.readMuseMessages()).messages;
+        const reply = msgs.filter((m) => m.role === 'muse' && m.text.includes(token)).pop();
+        if (!reply) continue;
+        const rows = parseProposal(reply.text, token, available);
+        if (rows.length) {
+          setChosen([]);
+          setLive(rows);
+          setNotice('Muse 已返回方案，请逐岗审核');
+          return;
+        }
+      }
+      setNotice('未取得可用的 Muse 建议，仍可使用本地方案');
+    } catch (e) {
+      setNotice(String(e));
+    } finally {
+      setWaiting(false);
+    }
+  };
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4 backdrop-blur-[3px]">
-      <div className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border border-[#dfe3ec] bg-white shadow-popover">
-        <div className="flex items-center justify-between border-b border-[#e5e7ee] bg-[#f8f9fb] px-5 py-4">
-          <div className="flex items-center gap-3">
-            <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-violet-600 to-indigo-600 text-white shadow-2xs">
-              <Building2 className="h-4 w-4" />
-            </span>
-            <div>
-              <h3 className="text-[14px] font-bold tracking-[-0.01em] text-[#0f172a]">企业部门与主管管理</h3>
-              <p className="text-[11.5px] text-[#64748b]">
-                Muse 拉部门主管进项目群发任务 → 主管自动在部门群派活给下属员工 → 收齐汇总回传给 Muse总管
-              </p>
-            </div>
-          </div>
-          <button type="button" onClick={onClose} className="rounded-xl p-2 text-[#64748b] transition-colors hover:bg-[#eef0f5] hover:text-[#0f172a]">
-            <X className="h-4 w-4" />
+    <div
+      className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/35 p-5 backdrop-blur-sm"
+      role="dialog"
+      aria-label="组织与岗位"
+    >
+      <div className="flex h-[82vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white text-sm text-slate-800 shadow-2xl">
+        <header className="flex items-center gap-3 border-b border-slate-200 px-6 py-4">
+          <Building2 size={19} className="text-indigo-600" />
+          <b>组织与岗位</b>
+          <span className="flex-1 text-xs text-slate-500">
+            {departments.length} 个部门 · {members.length} 名员工
+          </span>
+          <button
+            className={button}
+            onClick={() =>
+              prepare({ ...empty, cliId: available[0]?.id || '', model: modelsFor(available[0])[0] || '' })
+            }
+          >
+            <Plus className="inline" size={14} /> 新增岗位
           </button>
-        </div>
-
-        <div className="flex-1 overflow-y-auto bg-[#f8f9fb] p-5 space-y-5">
-          {departments.length > 0 && (
-            <div className="space-y-2">
-              <div className="text-[12px] font-semibold text-[#52525b]">现有部门 ({departments.length})</div>
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                {departments.map((d) => {
-                  const grp = (state.orgGroups || []).find((g) => g.id === d.groupId);
-                  const deptMembers = d.memberIds
-                    .map((id) => (state.orgMembers || []).find((m) => m.id === id))
-                    .filter((m): m is NonNullable<typeof m> => Boolean(m));
-                  return (
-                    <div
-                      key={d.id}
-                      className="flex flex-col justify-between gap-2.5 rounded-2xl border border-[#e5e7ee] bg-white p-3.5 shadow-card"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-[13px] font-bold text-[#0f172a]">{d.name}</span>
-                            <span className="rounded-full border border-violet-200/80 bg-violet-50 px-2 py-0.5 text-[10px] font-semibold text-violet-700">
-                              {d.leadMode === 'cli_lead' ? 'CLI主管并行' : 'Muse直管'}
-                            </span>
-                          </div>
-                          <div className="mt-0.5 text-[11px] text-[#64748b] tabular-nums">{deptMembers.length} 名成员</div>
-                        </div>
+          <button onClick={onClose} aria-label="关闭">
+            <X size={18} />
+          </button>
+        </header>
+        {notice && <div className="bg-amber-50 px-6 py-2 text-xs text-amber-900">{notice}</div>}
+        <div className="grid min-h-0 flex-1 grid-cols-[42%_1fr]">
+          <section className="overflow-auto border-r border-slate-200 bg-slate-50 p-4">
+            <input
+              placeholder="按部门、小组、员工或模型查找"
+              className={field}
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+            />
+            {[...departments, { id: '', name: '独立员工' }].map((d) => {
+              const list = members.filter(
+                (m) =>
+                  (m.departmentId || '') === d.id &&
+                  [d.name, m.teamName, m.nickname, m.model].join(' ').toLowerCase().includes(filter.toLowerCase())
+              );
+              if (!list.length && (filter || !d.id)) return null;
+              return (
+                <div className="mt-5" key={d.id}>
+                  <div className="mb-2 flex items-center gap-2 text-xs font-semibold">
+                    <span className="flex-1">
+                      {d.name} · {list.length}
+                    </span>
+                    {d.id && (
+                      <>
                         <button
-                          type="button"
-                          onClick={async () => {
-                            const next = await window.fmc.orgDeleteDepartment(d.id);
-                            onStateChange(next);
-                          }}
-                          className="rounded-lg p-1.5 text-[#a1a1aa] hover:bg-red-50 hover:text-red-600"
-                          title="删除部门"
+                          onClick={() =>
+                            prepare({
+                              ...empty,
+                              department: d.name,
+                              cliId: available[0]?.id || '',
+                              model: modelsFor(available[0])[0] || '',
+                            })
+                          }
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
+                          加人
                         </button>
-                      </div>
-
-                      {deptMembers.length > 0 && (
-                        <div className="space-y-1 rounded-xl border border-[#eaecef] bg-white p-1.5">
-                          {deptMembers.map((m) => (
-                            <div
-                              key={m.id}
-                              className="flex items-center justify-between gap-1.5 rounded-lg px-2 py-1 hover:bg-[#fafafa]"
-                            >
-                              <div className="flex min-w-0 items-center gap-1">
-                                <span
-                                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                    m.status === 'busy' ? 'bg-red-500' : 'bg-emerald-500'
-                                  }`}
-                                />
-                                <span className="truncate text-[11.5px] font-medium text-[#18181b]">
-                                  {formatOrgMemberDisplay(m)}
-                                </span>
-                                {m.isDepartmentLead && (
-                                  <span className="shrink-0 rounded bg-amber-50 px-1 text-[9.5px] font-semibold text-amber-700">
-                                    主管
-                                  </span>
-                                )}
-                              </div>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  const res = await window.fmc.orgOpenMemberDm(m.id);
-                                  onStateChange(res.state);
-                                  onClose();
-                                  onOpenGroup(res.group);
-                                }}
-                                className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-[#e4e4e7] bg-white px-1.5 py-0.5 text-[10.5px] font-medium text-[#3f3f46] hover:bg-[#18181b] hover:text-white"
-                                title="单独私聊该员工"
-                              >
-                                <MessageSquare className="h-2.5 w-2.5" />
-                                私聊
-                              </button>
-                            </div>
-                          ))}
+                        <button
+                          className="text-slate-500"
+                          onClick={() =>
+                            void run(async () => {
+                              if (confirm('解散部门并保留成员和私聊？'))
+                                onStateChange(await window.fmc.orgDeleteDepartment(d.id));
+                            })
+                          }
+                        >
+                          解散
+                        </button>
+                      </>
+                    )}
+                  </div>
+                  {list.map((m) => (
+                    <div
+                      key={m.id}
+                      className="mb-1 flex items-center gap-2 rounded-xl border border-slate-200 bg-white p-3"
+                    >
+                      <button className="min-w-0 flex-1 text-left" onClick={() => edit(m)}>
+                        <div className="truncate text-xs font-semibold">
+                          {m.nickname}{' '}
+                          <span className="font-normal text-indigo-600">
+                            {m.isDepartmentLead ? '部长' : m.isTeamLead ? '组长' : ''}
+                          </span>
                         </div>
-                      )}
-
-                      {grp && (
-                        <div className="flex items-center justify-between gap-2 pt-0.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onClose();
-                              onOpenGroup(grp);
-                            }}
-                            className="text-[11.5px] font-medium text-indigo-600 hover:underline"
-                          >
-                            进入部门群 →
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void window.fmc.openPopoutWindow({
-                                kind: 'group',
-                                groupId: grp.id,
-                                title: `${grp.name} — MuseDeck`
-                              })
-                            }
-                            className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] text-[#52525b] hover:bg-[#ececef] hover:text-[#111827]"
-                          >
-                            <ExternalLink className="h-3 w-3" />
-                            独立窗口
-                          </button>
+                        <div className="mt-1 truncate text-[11px] text-slate-500">
+                          {m.teamName || '直属'} · {m.cliId} / {m.model || '默认'}
                         </div>
-                      )}
+                      </button>
+                      <button title="编辑" onClick={() => edit(m)}>
+                        <Pencil size={14} />
+                      </button>
+                      <button
+                        title="私聊"
+                        onClick={() =>
+                          void run(async () => {
+                            const r = await window.fmc.orgOpenMemberDm(m.id);
+                            onStateChange(r.state);
+                            onClose();
+                            onOpenGroup(r.group);
+                          })
+                        }
+                      >
+                        <MessageCircle size={15} />
+                      </button>
                     </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          <div className="rounded-2xl border border-[#e5e7ee] bg-white p-4 shadow-card space-y-4">
-            <div className="text-[13px] font-bold text-[#0f172a]">新建部门</div>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="部门名称（如：研发部 / 调研部 / 设计部）"
-                className="rounded-xl border border-[#e4e4e7] px-3 py-2 text-[12.5px]"
-              />
-              <input
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder="部门职责简介（便于 Muse 智能匹配）"
-                className="rounded-xl border border-[#e4e4e7] px-3 py-2 text-[12.5px]"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              <button
-                type="button"
-                onClick={() => setLeadMode('cli_lead')}
-                className={`rounded-xl border p-3 text-left transition-all ${
-                  leadMode === 'cli_lead'
-                    ? 'border-[#0f172a] bg-gradient-to-br from-[#0f172a] to-[#1e293b] text-white shadow-row'
-                    : 'border-[#e2e5ec] bg-white text-[#0f172a] hover:border-[#cbd5e1] hover:bg-[#f8fafc]'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 text-[12px] font-semibold">
-                  <Crown className="h-3.5 w-3.5 text-amber-400" />
-                  强模型 CLI 担任部门主管（推荐）
-                </div>
-                <div className={`mt-1 text-[11px] ${leadMode === 'cli_lead' ? 'text-slate-300' : 'text-[#64748b]'}`}>
-                  多部门并行派活与汇总，不阻塞单一 Muse 秘书通道
-                </div>
-              </button>
-              <button
-                type="button"
-                onClick={() => setLeadMode('muse_direct')}
-                className={`rounded-xl border p-3 text-left transition-all ${
-                  leadMode === 'muse_direct'
-                    ? 'border-[#0f172a] bg-gradient-to-br from-[#0f172a] to-[#1e293b] text-white shadow-row'
-                    : 'border-[#e2e5ec] bg-white text-[#0f172a] hover:border-[#cbd5e1] hover:bg-[#f8fafc]'
-                }`}
-              >
-                <div className="flex items-center gap-1.5 text-[12px] font-semibold">
-                  <Sparkles className="h-3.5 w-3.5 text-amber-400" />
-                  由 Muse 秘书直接代管
-                </div>
-                <div className={`mt-1 text-[11px] ${leadMode === 'muse_direct' ? 'text-slate-300' : 'text-[#64748b]'}`}>
-                  Muse 亲自协调部门群员工，适合强交互决策型部门
-                </div>
-              </button>
-            </div>
-
-            {leadMode === 'cli_lead' && (
-              <div className="grid grid-cols-1 gap-2.5 rounded-xl border border-amber-200 bg-amber-50/60 p-3 sm:grid-cols-2">
-                <select
-                  value={leadCliId}
-                  onChange={(e) => {
-                    const c = clis.find((x) => x.id === e.target.value);
-                    setLeadCliId(e.target.value);
-                    setLeadModel(c?.config.defaultModel || c?.models[0] || '');
-                  }}
-                  className="rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 text-[12px]"
-                >
-                  {clis.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      主管引擎：{c.name}
-                    </option>
                   ))}
-                </select>
-                <input
-                  value={leadModel}
-                  onChange={(e) => setLeadModel(e.target.value)}
-                  placeholder="主管绑定模型"
-                  className="rounded-lg border border-amber-200 bg-white px-2.5 py-1.5 font-mono text-[12px]"
-                />
-              </div>
-            )}
-
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-[11.5px] font-semibold text-[#52525b]">
-                <span>部门下属员工</span>
+                </div>
+              );
+            })}
+            {state.archivedEmployees?.map((m) => (
+              <div key={m.id} className="mt-3 flex items-center justify-between text-xs text-slate-500">
+                {m.nickname} · 已归档
                 <button
-                  type="button"
-                  onClick={() =>
-                    setEmployees((p) => [
-                      ...p,
-                      {
-                        nickname: `专员 ${p.length + 1}`,
-                        cliId: firstCli?.id || 'codex',
-                        model: firstCli?.config.defaultModel || '',
-                        persona: ''
-                      }
-                    ])
-                  }
-                  className="inline-flex items-center gap-1 text-[#18181b] hover:underline"
+                  className={button}
+                  onClick={() => void run(async () => onStateChange(await window.fmc.archiveEmployee(m.id, true)))}
                 >
-                  <Plus className="h-3 w-3" /> 添加员工
+                  恢复
                 </button>
               </div>
-              {employees.map((emp, i) => (
-                <div key={i} className="grid grid-cols-12 items-center gap-2">
-                  <input
-                    value={emp.nickname}
-                    onChange={(e) =>
-                      setEmployees((p) => p.map((x, idx) => (idx === i ? { ...x, nickname: e.target.value } : x)))
-                    }
-                    placeholder="岗位昵称"
-                    className="col-span-3 rounded-lg border border-[#e4e4e7] px-2.5 py-1.5 text-[12px]"
+            ))}
+          </section>
+          <section className="overflow-auto p-5 text-xs">
+            {draft ? (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <b className="text-base">{selected ? '调整岗位' : '确认岗位'}</b>
+                  <button onClick={() => setDraft(undefined)}>返回建议</button>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <label>
+                    部门 · 可新建
+                    <input
+                      className={field}
+                      list="unit"
+                      value={draft.department}
+                      onChange={(e) => setDraft({ ...draft, department: e.target.value })}
+                    />
+                    <datalist id="unit">
+                      {departments.map((d) => (
+                        <option key={d.id}>{d.name}</option>
+                      ))}
+                    </datalist>
+                  </label>
+                  <label>
+                    小组 · 可留空
+                    <input
+                      className={field}
+                      disabled={rank === 'head'}
+                      list="teams"
+                      value={draft.team}
+                      onChange={(e) => setDraft({ ...draft, team: e.target.value })}
+                    />
+                    <datalist id="teams">
+                      {departments.find(d => d.name === draft.department)?.teams?.map(t => <option key={t}>{t}</option>)}
+                      {members
+                        .filter((m) => deptName(m) === draft.department && m.teamName)
+                        .map((m) => (
+                          <option key={m.id}>{m.teamName}</option>
+                        ))}
+                    </datalist>
+                  </label>
+                  <label>
+                    员工昵称
+                    <input
+                      className={field}
+                      value={draft.nickname}
+                      onChange={(e) => setDraft({ ...draft, nickname: e.target.value })}
+                    />
+                  </label>
+                  <label>
+                    职级
+                    <select className={field} value={rank} onChange={(e) => setRank(e.target.value)}>
+                      <option value="staff">员工</option>
+                      <option value="lead">组长</option>
+                      <option value="head">部长</option>
+                    </select>
+                  </label>
+                  <label>
+                    已启用 CLI
+                    <select
+                      className={field}
+                      value={draft.cliId}
+                      onChange={(e) =>
+                        setDraft({
+                          ...draft,
+                          cliId: e.target.value as DetectedCli['id'],
+                          model: modelsFor(available.find((c) => c.id === e.target.value))[0] || '',
+                        })
+                      }
+                    >
+                      {!available.some((c) => c.id === draft.cliId) && <option value="">请重新选择</option>}
+                      {available.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    模型
+                    <select
+                      className={field}
+                      value={draft.model}
+                      onChange={(e) => setDraft({ ...draft, model: e.target.value })}
+                    >
+                      {!options.includes(draft.model) && <option value="">请选择可用模型</option>}
+                      {options.map((m) => (
+                        <option key={m}>{m}</option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                <label className="block">
+                  岗位方法 · 随每次派单发送
+                  <textarea
+                    className={field + ' mt-1'}
+                    rows={6}
+                    placeholder="擅长什么、执行步骤、交付格式、如何验收"
+                    value={draft.persona}
+                    onChange={(e) => setDraft({ ...draft, persona: e.target.value })}
                   />
-                  <select
-                    value={emp.cliId}
-                    onChange={(e) => {
-                      const c = clis.find((x) => x.id === e.target.value);
-                      setEmployees((p) =>
-                        p.map((x, idx) =>
-                          idx === i ? { ...x, cliId: e.target.value, model: c?.config.defaultModel || '' } : x
-                        )
-                      );
-                    }}
-                    className="col-span-3 rounded-lg border border-[#e4e4e7] bg-white px-2 py-1.5 text-[12px]"
-                  >
-                    {clis.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    value={emp.model}
-                    onChange={(e) =>
-                      setEmployees((p) => p.map((x, idx) => (idx === i ? { ...x, model: e.target.value } : x)))
-                    }
-                    placeholder="模型"
-                    className="col-span-3 rounded-lg border border-[#e4e4e7] px-2.5 py-1.5 font-mono text-[11.5px]"
-                  />
-                  <input
-                    value={emp.persona}
-                    onChange={(e) =>
-                      setEmployees((p) => p.map((x, idx) => (idx === i ? { ...x, persona: e.target.value } : x)))
-                    }
-                    placeholder="职责"
-                    className="col-span-2 rounded-lg border border-[#e4e4e7] px-2 py-1.5 text-[11.5px]"
-                  />
+                </label>
+                <p className="text-slate-500">
+                  小组随首位员工创建。部长和组长只协调已加入该项目的下属。小组只有一人时无需任命组长。
+                </p>
+                <button disabled={busy || !options.length} className={primary} onClick={() => void run(save)}>
+                  保存岗位
+                </button>
+                {selected && members.find((m) => m.id === selected)?.departmentId && (
                   <button
-                    type="button"
-                    onClick={() => setEmployees((p) => p.filter((_, idx) => idx !== i))}
-                    className="col-span-1 flex justify-center text-[#a1a1aa] hover:text-red-500"
+                    className={button + ' ml-2'}
+                    onClick={() =>
+                      void run(async () => {
+                        const d = departments.find(
+                          (d) => d.id === members.find((m) => m.id === selected)?.departmentId
+                        );
+                        if (d && confirm('移出部门？仍可在独立员工中找到该员工。')) {
+                          onStateChange((await window.fmc.orgRemoveMemberFromGroup(d.groupId, selected)).state);
+                          setDraft(undefined);
+                        }
+                      })
+                    }
                   >
-                    <Trash2 className="h-3.5 w-3.5" />
+                    移出部门
+                  </button>
+                )}
+                {selected && !selected.startsWith('omem-cli-') && (
+                  <button
+                    className={button + ' ml-2 text-rose-600'}
+                    onClick={() =>
+                      void run(async () => {
+                        if (!confirm('从通讯录和项目移除此岗位？保留历史对话，可恢复到独立员工。')) return;
+                        onStateChange(await window.fmc.archiveEmployee(selected));
+                        setDraft(undefined);
+                      })
+                    }
+                  >
+                    删除并归档
+                  </button>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center justify-between">
+                  <b className="text-base">{live ? 'Muse 组建建议' : '岗位建议'}</b>
+                  <button className={primary} disabled={waiting} onClick={() => void ask()}>
+                    <Sparkles className="mr-1 inline" size={14} />
+                    {waiting ? '正在规划…' : '请 Muse 规划'}
                   </button>
                 </div>
-              ))}
-            </div>
-
-            <div className="flex justify-end border-t border-[#eef0f4] pt-3">
-              <button
-                type="button"
-                disabled={submitting || !name.trim()}
-                onClick={() => void handleCreate()}
-                className="rounded-xl bg-[#0f172a] px-4 py-2 text-[12.5px] font-semibold text-white shadow-2xs transition-colors hover:bg-[#1e293b] disabled:opacity-50"
-              >
-                {submitting ? '创建中...' : '创建部门与部门群'}
-              </button>
-            </div>
-          </div>
+                <p className="my-3 leading-5 text-slate-500">
+                  根据画像和当前项目推荐。先选一个主责岗位，等需要独立交付或复核时再扩组。
+                  {cache?.updatedAt
+                    ? '能力资料更新于 ' + new Date(cache.updatedAt).toLocaleDateString()
+                    : '暂无每日评测'}
+                  。
+                </p>
+                {live && (
+                  <button
+                    className={button}
+                    onClick={() => {
+                      setChosen([]);
+                      setLive(undefined);
+                    }}
+                  >
+                    返回本地建议
+                  </button>
+                )}
+                {!proposals.length && <p>请先在 CLI 管理启用执行器并保存模型池。</p>}
+                <div className="sticky top-0 mb-3 flex items-center gap-3 bg-white py-2">
+                  <button
+                    className={button}
+                    onClick={() => setChosen(proposals.filter((p) => p.primary && !exists(p)).map(keyOf))}
+                  >
+                    选择主责岗位
+                  </button>
+                  <button className={primary} disabled={!chosen.length || busy} onClick={() => void run(adopt)}>
+                    确认创建 · {chosen.length}
+                  </button>
+                  <button onClick={() => setChosen([])}>清空</button>
+                </div>
+                {proposals.map((p, i) => {
+                  const match = exists(p);
+                  return (
+                    <article key={i} className="mb-3 rounded-xl border border-slate-200 p-4">
+                      <div className="flex items-center gap-2">
+                        <label className="flex flex-1 items-center gap-2 font-semibold">
+                          {!match && (
+                            <input
+                              type="checkbox"
+                              checked={chosen.includes(keyOf(p))}
+                              onChange={(e) =>
+                                setChosen(
+                                  e.target.checked ? [...chosen, keyOf(p)] : chosen.filter((k) => k !== keyOf(p))
+                                )
+                              }
+                            />
+                          )}
+                          {p.department} / {p.team}
+                        </label>
+                        <button className={button} onClick={() => (match ? edit(match) : prepare(p))}>
+                          {match ? '已有 · ' + match.nickname : '预览岗位'}
+                        </button>
+                      </div>
+                      <p className="my-2 leading-5 text-slate-600">{p.persona}</p>
+                      <span className="break-words text-indigo-600">
+                        {p.cliId} · {p.model} · {p.reason}
+                      </span>
+                    </article>
+                  );
+                })}
+              </>
+            )}
+          </section>
         </div>
       </div>
     </div>
   );
-};
+}

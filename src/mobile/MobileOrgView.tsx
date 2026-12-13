@@ -1,3 +1,4 @@
+import { DepartmentTree } from '../components/DepartmentModal';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AtSign,
@@ -275,7 +276,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
       .filter((g) => g.kind === 'department' && matches(g))
       .sort((a, b) => new Date(b.lastMessageAt || b.updatedAt).getTime() - new Date(a.lastMessageAt || a.updatedAt).getTime());
     const dms = orgGroups
-      .filter((g) => g.kind === 'member_dm' && matches(g))
+      .filter((g) => g.kind === 'member_dm' && orgMembers.some(m=>m.kind==='cli'&&g.memberIds.includes(m.id)) && matches(g))
       .sort((a, b) => new Date(b.lastMessageAt || b.updatedAt).getTime() - new Date(a.lastMessageAt || a.updatedAt).getTime());
     return { projectGroups: projs, deptGroups: depts, dmGroups: dms };
   }, [orgGroups, orgMembers, searchQuery]);
@@ -595,7 +596,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
           {(listFilter === 'all' || listFilter === 'department') && (
             <section className={listFilter === 'all' ? 'mt-2' : ''}>
               <div className="flex items-center justify-between px-4 py-1.5 text-[12px] text-[#888888]">
-                <span>部门群</span>
+                <span>部门与员工 · 点击员工私聊</span>
                 <button
                   type="button"
                   onClick={() => setShowNewDept(true)}
@@ -604,27 +605,12 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
                   + 建部门
                 </button>
               </div>
-              {deptGroups.length === 0 ? (
-                <button
-                  type="button"
-                  onClick={() => setShowNewDept(true)}
-                  className="flex w-full items-center gap-3 border-y border-[#E5E5E5] bg-white px-4 py-3.5 text-left active:bg-[#ECECEC]"
-                >
-                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[6px] bg-[#576B95]/10 text-[#576B95]">
-                    <Building2 className="h-5 w-5" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[15px] font-medium text-[#191919]">创建部门组织</div>
-                    <div className="mt-0.5 truncate text-[12.5px] text-[#888888]">
-                      建立研发部 / 调研部，指定 CLI 主管带队并行派活
-                    </div>
-                  </div>
-                </button>
-              ) : (
-                <div className="border-y border-[#E5E5E5] bg-white">
-                  {deptGroups.map((g, idx) => renderWeChatRow(g, idx === deptGroups.length - 1))}
-                </div>
-              )}
+              <div className="bg-white px-4 py-2">
+                <DepartmentTree state={{orgDepartments,orgMembers}} query={searchQuery.trim().toLowerCase()} edit={()=>setShowNewDept(true)} chat={async m=>{
+                  const res=await apiFetch<MobileOrgPatch & {group?:OrgChatGroup}>('/api/mobile/org/members/open-dm',{method:'POST',body:JSON.stringify({memberId:m.id})});
+                  if(res.ok&&res.group){onOrgPatch(res);handleOpenGroup(res.group)}
+                }}/>
+              </div>
             </section>
           )}
 
@@ -633,7 +619,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
               <div className="px-4 py-1.5 text-[12px] text-[#888888]">员工私聊</div>
               {dmGroups.length === 0 ? (
                 <div className="border-y border-[#E5E5E5] bg-white px-4 py-3.5 text-[13px] text-[#888888]">
-                  点进群聊成员查看分析过程并发消息后，私聊会话会自动沉淀于此
+                  在部门通讯录点击员工开启私聊
                 </div>
               ) : (
                 <div className="border-y border-[#E5E5E5] bg-white">
@@ -1321,7 +1307,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
             className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-3"
           >
             <div className="flex items-center justify-between">
-              <div className="text-[16px] font-semibold text-[#191919]">创建部门群</div>
+              <div className="text-[16px] font-semibold text-[#191919]">创建部门</div>
               <button type="button" onClick={() => setShowNewDept(false)} className="p-1 text-[#888888]">
                 <X className="h-5 w-5" />
               </button>
@@ -1381,7 +1367,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
               disabled={!deptName.trim() || creatingDept}
               className="w-full rounded-[6px] bg-indigo-600 py-2.5 text-[15px] font-medium text-white active:bg-indigo-700 disabled:opacity-45"
             >
-              {creatingDept ? '创建中...' : '创建部门与部门群'}
+              {creatingDept ? '创建中...' : '创建部门'}
             </button>
           </form>
         </div>

@@ -49,6 +49,7 @@ contextBridge.exposeInMainWorld('fmc', {
   historyPage: (id: string, before?: number) => ipcRenderer.invoke('history:page', id, before),
   exportHistory: (id: string) => ipcRenderer.invoke('history:export', id),
   openDataDir: () => ipcRenderer.invoke('shell:openDataDir'),
+  museActions: (request: import('./actionCatalog').Request) => ipcRenderer.invoke('muse:actions', request),
   sendMuseChat: (text: string, images?: string[]) => ipcRenderer.invoke('muse:sendChat', text, images),
   readMuseMessages: () => ipcRenderer.invoke('muse:readMessages'),
   getMuseActivity: () => ipcRenderer.invoke('muse:getActivity'),
@@ -201,6 +202,8 @@ contextBridge.exposeInMainWorld('fmc', {
   orgSendGroupMessage: (params: Record<string, unknown>) => ipcRenderer.invoke('org:sendGroupMessage', params),
   orgCreateProjectGroup: (input: Record<string, unknown>) => ipcRenderer.invoke('org:createProjectGroup', input),
   orgDeleteGroup: (groupId: string) => ipcRenderer.invoke('org:deleteGroup', groupId),
+  archiveEmployee:(id:string,restore=false)=>ipcRenderer.invoke('org:archiveEmployee',id,restore),
+  brainVersions: (id:string,key:string,rev?:number)=>ipcRenderer.invoke('brain:versions',id,key,rev),
   orgCreateDepartment: (input: Record<string, unknown>) => ipcRenderer.invoke('org:createDepartment', input),
   orgDeleteDepartment: (deptId: string) => ipcRenderer.invoke('org:deleteDepartment', deptId),
   orgUpdateMember: (memberId: string, patch: Record<string, unknown>) =>

@@ -70,6 +70,7 @@ test('Mobile org groups, departments, roster confirmation, @dispatch, shared fil
     const mockRunner = {
       dispatch: async (req) => {
         const task = {
+          groupId:req.orgGroupId,memberId:req.orgMemberId,cwd:req.repoPath,
           taskId: `task-${dispatched.length + 1}`,
           projectId: req.projectId,
           agentId: req.agentId,
@@ -114,6 +115,8 @@ test('Mobile org groups, departments, roster confirmation, @dispatch, shared fil
 
     hub = new MobileHub(store, mockWorkflow);
     hub.setGroupOrg(groupOrg);
+    const { MuseActions } = require(path.join(REPO_ROOT, 'dist-electron/museActions.js'));
+    hub.actions = new MuseActions(store, groupOrg, async()=>[], ()=>({digest:'',sources:[]}), ()=>{});
     hub.setCheckpoints(checkpoints);
     hub.setGuestShare(guestShare);
     hub.setHooks({
@@ -162,6 +165,15 @@ test('Mobile org groups, departments, roster confirmation, @dispatch, shared fil
     assert.equal(pair.status, 200);
     assert.equal(pair.json.ok, true);
     const token = pair.json.token;
+    const actions = (body, auth=token) => callApi(port,'POST','/api/mobile/actions',auth,body);
+    assert.equal((await actions({op:'poll'},'')).status,401);
+    const profile = (await actions({op:'open',kind:'profile'})).json.form;
+    const proposal = (await actions({op:'submit',id:profile.id,values:{profession:'移动端研发'}})).json.ticket;
+    assert.notEqual(store.getState().userProfile?.profession,'移动端研发');
+    assert.equal((await actions({op:'confirm',id:proposal.id},'')).status,401);
+    assert.equal((await actions({op:'confirm',id:proposal.id})).json.ticket.status,'done');
+    assert.equal(store.getState().userProfile.profession,'移动端研发');
+    assert.equal((await hub.actions.request('desktop',{op:'poll'})).queue[0].status,'done');
 
     const boot = await callApi(port, 'GET', '/api/mobile/bootstrap', token);
     assert.equal(boot.status, 200);
@@ -217,8 +229,36 @@ test('Mobile org groups, departments, roster confirmation, @dispatch, shared fil
       groupId: grpId,
       content: '请输出简要总结'
     });
-    assert.equal(procMsg.json.dmGroup.kind, 'member_dm');
+    assert.ok(!procMsg.json.dmGroup, 'project actions never create a private thread');
+    const dm = await callApi(port, 'POST', '/api/mobile/org/members/process-message', token, {
+      memberId: cliMember.id, content: '单独交流'
+    });
+    assert.equal(dm.json.dmGroup.kind, 'member_dm');
 
+    const division=groupOrg.createDepartment({name:'科研',leadMode:'muse_direct',employees:[
+      {nickname:'文献组长',cliId:'codex',model:'a',persona:'审查证据'},
+      {nickname:'检索员',cliId:'codex',model:'b',persona:'注明出处'},
+      {nickname:'写作员',cliId:'codex',model:'c',persona:'写作'}
+    ]}).department;
+    const [lead,peer,other]=division.memberIds;
+    for(const id of division.memberIds){
+      groupOrg.updateMember(id,{teamName:id===other?'写作':'文献',isTeamLead:id===lead});
+      groupOrg.addMemberToGroup(grpId,{memberId:id});
+    }
+    const count=dispatched.length;
+    await groupOrg.sendGroupMessage({groupId:grpId,content:'@文献组长 核查引用'});
+    assert.equal(dispatched.length,count+1);
+    const last=dispatched.at(-1);
+    assert.equal(last.groupId,grpId);
+    assert.equal(last.projectId,confirmed.json.group.projectId);
+    assert.equal(last.memberId,peer);
+    assert.match(last.prompt,/注明出处/);
+    assert.ok(!last.prompt.includes('单独交流'));
+    groupOrg.archiveEmployee(other);
+    assert.ok(!store.getState().orgMembers.some(m=>m.id===other));
+    assert.ok(!store.getState().orgGroups.find(g=>g.id===grpId).memberIds.includes(other));
+    groupOrg.archiveEmployee(other,true);
+    assert.ok(store.getState().orgMembers.find(m=>m.id===other && !m.departmentId));
     const sampleFile = path.join(tmpDir, 'mobile-spec.md');
     fs.writeFileSync(sampleFile, '# 规范\n双栏适配', 'utf8');
     const shared = groupOrg.shareFileToGroup({

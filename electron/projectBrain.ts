@@ -1,3 +1,4 @@
+import { Database } from 'node-sqlite3-wasm';
 import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
@@ -182,6 +183,7 @@ export interface ProjectBrainMeta {
   repoPath: string;
   techStack: string[];
   lastKnownHeadCommit: string;
+  dirtyFingerprint?: string;
   lastKnownBranch: string;
   lastSyncedAt: string;
   createdAt: string;
@@ -575,10 +577,42 @@ export class ProjectBrainManager {
     return docs;
   }
 
+  private versions(id: string) {
+    const db = new Database(path.join(this.projectDir(id), 'history.sqlite'));
+    try {
+      db.exec('CREATE TABLE IF NOT EXISTS revisions(id INTEGER PRIMARY KEY, doc TEXT, stamp TEXT, body TEXT)');
+      return db;
+    } catch (err) {
+      try {
+        db.close();
+      } catch {
+        // ignore close failure on corrupted database
+      }
+      throw err;
+    }
+  }
+
+  revisions(id: string, key: ProjectBrainDocKey, revision?: number) {
+    if (!this.hasBrain(id)) return [];
+    const db = this.versions(id);
+    try {
+      return revision ? db.all('SELECT id,stamp,body FROM revisions WHERE doc=? AND id=?', [key,revision])
+        : db.all('SELECT id,stamp FROM revisions WHERE doc=? ORDER BY id DESC LIMIT 100', [key]);
+    } finally { db.close(); }
+  }
+
   private writeDocFile(projectId: string, key: ProjectBrainDocKey, content: string): void {
     const dir = this.docsDir(projectId);
     fs.mkdirSync(dir, { recursive: true });
     const p = this.docPath(projectId, key);
+    if (fs.existsSync(p)) {
+      const previous = fs.readFileSync(p, 'utf8');
+      if (previous === content) return;
+      const db = this.versions(projectId);
+      try {
+        db.run('INSERT INTO revisions(doc, stamp, body) VALUES(?,?,?)', [key, new Date().toISOString(), previous]);
+      } finally { db.close(); }
+    }
     const tmp = `${p}.tmp.${Date.now()}`;
     fs.writeFileSync(tmp, content, 'utf-8');
     fs.renameSync(tmp, p);
@@ -586,6 +620,7 @@ export class ProjectBrainManager {
 
   ensureBrain(project: { id: string; name: string; repoPath: string }): ProjectBrainMeta {
     const existing = this.loadMeta(project.id);
+    if (!existing && this.hasBrain(project.id)) throw new Error('知识库元数据无法读取，请恢复备份');
     if (existing) {
       if (project.repoPath && existing.repoPath !== project.repoPath) {
         existing.repoPath = project.repoPath;
@@ -763,6 +798,7 @@ export class ProjectBrainManager {
   } {
     const now = new Date().toISOString();
     const existing = this.loadMeta(params.projectId);
+    if (!existing && this.hasBrain(params.projectId)) throw new Error('知识库元数据无法读取，已停止导入以保护原档案');
     const inspection =
       params.repoPath && fs.existsSync(params.repoPath)
         ? inspectLocalProjectDirectory(params.repoPath, {
@@ -807,26 +843,23 @@ export class ProjectBrainManager {
     });
 
     for (const d of PROJECT_BRAIN_DOCS) {
-      this.writeDocFile(params.projectId, d.key, docs[d.key]);
+      if (existing && fs.existsSync(this.docPath(params.projectId, d.key))) {
+        docs[d.key] = fs.readFileSync(this.docPath(params.projectId, d.key), 'utf8');
+      } else this.writeDocFile(params.projectId, d.key, docs[d.key]);
     }
 
     const prevBindings = existing?.sessionBindings || [];
     const bindings: ProjectSessionBinding[] = [...prevBindings];
-    const seenPrimaryByProvider = new Set<string>(
-      bindings.filter((b) => b.isPrimary).map((b) => b.provider)
-    );
-
     for (const s of loadedSessions) {
       const existingIdx = bindings.findIndex(
         (b) => b.provider === s.meta.cliId && b.externalSessionId === s.meta.externalSessionId
       );
-      const shouldBePrimary =
-        s.isPrimary !== undefined ? s.isPrimary : !seenPrimaryByProvider.has(s.meta.cliId);
-      if (shouldBePrimary) seenPrimaryByProvider.add(s.meta.cliId);
+      if(existingIdx >= 0) continue; // keep existing ownership, cursor and primary choice
+      const shouldBePrimary = s.isPrimary ?? !bindings.some(b=>b.provider===s.meta.cliId && b.memberId===s.memberId && b.isPrimary);
       const binding: ProjectSessionBinding = {
-        id: existingIdx >= 0 ? bindings[existingIdx].id : `bind-${crypto.randomBytes(4).toString('hex')}`,
+        id: `bind-${crypto.randomBytes(4).toString('hex')}`,
         projectId: params.projectId,
-        memberId: s.memberId || (existingIdx >= 0 ? bindings[existingIdx].memberId : undefined),
+        memberId: s.memberId,
         provider: s.meta.cliId,
         providerLabel: s.meta.providerLabel,
         environmentId: 'local-host',
@@ -846,11 +879,11 @@ export class ProjectBrainManager {
         artifactPaths: s.meta.artifactPaths,
         origin: 'external'
       };
-      if (existingIdx >= 0) bindings[existingIdx] = binding;
-      else bindings.unshift(binding);
+      bindings.unshift(binding);
     }
 
     const governance = existing?.governance || defaultGovernance(params.takeoverMode);
+    if (!existing || (!existing.governance.approvals.length && !existing.governance.reviews.length) || params.takeoverMode === 'readonly') {
     governance.takeoverMode = params.takeoverMode;
     governance.redactSecretsOnImport = params.redactSecrets;
     if (params.leadMemberId) governance.leadMemberId = params.leadMemberId;
@@ -858,10 +891,11 @@ export class ProjectBrainManager {
     governance.permissions.employee.canModifyCode = params.takeoverMode !== 'readonly';
     governance.permissions.dept_lead.canModifyCode = params.takeoverMode !== 'readonly';
     governance.permissions.muse.canModifyCode = params.takeoverMode === 'full_managed';
+    }
     governance.approvals.unshift({
       id: `appr-${crypto.randomBytes(4).toString('hex')}`,
       kind: 'onboard',
-      summary: `正式入驻项目「${params.projectName}」（模式：${params.takeoverMode}，纳入 ${loadedSessions.length} 条外部会话 / ${totalImportedMessages} 条记录${redactedTotal > 0 ? `，自动脱敏 ${redactedTotal} 处凭证` : ''}）`,
+      summary: `入驻项目「${params.projectName}」（模式：${governance.takeoverMode}，纳入 ${loadedSessions.length} 条外部会话 / ${totalImportedMessages} 条记录${redactedTotal > 0 ? `，自动脱敏 ${redactedTotal} 处凭证` : ''}）`,
       actor: '老板',
       decision: 'approved',
       createdAt: now
@@ -916,9 +950,9 @@ export class ProjectBrainManager {
       createdAt: existing?.createdAt || now,
       updatedAt: now,
       governance,
-      sessionBindings: bindings.slice(0, 60),
+      sessionBindings: bindings,
       ownedSessionIds: existing?.ownedSessionIds || [],
-      handoffs: [handoff, ...(existing?.handoffs || [])].slice(0, 80)
+      handoffs: [handoff, ...(existing?.handoffs || [])]
     };
     this.saveMeta(meta);
     return { meta, docs, redactedTotal, totalImportedMessages, onboardingBrief };
@@ -973,11 +1007,12 @@ export class ProjectBrainManager {
     const target = meta.sessionBindings.find((b) => b.id === bindingId);
     if (!target) return null;
     for (const b of meta.sessionBindings) {
-      if (b.provider === target.provider) {
+      if (b.provider === target.provider && b.memberId === (memberId ?? target.memberId)) {
         b.isPrimary = b.id === bindingId;
       }
     }
-    if (memberId !== undefined) target.memberId = memberId;
+    if (memberId !== undefined) target.memberId = memberId || undefined;
+    if(memberId==='') target.isPrimary=false;
     this.saveMeta(meta);
     return meta;
   }
@@ -1000,8 +1035,7 @@ export class ProjectBrainManager {
     if (memberId) {
       const exactPrimary = candidates.find((b) => b.memberId === memberId && b.isPrimary);
       if (exactPrimary) return exactPrimary;
-      const exact = candidates.find((b) => b.memberId === memberId);
-      if (exact) return exact;
+      return null;
     }
     return candidates.find((b) => b.isPrimary) || candidates[0] || null;
   }
@@ -1019,8 +1053,13 @@ export class ProjectBrainManager {
     }
   }
 
+  requiresIsolation(projectId:string) {
+    return this.loadMeta(projectId)?.governance.requireWorktreeForParallel ?? false;
+  }
+
   checkCanModifyCode(projectId: string, role: GovernanceRole): { allowed: boolean; reason?: string } {
     const meta = this.loadMeta(projectId);
+    if (!meta && this.hasBrain(projectId)) return {allowed:false,reason:'项目权限档案读取失败'};
     if (!meta) return { allowed: true };
     if (meta.governance.takeoverMode === 'readonly' && role !== 'boss') {
       return {
@@ -1051,6 +1090,8 @@ export class ProjectBrainManager {
   }): ProjectReviewRecord {
     const meta = this.ensureBrain(params.project);
     const now = new Date().toISOString();
+    const recorded = meta.governance.reviews.find(r=>r.taskId===params.taskId);
+    if (recorded) return recorded;
     const review: ProjectReviewRecord = {
       id: `rev-${crypto.randomBytes(4).toString('hex')}`,
       taskId: params.taskId,
@@ -1063,7 +1104,7 @@ export class ProjectBrainManager {
       status: params.succeeded ? 'pending_review' : 'rejected',
       createdAt: now
     };
-    meta.governance.reviews = [review, ...meta.governance.reviews].slice(0, 80);
+    meta.governance.reviews = [review, ...meta.governance.reviews];
 
     // Update lastKnownHeadCommit if Git repo exists
     if (params.project.repoPath && fs.existsSync(params.project.repoPath)) {
@@ -1088,7 +1129,7 @@ export class ProjectBrainManager {
         .join('\n'),
       createdAt: now
     };
-    meta.handoffs = [crossHandoff, ...meta.handoffs].slice(0, 80);
+    meta.handoffs = [crossHandoff, ...meta.handoffs];
 
     this.saveMeta(meta);
     return review;
@@ -1103,26 +1144,30 @@ export class ProjectBrainManager {
   ): ProjectBrainSnapshot {
     const meta = this.ensureBrain(project);
     const target = meta.governance.reviews.find((r) => r.id === reviewId);
-    if (target) {
+    if (!target) throw new Error('验收记录不存在');
+    if (decision !== 'accepted' && decision !== 'rejected') throw new Error('无效验收决定');
+    if (target.status === decision) return this.getSnapshot(project);
+    if (target.status !== 'pending_review') throw new Error('该轮已经处理，请刷新查看结果');
+    {
       target.status = decision;
       target.reviewedBy = reviewedBy;
       target.reviewedAt = new Date().toISOString();
-      if (note) target.reviewNote = note;
+      if (note) target.reviewNote = redactSensitiveText(note).text.slice(0,1200);
 
       // Promote accepted work into official progress.md!
       if (decision === 'accepted') {
         const curProgress = this.readDocs(project.id, project.name).progress;
+        const marker = '<!-- review:' + target.id + ' -->';
         const stamp = new Date().toLocaleString('zh-CN');
         const entry = [
           '',
           `### ✅ ${stamp} · ${target.memberName}（验收人：${reviewedBy}）`,
           `- ${target.summary.replace(/\s+/g, ' ').slice(0, 320)}`,
-          target.changedFiles.length > 0 ? `- 涉及文件：${target.changedFiles.slice(0, 12).join(', ')}` : '',
-          note ? `- 验收批注：${note}` : ''
+          target.changedFiles.length > 0 ? `- 涉及文件：${target.changedFiles.slice(0, 12).join(', ')}` : ''
         ]
           .filter(Boolean)
           .join('\n');
-        this.writeDocFile(project.id, 'progress', `${curProgress.trim()}\n${entry}\n`);
+        if (!curProgress.includes(marker)) this.writeDocFile(project.id, 'progress', `${curProgress.trim()}\n${entry}\n${marker}\n`);
       }
       this.saveMeta(meta);
     }
@@ -1139,7 +1184,7 @@ export class ProjectBrainManager {
       ...input,
       createdAt: new Date().toISOString()
     };
-    meta.handoffs = [rec, ...meta.handoffs].slice(0, 80);
+    meta.handoffs = [rec, ...meta.handoffs];
     if (input.kind === 'quota_transfer') {
       meta.governance.approvals.unshift({
         id: `appr-${crypto.randomBytes(4).toString('hex')}`,
@@ -1152,6 +1197,16 @@ export class ProjectBrainManager {
     }
     this.saveMeta(meta);
     return rec;
+  }
+
+  private dirtyFingerprint(repo: string, git: GitDirectorySnapshot | null) {
+    const stats = git?.changedFiles.map(file => {
+      try {
+        const stat = fs.statSync(path.join(repo, file));
+        return [file,stat.size,stat.mtimeMs];
+      } catch { return [file]; }
+    });
+    return crypto.createHash('sha256').update(JSON.stringify(stats || [])).digest('hex');
   }
 
   detectExternalDelta(project: { id: string; name: string; repoPath: string }): ExternalProgressDelta {
@@ -1212,12 +1267,13 @@ export class ProjectBrainManager {
       }
     }
 
+    const dirtyChanged = this.dirtyFingerprint(project.repoPath, git) !== meta.dirtyFingerprint;
     const hasChanges =
       updatedSessions.length > 0 ||
       newSessions.length > 0 ||
       newArtifacts.length > 0 ||
       gitNewCommits.length > 0 ||
-      Boolean(git && (git.dirtyCount > 0 || git.untrackedCount > 0));
+      Boolean(dirtyChanged && git && (git.dirtyCount > 0 || git.untrackedCount > 0));
 
     return {
       hasChanges,
@@ -1228,7 +1284,7 @@ export class ProjectBrainManager {
       gitNewCommits,
       gitDirtyCount: git?.dirtyCount || 0,
       gitUntrackedCount: git?.untrackedCount || 0,
-      gitChangedFiles: git?.changedFiles || []
+      gitChangedFiles: dirtyChanged ? git?.changedFiles || [] : []
     };
   }
 
@@ -1314,6 +1370,14 @@ export class ProjectBrainManager {
     }
 
     const gitNow = project.repoPath && fs.existsSync(project.repoPath) ? inspectGitDirectory(project.repoPath) : null;
+    meta.dirtyFingerprint = this.dirtyFingerprint(project.repoPath, gitNow);
+    if (delta.newArtifacts.length) {
+      for (const binding of meta.sessionBindings.filter(b => b.provider === 'antigravity')) {
+        const artifacts = readLocalCliSessionMessages(binding.provider,binding.filePath).meta?.artifactPaths;
+        if (artifacts) binding.artifactPaths = artifacts;
+      }
+      detailLines.push('新增产物：' + delta.newArtifacts.map(a=>path.basename(a)).join('、'));
+    }
     if (gitNow?.headCommit) meta.lastKnownHeadCommit = gitNow.headCommit;
     if (gitNow?.branch) meta.lastKnownBranch = gitNow.branch;
     meta.lastSyncedAt = now;
@@ -1340,7 +1404,7 @@ export class ProjectBrainManager {
         details: detailLines.join('\n'),
         createdAt: now
       };
-      meta.handoffs = [syncHandoff, ...meta.handoffs].slice(0, 80);
+      meta.handoffs = [syncHandoff, ...meta.handoffs];
       meta.governance.approvals.unshift({
         id: `appr-${crypto.randomBytes(4).toString('hex')}`,
         kind: 'external_sync',

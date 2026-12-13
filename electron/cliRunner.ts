@@ -23,6 +23,8 @@ export interface DispatchRequest {
   reasoningEffort?: import('./store').ReasoningEffort;
   repoPath?: string;
   useWorktree?: boolean;
+  orgMemberId?: string;
+  orgGroupId?: string;
 }
 
 export interface TaskChangedFile {
@@ -41,6 +43,8 @@ export interface RunningTaskInfo {
   status: 'running' | 'done' | 'error' | 'cancelled';
   output: string;
   cwd?: string;
+  originalRepo?: string;
+  nativeSession?: string;
   prompt?: string;
   worktreePath?: string;
   worktreeBranch?: string;
@@ -96,6 +100,7 @@ export function detectQuotaExhaustion(
 }
 
 export class CliRunner {
+  projectBrain?: import('./projectBrain').ProjectBrainManager;
   private store: FmcStore;
   private onUiUpdate: (event: string, payload: unknown) => void;
   private tasks = new Map<string, RunningTaskInfo>();
@@ -134,8 +139,8 @@ export class CliRunner {
     if (!norm) return [];
     return Array.from(this.tasks.values()).filter((t) => {
       if (t.status !== 'running') return false;
-      const tCwd = (t.cwd || '').trim().replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
-      return tCwd === norm || Boolean(t.worktreePath);
+      const tCwd = (t.originalRepo || t.cwd || '').trim().replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+      return tCwd === norm;
     });
   }
 
@@ -150,6 +155,8 @@ export class CliRunner {
         timeout: 3000,
         windowsHide: true
       });
+      const status = await execFileAsync('git',['status','--porcelain'],{cwd:repoPath,timeout:5000,windowsHide:true});
+      if(status.stdout.trim()) return {ok:false,error:'当前目录存在未提交改动，新工作树不含这些文件。请先确认开发基线，再继续。'};
       const safeAgent = (agentId || 'cli').replace(/[^a-zA-Z0-9_-]/g, '');
       const branch = `fmc/${safeAgent}-${taskId.slice(-6)}`;
       const repoHash = crypto.createHash('sha1').update(path.resolve(repoPath).toLowerCase()).digest('hex').slice(0, 10);
@@ -366,15 +373,13 @@ export class CliRunner {
         return { cmd: baseCmd, args: [...args, ...extras] };
       }
       case 'codex': {
-        const args = externalSessionId
-          ? ['exec', 'resume', '--skip-git-repo-check']
-          : ['exec', '--skip-git-repo-check'];
+        const args = ['exec', '--skip-git-repo-check'];
         if (permissionLevel === 'ask_review') {
           args.push('--sandbox', 'read-only');
         } else if (permissionLevel === 'default') {
           args.push('--sandbox', 'workspace-write');
         } else if (permissionLevel === 'auto') {
-          args.push('--sandbox', 'workspace-write', '--full-auto');
+          args.push('--sandbox', 'workspace-write');
         } else if (permissionLevel === 'turbo') {
           args.push('--dangerously-bypass-approvals-and-sandbox');
         }
@@ -394,9 +399,11 @@ export class CliRunner {
           );
         }
         if (model) args.push('-m', model);
-        if (externalSessionId) args.push(externalSessionId);
-        args.push(prompt);
-        return { cmd: baseCmd, args: [...args, ...extras] };
+        args.push(...extras);
+        if (externalSessionId) args.push('resume', externalSessionId);
+        // Keep multi-line workspace context out of Windows command-line parsing.
+        args.push('-');
+        return { cmd: baseCmd, args };
       }
       case 'gemini': {
         const args = ['-p', prompt];
@@ -451,15 +458,48 @@ export class CliRunner {
     const model = req.model || cliCfg?.defaultModel || def?.models[0] || '';
     const repoPath = req.repoPath || project.repoPath || process.cwd();
 
+    const brain = this.projectBrain;
+    const scope = (p: string) => {
+      const dir = fs.existsSync(p) ? fs.realpathSync(p) : path.resolve(p);
+      return process.platform === 'win32' ? dir.toLowerCase() : dir;
+    };
+    const cwdKey = scope(repoPath);
+    const privateChat = !!req.orgGroupId && state.orgGroups?.some(g=>g.id===req.orgGroupId && g.kind==='member_dm');
+    const actor = state.orgMembers?.find(m => m.id === req.orgMemberId);
+    const role = actor?.isDepartmentLead ? 'dept_lead' : 'employee';
+    const governed = (state.projects || []).filter(p => p.id === project.id || (p.repoPath &&
+      (cwdKey === scope(p.repoPath) || cwdKey.startsWith(scope(p.repoPath) + path.sep))));
+    const readOnly = governed.some(p => brain?.checkCanModifyCode(p.id,role).allowed === false);
+    const thread = req.orgGroupId && actor ? `org:${req.orgGroupId}:${actor.id}` : undefined;
     const taskId = `task-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
     const matchedSession = req.sessionId
       ? (state.sessions || []).find(
-          (s) => s.id === req.sessionId || s.externalSessionId === req.sessionId
+          (s) => s.projectId === project.id && s.cliId === req.agentId && (s.id === req.sessionId || s.externalSessionId === req.sessionId)
         )
       : undefined;
-    const effectiveSessionId = matchedSession?.id || req.sessionId;
+    const effectiveSessionId = thread || matchedSession?.id || req.sessionId;
     const externalSessionId = req.externalSessionId || matchedSession?.externalSessionId;
 
+    const reject = (output: string): RunningTaskInfo => {
+      const failed: RunningTaskInfo = {taskId,projectId:project.id,agentId:req.agentId,model,messageId:'',status:'error',output,startedAt:new Date().toISOString()};
+      this.tasks.set(taskId,failed);
+      this.onUiUpdate('task:finished',failed);
+      return failed;
+    };
+    if (req.repoPath && !fs.existsSync(req.repoPath)) return reject('工作区不存在，已中止派单');
+    if (req.orgGroupId && !actor) return reject('岗位不存在，请重新选择成员');
+    if (readOnly && (req.agentId !== 'codex' || state.customAcpAgents?.some(a=>a.id===req.agentId))) {
+      return reject('项目只读，当前执行器没有经过验证的只读沙箱。请使用 Codex 或调整项目授权。');
+    }
+    if (req.orgMemberId && cliCfg?.allowedModels?.length && !cliCfg.allowedModels.includes(model))
+      return reject('该岗位模型已不在当前模型池，请在通讯录重新选择');
+    if (req.orgMemberId && cliCfg?.enabled === false) return reject('该 CLI 已停用，请先调整岗位模型');
+    if (externalSessionId && [...this.tasks.values()].some(t=>t.status==='running' && t.nativeSession===externalSessionId && t.agentId===req.agentId))
+      return reject('原生会话正在执行其他任务，请稍后重试');
+    if (!readOnly && !req.useWorktree && this.listRunningTasksForRepo(repoPath).length &&
+      governed.some(p=>brain?.requiresIsolation(p.id))) req={...req,useWorktree:true};
+    if (req.useWorktree && !readOnly && externalSessionId) return reject('原生会话不能跨工作树复用，请在原任务结束后续聊');
+    if (readOnly) req = {...req,useWorktree:false};
     // 1. Record incoming directive message
     const directiveMsg: AggregatedMessage = this.store.addMessage({
       projectId: project.id,
@@ -580,6 +620,8 @@ export class CliRunner {
       worktreeBranch,
       startedAt: new Date().toISOString()
     };
+    taskInfo.originalRepo = repoPath;
+    taskInfo.nativeSession = externalSessionId;
     this.tasks.set(taskId, taskInfo);
 
     // 4. Build environment with optional custom API Key / Base URL
@@ -608,9 +650,9 @@ export class CliRunner {
           req.agentId,
           req.prompt,
           model,
-          cliCfg?.extraArgs || '',
+          readOnly ? '' : cliCfg?.extraArgs || '',
           cliCfg,
-          state.permissionLevel || 'auto',
+          readOnly ? 'ask_review' : state.permissionLevel || 'auto',
           req.reasoningEffort,
           externalSessionId
         );
@@ -632,7 +674,7 @@ export class CliRunner {
 
     // Capture pre-turn hidden Git ref checkpoint (non-blocking if not a Git repo)
     const effectiveCwd = fs.existsSync(cwd) ? cwd : process.cwd();
-    await this.checkpoints?.capturePreTurn({
+    if (!readOnly) await this.checkpoints?.capturePreTurn({
       taskId,
       projectId: project.id,
       agentId: req.agentId,
@@ -686,14 +728,16 @@ export class CliRunner {
         taskInfo.status = code === 0 ? 'done' : 'error';
       }
       taskInfo.finishedAt = new Date().toISOString();
-      await this.checkpoints?.capturePostTurn(taskId);
+      if (!readOnly) await this.checkpoints?.capturePostTurn(taskId);
       const diffStat = await this.collectDiffStat(effectiveCwd);
       taskInfo.diffStat = diffStat || undefined;
-      const changedFiles = this.collectChangedFiles(effectiveCwd, taskStartedAtMs);
+      const changedFiles = readOnly ? [] : this.collectChangedFiles(effectiveCwd, taskStartedAtMs);
       taskInfo.changedFiles = changedFiles.length > 0 ? changedFiles : undefined;
 
       const finalText = taskInfo.output.trim() || `(进程已退出，exit code = ${code})`;
-      taskInfo.reportPath = this.writeHandoffReport(effectiveCwd, taskInfo, finalText);
+      const native = taskInfo.output.match(/^session id:\s*([a-f0-9-]{32,40})/im)?.[1];
+      if (native && !externalSessionId && req.agentId === 'codex') brain?.registerOwnedSession(project.id,native);
+      if (!readOnly && !privateChat) taskInfo.reportPath = this.writeHandoffReport(effectiveCwd, taskInfo, finalText);
       const updated = this.store.updateMessage(outputMsg.id, {
         content: finalText.slice(-32000),
         status: taskInfo.status,
@@ -729,10 +773,14 @@ export class CliRunner {
       cwd: effectiveCwd,
       env: { ...env, PYTHONUTF8: '1', FORCE_COLOR: '0' },
       shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(resolvedExec),
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: [req.agentId === 'codex' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
       windowsHide: true
     });
     this.procs.set(taskId, child);
+    if (req.agentId === 'codex' && child.stdin) {
+      child.stdin.on('error', () => { /* process exit reports a broken pipe */ });
+      child.stdin.end(req.prompt, 'utf8');
+    }
 
     child.stdout?.on('data', (buf: Buffer) => appendOutput(buf.toString('utf-8')));
     child.stderr?.on('data', (buf: Buffer) => appendOutput(buf.toString('utf-8')));

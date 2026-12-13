@@ -74,6 +74,7 @@ export interface ResearchNoteItem {
 }
 
 export interface CliUserConfig {
+  scannedModels?: string[];
   enabled: boolean;
   authMode: 'oauth' | 'api_key';
   apiProtocol?: ApiProtocol;
@@ -203,6 +204,8 @@ export type OrgMemberKind = 'user' | 'muse' | 'cli';
 export type OrgMemberStatus = 'idle' | 'busy' | 'error';
 
 export interface OrgMember {
+  teamName?: string;
+  isTeamLead?: boolean;
   id: string;
   kind: OrgMemberKind;
   nickname: string;
@@ -222,6 +225,7 @@ export interface OrgMember {
 export type OrgDepartmentLeadMode = 'cli_lead' | 'muse_direct';
 
 export interface OrgDepartment {
+  teams?: string[];
   id: string;
   name: string;
   description: string;
@@ -431,6 +435,7 @@ export interface FmcState {
   messages: AggregatedMessage[];
   orgDecisionMode?: OrgDecisionMode;
   orgMembers?: OrgMember[];
+  archivedEmployees?: OrgMember[];
   orgDepartments?: OrgDepartment[];
   orgGroups?: OrgChatGroup[];
   orgMessages?: OrgChatMessage[];

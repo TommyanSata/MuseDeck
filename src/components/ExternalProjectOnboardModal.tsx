@@ -643,7 +643,7 @@ export const ExternalProjectOnboardModal: React.FC<ExternalProjectOnboardModalPr
         {/* Footer */}
         <div className="flex items-center justify-between border-t border-[#eaecef] bg-[#fafafa] px-5 py-3">
           <div className="text-[11.5px] text-[#71717a]">
-            历史对话仅作为项目知识库参考档案，不会自动重新执行历史命令。
+            重复入驻会保留已有文档与绑定。历史对话仅作参考，不会自动执行历史命令。
           </div>
           <div className="flex items-center gap-2">
             <button

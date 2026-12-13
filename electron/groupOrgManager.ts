@@ -317,7 +317,7 @@ export class GroupOrgManager {
 
         // Include every CLI that has historical messages or sessions in this project
         for (const msg of s.messages || []) {
-          if (msg.projectId === proj.id && msg.agentId && msg.agentId !== 'muse' && msg.agentId !== 'system') {
+          if (!msg.sessionId?.startsWith('org:') && msg.projectId === proj.id && msg.agentId && msg.agentId !== 'muse' && msg.agentId !== 'system') {
             cliIdsForProj.add(msg.agentId);
           }
         }
@@ -490,7 +490,7 @@ export class GroupOrgManager {
         toks.add('muse');
         toks.add('muse总管');
       }
-      if (m.cliId) toks.add(m.cliId);
+      if (m.cliId && members.filter(other=>other.cliId===m.cliId).length===1) toks.add(m.cliId);
       for (const tok of toks) {
         if (tok.trim()) candidates.push({ member: m, tok: tok.trim(), displayName });
       }
@@ -604,12 +604,43 @@ export class GroupOrgManager {
       }
     }
 
+    // Reuse specialists before proposing another employee for the same model.
+    const tokens = taskPrompt.toLowerCase().match(/[a-z0-9]+|[\u4e00-\u9fa5]+/g) || [];
+    const terms = new Set(tokens.flatMap(t=>t.length<=2?[t]:[t,...Array.from({length:t.length-1},(_,i)=>t.slice(i,i+2))]));
+    const specialists = (state.orgMembers||[]).filter(m=>{
+      if(!m.departmentId || !m.model || m.kind!=='cli' || m.status==='busy') return false;
+      const c=enabled.find(c=>c.id===m.cliId);
+      return !!c && (!c.config.allowedModels?.length || c.config.allowedModels.includes(m.model));
+    }).map(m=>{
+      const profile=state.modelProfiles?.[m.model!];
+      const label=(m.nickname+' '+(m.teamName||'')).toLowerCase();
+      const skills=[m.persona,profile?.summary,...(profile?.strengths||[])].join(' ').toLowerCase();
+      const score=[...terms].reduce((n,t)=>n+(t.length<2?0:label.includes(t)?4:skills.includes(t)?1:0),0);
+      return {m,score};
+    }).filter(x=>x.score>=3).sort((a,b)=>b.score-a.score);
+    if(specialists.length && mode!=='custom'){
+      const chosen=specialists[0].m;
+      return {members:[{tempId:'post-'+chosen.id, existingMemberId:chosen.id, nickname:chosen.nickname,
+        cliId:chosen.cliId!, model:chosen.model!, reasoningEffort:chosen.reasoningEffort||'default',
+        persona:chosen.persona, departmentId:chosen.departmentId,isDepartmentLead:chosen.isDepartmentLead,
+        taskBrief:taskPrompt,reason:'复用现有岗位 · '+(chosen.teamName||chosen.nickname)}]};
+    }
+
     // Pull matched Department Lead(s) when applicable
     if (matchedDepts.length > 0) {
       const deptProposals: OrgProposedMember[] = [];
       for (const dept of matchedDepts.slice(0, 2)) {
         const lead = dept.leadMemberId ? this.getMember(dept.leadMemberId) : undefined;
         const fallbackCli = pickCli(['codex', 'claude', 'antigravity']);
+        if (!lead) {
+          const staff = dept.memberIds.map(id=>this.getMember(id)).find(m=>m && m.status!=='busy' && enabled.some(c=>c.id===m.cliId));
+          if (staff) {
+            deptProposals.push({tempId:'post-'+staff.id,existingMemberId:staff.id,nickname:staff.nickname,cliId:staff.cliId!,
+              model:staff.model||'',reasoningEffort:staff.reasoningEffort||'default',persona:staff.persona,departmentId:dept.id,
+              taskBrief:taskPrompt,reason:'Muse 直管 · '+dept.name});
+            continue;
+          }
+        }
         deptProposals.push({
           tempId: `prop-dept-${dept.id}`,
           existingMemberId: lead?.id,
@@ -664,7 +695,7 @@ export class GroupOrgManager {
         tempId: `prop-${idx + 1}`,
         nickname: tpl.nickname,
         cliId: cli.id,
-        model: cli.config.defaultModel || cli.models[0] || '',
+        model: cli.config.allowedModels?.[0] || cli.config.defaultModel || cli.config.scannedModels?.[0] || cli.models[0] || '',
         reasoningEffort: idx === 0 ? 'high' : 'medium',
         persona: tpl.persona,
         taskBrief: `${taskPrompt}\n\n[本岗位分工] ${tpl.reason}`,
@@ -798,6 +829,14 @@ export class GroupOrgManager {
             createdAt: now,
             updatedAt: now
           };
+          const dept = s.orgDepartments?.find(d=>d.id===created.departmentId);
+          if(dept){
+            dept.memberIds.push(created.id);
+            s.orgGroups?.find(g=>g.id===dept.groupId)?.memberIds.push(created.id);
+            if (created.isDepartmentLead && !dept.leadMemberId) {
+              dept.leadMemberId=created.id;dept.leadMode='cli_lead';
+            } else created.isDepartmentLead=false;
+          }
           list.push(created);
           resolvedMembers.push(created);
         }
@@ -935,8 +974,9 @@ export class GroupOrgManager {
     const boss = this.getMember(ORG_USER_ID)!;
     const allMembers = this.store.getState().orgMembers || [];
     const groupMembers = allMembers.filter((m) => group.memberIds.includes(m.id));
-    const mentions = this.parseMentions(params.content, groupMembers.length > 0 ? groupMembers : allMembers);
+    const mentions = this.parseMentions(params.content,groupMembers);
 
+    if(group.kind==='member_dm' && !groupMembers.some(m=>m.kind==='cli')) throw new Error('该岗位已归档，请先恢复');
     const msg = this.appendMessage({
       groupId: group.id,
       sender: boss,
@@ -957,6 +997,7 @@ export class GroupOrgManager {
         void this.dispatchToMember({
           groupId: group.id,
           memberId: target.id,
+          directOnly: mentionedClis.length>1,
           upstreamMemberId: boss.id,
           prompt: params.content,
           sharedFileIds: params.sharedFileIds,
@@ -1101,6 +1142,7 @@ export class GroupOrgManager {
     upstreamMemberId: string;
     prompt: string;
     sharedFileIds?: string[];
+    directOnly?:boolean;
     skipDispatchBubble?: boolean;
     skipQuotaPrecheck?: boolean;
     roundId?: string;
@@ -1111,6 +1153,7 @@ export class GroupOrgManager {
     const upstream = this.getMember(params.upstreamMemberId) || this.getMember(ORG_MUSE_ID)!;
     if (!group || !member || member.kind !== 'cli') return;
 
+    if (group.kind==='member_dm' && !group.memberIds.includes(member.id)) return;
     const memberDisp = formatOrgMemberName(member);
     const upstreamDisp = formatOrgMemberName(upstream);
 
@@ -1126,13 +1169,13 @@ export class GroupOrgManager {
     }
 
     // Check if member is a Department Lead being dispatched from a Project Group -> Hybrid Department Cascade!
-    if (member.isDepartmentLead && member.departmentId && !params.cascadeBatchId) {
+    if (!params.directOnly && !params.roundId && group.kind === 'project' && (member.isDepartmentLead || (member.isTeamLead && member.teamName)) && member.departmentId && !params.cascadeBatchId) {
       const dept = (this.store.getState().orgDepartments || []).find((d) => d.id === member.departmentId);
       const deptGroup = dept ? this.getGroup(dept.groupId) : undefined;
       const employees = dept
         ? dept.memberIds
             .map((id) => this.getMember(id))
-            .filter((m): m is OrgMember => Boolean(m && m.kind === 'cli' && m.id !== member.id))
+            .filter((m): m is OrgMember => Boolean(m && m.kind === 'cli' && m.id !== member.id && group.memberIds.includes(m.id) && (member.isDepartmentLead || m.teamName === member.teamName)))
         : [];
 
       if (dept && deptGroup && employees.length > 0) {
@@ -1141,15 +1184,15 @@ export class GroupOrgManager {
           groupId: group.id,
           sender: member,
           kind: 'ack',
-          content: `收到 @${upstreamDisp} ，已转入「${dept.name}」部门群分派给 ${employees.length} 名成员并行执行，收齐后统一汇总汇报。`,
+          content: `收到 @${upstreamDisp} ，已在本项目按「${member.isDepartmentLead ? dept.name : member.teamName}」分派给 ${employees.length} 名成员并行执行，收齐后统一汇总汇报。`,
           mentions: [{ memberId: upstream.id, displayName: upstreamDisp }]
         });
 
-        const coordinator = dept.leadMode === 'muse_direct' ? this.getMember(ORG_MUSE_ID)! : member;
+        const coordinator = !member.isTeamLead && dept.leadMode === 'muse_direct' ? this.getMember(ORG_MUSE_ID)! : member;
         const coordDisp = formatOrgMemberName(coordinator);
         const empMentions = employees.map((e) => ({ memberId: e.id, displayName: formatOrgMemberName(e) }));
         this.appendMessage({
-          groupId: deptGroup.id,
+          groupId: group.id,
           sender: coordinator,
           kind: 'dispatch',
           content: `${empMentions.map((x) => `@${x.displayName}`).join(' ')}\n\n来自项目群「${group.name}」的协同任务，请各位按岗位职责并行执行并 @${coordDisp} 汇总：\n\n${params.prompt}`,
@@ -1171,7 +1214,7 @@ export class GroupOrgManager {
 
         for (const emp of employees) {
           void this.dispatchToMember({
-            groupId: deptGroup.id,
+            groupId: group.id,
             memberId: emp.id,
             upstreamMemberId: coordinator.id,
             prompt: `[项目群：${group.name} / 部门：${dept.name}]\n[你的岗位职责] ${emp.persona || emp.nickname}\n\n${params.prompt}`,
@@ -1224,12 +1267,15 @@ export class GroupOrgManager {
         : '';
 
     // Look up member's primary bound external session for native resume (Codex / Claude)
-    const primaryResume = this.projectBrain?.getPrimaryResumeBinding(projectId, targetCliId, member.id) || null;
+    const privateChat = group.kind === 'member_dm';
+    const preferred = !privateChat && group.kind==="project" && this.projectBrain?.getPrimaryResumeBinding(projectId, targetCliId, member.id) || null;
+    const primaryResume = preferred && preferred.environmentId === 'local-host' &&
+      normalizeFsPath(preferred.workspacePath)===normalizeFsPath(cwd) ? preferred : null;
     const runningInRepo =
       typeof this.runner.listRunningTasksForRepo === 'function'
         ? this.runner.listRunningTasksForRepo(cwd)
         : [];
-    const brainSnapMeta = this.projectBrain?.hasBrain(projectId)
+    const brainSnapMeta = !privateChat && this.projectBrain?.hasBrain(projectId)
       ? this.projectBrain.getSnapshot(projectObj, runningInRepo).meta
       : null;
     const shouldIsolateWorktree = Boolean(
@@ -1254,8 +1300,8 @@ export class GroupOrgManager {
       mentions: [{ memberId: upstream.id, displayName: upstreamDisp }]
     });
 
-    const brainContext = this.projectBrain?.buildBrainPromptContext(projectObj, actorRole) || '';
-    const ctxPrefix = this.packGroupContext(cwd, group, params.sharedFileIds);
+    const brainContext = !privateChat && this.projectBrain?.buildBrainPromptContext(projectObj, actorRole) || '';
+    const ctxPrefix = privateChat ? '' : this.packGroupContext(cwd, group, params.sharedFileIds);
     const handoff = buildPortableHandoff({
       groupName: group.name,
       targetMemberName: memberDisp,
@@ -1263,15 +1309,20 @@ export class GroupOrgManager {
       newPrompt: params.prompt,
       groupMessages: (curState.orgMessages || []).filter((m) => m.groupId === group.id).slice(-24),
       projectMessages: (curState.messages || [])
-        .filter((m) => m.projectId === projectId)
+        .filter((m) => m.projectId === projectId && m.sessionId === `org:${group.id}:${member.id}`)
         .slice(-24)
     });
+    const feedback = privateChat ? [] : (brainSnapMeta?.governance.reviews || [])
+      .filter(r=>r.memberId === member.id && r.reviewNote && r.reviewedAt)
+      .slice(0,3).map(r=>`${r.status==='accepted'?'验收通过':'需改进'}：${r.reviewNote?.slice(0,320)}`);
     const fullPrompt = [
       readonlyModeNotice,
+      feedback.length ? '[本岗位在当前项目的验收反馈，仅供参考]\n'+feedback.join('\n') : '',
       brainContext,
       ctxPrefix,
       handoff.prefix,
       `[群聊角色] ${memberDisp}`,
+      member.teamName ? `[小组] ${member.teamName} · ${member.isTeamLead ? '组长，核对组员结果与缺口' : '组员'}` : '',
       member.persona ? `[岗位职责] ${member.persona}` : '',
       params.prompt
     ]
@@ -1279,6 +1330,7 @@ export class GroupOrgManager {
       .join('\n\n');
 
     const taskInfo = await this.runner.dispatch({
+      orgMemberId: member.id, orgGroupId: group.id,
       projectId,
       agentId: targetCliId,
       externalSessionId: primaryResume?.externalSessionId,
@@ -1299,8 +1351,10 @@ export class GroupOrgManager {
       sharedFileIds: params.sharedFileIds,
       roundId: params.roundId,
       cascadeBatchId: params.cascadeBatchId,
+      silentDmMirror: privateChat,
       resumedSessionId: primaryResume?.externalSessionId
     });
+    if (taskInfo.status !== 'running') this.handleTaskFinished(taskInfo);
   }
 
   /**
@@ -1461,20 +1515,6 @@ export class GroupOrgManager {
           reportPath: task.reportPath,
           status: task.status
         });
-        // Mirror added files into Project Group Shared Files
-        this.store.update((s) => {
-          const allFiles = s.orgSharedFiles || [];
-          const added = allFiles.filter((f) => addedIds.includes(f.id));
-          for (const f of added) {
-            allFiles.unshift({
-              ...f,
-              id: `ofile-${crypto.randomBytes(4).toString('hex')}`,
-              groupId: batch.projectGroupId
-            });
-          }
-          s.orgSharedFiles = allFiles.slice(0, 400);
-        });
-
         if (batch.completedReports.length >= batch.totalEmployees) {
           this.cascadeBatches.delete(batch.batchId);
           void this.finalizeDepartmentBatch(batch);
@@ -1794,7 +1834,7 @@ export class GroupOrgManager {
     this.setMemberStatus(lead.id, 'idle');
     this.appendMessage({
       groupId: batch.projectGroupId,
-      sender: dept.leadMode === 'muse_direct' ? this.getMember(ORG_MUSE_ID)! : lead,
+      sender: !lead.isTeamLead && dept.leadMode === 'muse_direct' ? this.getMember(ORG_MUSE_ID)! : lead,
       kind: 'report',
       content: `@${upstreamDisp} 「${dept.name}」共 ${batch.completedReports.length} 名成员已协同完成，全部文件已同步至本项目群共享文件：\n\n${digest.slice(0, 3200)}`,
       mentions: [{ memberId: upstream.id, displayName: upstreamDisp }]
@@ -1903,10 +1943,37 @@ export class GroupOrgManager {
     return { department, group };
   }
 
+  archiveEmployee(id: string, restore=false): void {
+    const state=this.store.getState();
+    const m=(restore?state.archivedEmployees:state.orgMembers)?.find(x=>x.id===id);
+    if(!m || m.kind!=='cli' || id.startsWith('omem-cli-')) throw new Error('默认员工请在 CLI 管理中停用');
+    if(m.status==='busy' || state.orgPendingQuotaResumes?.some(r=>r.memberId===id && r.status==='waiting'))
+      throw new Error('请先完成或取消该岗位的任务');
+    if(restore && state.orgMembers?.some(x=>x.nickname===m.nickname)) throw new Error('已有同名员工，请先重命名');
+    this.store.update(s=>{
+      if(restore){
+        s.archivedEmployees=s.archivedEmployees?.filter(x=>x.id!==id);
+        s.orgMembers=[...(s.orgMembers||[]),m];
+      } else {
+        for(const d of s.orgDepartments||[]){
+          d.memberIds=d.memberIds.filter(mid=>mid!==id);
+          if(d.leadMemberId===id){d.leadMemberId=undefined;d.leadMode='muse_direct'}
+        }
+        for(const g of s.orgGroups||[]) if(g.kind!=='member_dm') g.memberIds=g.memberIds.filter(mid=>mid!==id);
+        s.orgMembers=s.orgMembers?.filter(x=>x.id!==id);
+        s.archivedEmployees=[...(s.archivedEmployees||[]),{...m,departmentId:undefined,isDepartmentLead:false,teamName:undefined,isTeamLead:false}];
+      }
+    });
+    this.onStateChanged();
+  }
+
   deleteDepartment(deptId: string): void {
     this.store.update((s) => {
       const dept = (s.orgDepartments || []).find((d) => d.id === deptId);
       if (dept) {
+        for (const m of s.orgMembers || []) if(m.departmentId===dept.id) {
+          m.departmentId=undefined;m.teamName=undefined;m.isTeamLead=false;m.isDepartmentLead=false;
+        }
         s.orgGroups = (s.orgGroups || []).filter((g) => g.id !== dept.groupId);
       }
       s.orgDepartments = (s.orgDepartments || []).filter((d) => d.id !== deptId);
@@ -2024,6 +2091,10 @@ export class GroupOrgManager {
       throw new Error('仅支持在项目群或部门群中邀请成员');
     }
 
+    const existingMember = params.memberId && this.getMember(params.memberId);
+    if (group.kind === 'department' && existingMember && existingMember.departmentId && existingMember.departmentId!==group.departmentId)
+      throw new Error('请在通讯录调整员工归属');
+    if(params.memberId && !existingMember) throw new Error('员工已移除，请刷新后重试');
     const now = new Date().toISOString();
     let targetMember: OrgMember | undefined;
 
@@ -2077,6 +2148,7 @@ export class GroupOrgManager {
             targetMember.departmentId = dept.id;
           }
           if (params.makeDepartmentLead) {
+            for(const peer of s.orgMembers || []) if(peer.departmentId===dept.id) peer.isDepartmentLead=false;
             targetMember.isDepartmentLead = true;
             dept.leadMemberId = targetMember.id;
             dept.leadMode = 'cli_lead';
@@ -2128,6 +2200,7 @@ export class GroupOrgManager {
         const m = (s.orgMembers || []).find((x) => x.id === memberId);
         if (m && m.departmentId === g.departmentId) {
           m.departmentId = undefined;
+          m.teamName=undefined;m.isTeamLead=false;
           m.isDepartmentLead = false;
           m.updatedAt = now;
         }
@@ -2166,6 +2239,9 @@ export class GroupOrgManager {
 
     const state = this.store.getState();
     const sourceGroup = params.groupId ? this.getGroup(params.groupId) : undefined;
+    if (params.groupId && (!sourceGroup || sourceGroup.kind !== 'member_dm' || !sourceGroup.memberIds.includes(member.id))) {
+      throw new Error('请在项目群 @ 员工，或从通讯录单独发起私聊');
+    }
     const projectId = params.projectId || sourceGroup?.projectId || 'proj-default';
     const project = state.projects.find((p) => p.id === projectId) || state.projects[0];
     const cwd = project?.repoPath || sourceGroup?.repoPath || process.cwd();
@@ -2187,7 +2263,7 @@ export class GroupOrgManager {
 
     const taskInfo = await this.runner.dispatch({
       projectId: project?.id || 'proj-default',
-      sessionId: params.sessionId || undefined,
+      orgMemberId: member.id, orgGroupId: dmGroup.id,
       agentId: member.cliId || 'codex',
       prompt: text,
       source: 'user',
@@ -2204,9 +2280,9 @@ export class GroupOrgManager {
       memberId: member.id,
       upstreamMemberId: ORG_USER_ID,
       originalPrompt: text,
-      silentDmMirror: true,
-      mirrorProjectGroupId: sourceGroup?.kind === 'project' ? sourceGroup.id : undefined
+      silentDmMirror: true
     });
+    if (taskInfo.status !== 'running') this.handleTaskFinished(taskInfo);
 
     this.syncProjectsAndMembers();
     return { task: taskInfo, dmGroup: this.getGroup(dmGroup.id)! };
@@ -2214,7 +2290,7 @@ export class GroupOrgManager {
 
   updateMember(
     memberId: string,
-    patch: Partial<Pick<OrgMember, 'nickname' | 'cliId' | 'model' | 'reasoningEffort' | 'persona' | 'departmentId' | 'isDepartmentLead'>>
+    patch: Partial<Pick<OrgMember, 'nickname' | 'cliId' | 'model' | 'reasoningEffort' | 'persona' | 'departmentId' | 'isDepartmentLead' | 'teamName' | 'isTeamLead'>>
   ): OrgMember | null {
     let updated: OrgMember | null = null;
     this.store.update((s) => {
@@ -2225,8 +2301,33 @@ export class GroupOrgManager {
       if (patch.model !== undefined) m.model = patch.model;
       if (patch.reasoningEffort !== undefined) m.reasoningEffort = patch.reasoningEffort;
       if (patch.persona !== undefined) m.persona = patch.persona;
-      if (patch.departmentId !== undefined) m.departmentId = patch.departmentId || undefined;
-      if (patch.isDepartmentLead !== undefined) m.isDepartmentLead = patch.isDepartmentLead;
+      if (patch.departmentId !== undefined && (patch.departmentId || undefined) !== m.departmentId) {
+        for (const d of s.orgDepartments || []) {
+          d.memberIds = d.memberIds.filter(id=>id!==m.id);
+          if (d.leadMemberId === m.id) {d.leadMemberId=undefined;d.leadMode='muse_direct';}
+          const chat = s.orgGroups?.find(g=>g.id===d.groupId);
+          if (chat) chat.memberIds = chat.memberIds.filter(id=>id!==m.id);
+          if (d.id === patch.departmentId) { d.memberIds.push(m.id); chat?.memberIds.push(m.id); }
+        }
+        m.departmentId = patch.departmentId || undefined;
+        m.teamName = undefined; m.isTeamLead = false; m.isDepartmentLead = false;
+      }
+      if (patch.teamName !== undefined) m.teamName = patch.teamName.trim() || undefined;
+      if (patch.isTeamLead !== undefined) m.isTeamLead = Boolean(m.teamName && patch.isTeamLead);
+      if (!m.teamName) m.isTeamLead = false;
+      if (patch.isDepartmentLead !== undefined) m.isDepartmentLead = !!m.departmentId && patch.isDepartmentLead;
+      const department = s.orgDepartments?.find(d=>d.id===m.departmentId);
+      if (department) {
+        if (m.isDepartmentLead) {
+          department.leadMemberId=m.id; department.leadMode='cli_lead';
+          m.teamName=undefined; m.isTeamLead=false;
+        } else if (department.leadMemberId===m.id) {department.leadMemberId=undefined; department.leadMode='muse_direct';}
+        for (const peer of s.orgMembers || []) {
+          if (peer.id===m.id || peer.departmentId!==department.id) continue;
+          if (m.isTeamLead && peer.teamName===m.teamName) peer.isTeamLead=false;
+          if (m.isDepartmentLead) peer.isDepartmentLead=false;
+        }
+      }
       m.updatedAt = new Date().toISOString();
       updated = { ...m };
     });
@@ -2312,11 +2413,7 @@ export class GroupOrgManager {
     );
     const taskIds = new Set(msgs.map((m) => m.taskId!));
     const allTasks = this.runner.listTasks();
-    const matched = allTasks.filter((t) => taskIds.has(t.taskId));
-    const member = this.getMember(memberId);
-    if (matched.length > 0) return matched;
-    if (member?.cliId) return allTasks.filter((t) => t.agentId === member.cliId).slice(0, 15);
-    return [];
+    return allTasks.filter(t => taskIds.has(t.taskId) || this.taskLinks.get(t.taskId)?.memberId === memberId);
   }
 
   /**
@@ -2394,7 +2491,7 @@ export class GroupOrgManager {
     let leadMemberId: string | undefined;
     const groupMemberAdditions = new Set<string>(input.extraMemberIds || []);
     const enrichedSessions = (input.sessions || []).map((s) => {
-      const matched = memberByCli.get(s.cliId);
+      const matched = stateNow.orgMembers?.find(m=>m.cliId===s.cliId && groupMemberAdditions.has(m.id)) || memberByCli.get(s.cliId);
       if (matched) {
         groupMemberAdditions.add(matched.id);
         if (!leadMemberId) leadMemberId = matched.id;
@@ -2454,7 +2551,7 @@ export class GroupOrgManager {
       if (!parsed.meta) continue;
       importedSessions += 1;
       const already = (this.store.getState().sessions || []).find(
-        (x) => x.projectId === project!.id && x.externalSessionId === s.externalSessionId
+        (x) => x.projectId === project!.id && x.cliId === s.cliId && x.externalSessionId === s.externalSessionId
       );
       if (already) continue;
       const sessId = `sess-${crypto.randomBytes(4).toString('hex')}`;

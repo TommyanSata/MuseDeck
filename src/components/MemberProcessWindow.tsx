@@ -1,3 +1,4 @@
+import { modelsFor } from '../staffing';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
@@ -48,13 +49,13 @@ export const MemberProcessWindow: React.FC<MemberProcessWindowProps> = ({
 }) => {
   const member: OrgMember | undefined = (state.orgMembers || []).find((m) => m.id === memberId);
   const sourceGroup = (state.orgGroups || []).find((g) => g.id === groupId);
+  const isPrivate = sourceGroup?.kind === 'member_dm';
+  const scopeId = `org:${groupId}:${memberId}`;
   const resolvedProjectId = projectId || sourceGroup?.projectId || 'proj-default';
   const project =
     (state.projects || []).find((p) => p.id === resolvedProjectId) || state.projects?.[0];
 
   const [tab, setTab] = useState<'process' | 'diff' | 'tasks' | 'role'>('process');
-  const [activeSessionId, setActiveSessionId] = useState<string>('');
-  const [showSessionMenu, setShowSessionMenu] = useState(false);
   const [prompt, setPrompt] = useState('');
   const [useWorktree, setUseWorktree] = useState(true);
   const [sending, setSending] = useState(false);
@@ -78,7 +79,6 @@ export const MemberProcessWindow: React.FC<MemberProcessWindowProps> = ({
   const [savedTip, setSavedTip] = useState('');
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
-  const sessionMenuRef = useRef<HTMLDivElement | null>(null);
 
   const memberCliId = member?.cliId || 'codex';
   const activeCli = clis.find((c) => c.id === memberCliId);
@@ -92,31 +92,21 @@ export const MemberProcessWindow: React.FC<MemberProcessWindowProps> = ({
     [dmGroup, state.orgMessages]
   );
 
-  const threadSessions = useMemo(
-    () =>
-      (state.sessions || [])
-        .filter((s) => s.projectId === project?.id && s.cliId === memberCliId)
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
-    [state.sessions, project?.id, memberCliId]
-  );
-  const currentSession = threadSessions.find((s) => s.id === activeSessionId);
-
   const threadMessages = useMemo(
     () =>
       (state.messages || []).filter(
         (m) =>
-          m.projectId === project?.id &&
-          m.agentId === memberCliId &&
-          (activeSessionId ? m.sessionId === activeSessionId : !m.sessionId)
+          m.sessionId === scopeId
       ),
-    [state.messages, project?.id, memberCliId, activeSessionId]
+    [state.messages, scopeId]
   );
 
   const refreshTasks = async () => {
     if (!memberId) return;
     setLoadingTasks(true);
     try {
-      const list = await window.fmc.orgGetMemberTasks(memberId);
+      const ids = new Set(threadMessages.map(m=>m.taskId));
+      const list = (await window.fmc.orgGetMemberTasks(memberId)).filter(t=>ids.has(t.taskId));
       setTasks(list);
       setSelectedTaskId((prev) => (prev && list.some((x) => x.taskId === prev) ? prev : list[0]?.taskId || ''));
     } finally {
@@ -144,17 +134,7 @@ export const MemberProcessWindow: React.FC<MemberProcessWindowProps> = ({
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [threadMessages.length, activeSessionId]);
-
-  useEffect(() => {
-    const onDocClick = (e: MouseEvent) => {
-      if (sessionMenuRef.current && !sessionMenuRef.current.contains(e.target as Node)) {
-        setShowSessionMenu(false);
-      }
-    };
-    document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
-  }, []);
+  }, [threadMessages.length, scopeId]);
 
   if (!member) {
     return (
@@ -167,7 +147,7 @@ export const MemberProcessWindow: React.FC<MemberProcessWindowProps> = ({
   const activeTask = tasks.find((t) => t.taskId === selectedTaskId) || tasks[0];
   const cliSpec = clis.find((c) => c.id === cliId);
   const modelOptions = Array.from(
-    new Set([model, ...(cliSpec?.config.allowedModels || []), ...(cliSpec?.models || [])].filter(Boolean))
+    new Set([model, ...modelsFor(cliSpec)].filter(Boolean))
   );
   const departments = state.orgDepartments || [];
 
@@ -182,7 +162,7 @@ export const MemberProcessWindow: React.FC<MemberProcessWindowProps> = ({
         memberId: member.id,
         projectId: project?.id,
         groupId,
-        sessionId: activeSessionId || undefined,
+
         content,
         useWorktree
       });
@@ -190,14 +170,6 @@ export const MemberProcessWindow: React.FC<MemberProcessWindowProps> = ({
     } finally {
       setSending(false);
     }
-  };
-
-  const handleCreateSession = async () => {
-    if (!project) return;
-    const res = await window.fmc.createSessionThread(project.id, memberCliId);
-    onStateChange(res.state);
-    setActiveSessionId(res.session.id);
-    setShowSessionMenu(false);
   };
 
   const handleSaveRole = async () => {
@@ -209,7 +181,7 @@ export const MemberProcessWindow: React.FC<MemberProcessWindowProps> = ({
         model: member.kind === 'cli' ? model : undefined,
         reasoningEffort: effort,
         persona,
-        departmentId: departmentId || undefined,
+        departmentId,
         isDepartmentLead: isLead
       });
       onStateChange(res.state);
@@ -272,81 +244,7 @@ export const MemberProcessWindow: React.FC<MemberProcessWindowProps> = ({
           </div>
         </div>
 
-        {/* Session Switcher */}
-        {member.kind === 'cli' && (
-          <div ref={sessionMenuRef} className="relative shrink-0">
-            <button
-              type="button"
-              onClick={() => setShowSessionMenu((v) => !v)}
-              className="inline-flex max-w-[180px] items-center gap-1 rounded-lg border border-[#e4e4e7] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[#3f3f46] hover:bg-[#f4f4f5]"
-              title="切换当前项目下该 CLI 的独立会话（含已导入的本地历史会话）"
-            >
-              <span className="truncate">{currentSession ? currentSession.title : '默认主会话'}</span>
-              {threadSessions.length > 0 && (
-                <span className="shrink-0 rounded bg-[#ececef] px-1 text-[10px] text-[#52525b]">
-                  {threadSessions.length + 1}
-                </span>
-              )}
-              <ChevronDown className="h-3 w-3 shrink-0 text-[#8a8f98]" />
-            </button>
-
-            {showSessionMenu && (
-              <div className="absolute top-full right-0 z-50 mt-1.5 w-72 overflow-hidden rounded-xl border border-[#e4e4e7] bg-white p-1.5 text-[12px] shadow-xl">
-                <div className="mb-1 flex items-center justify-between px-2 py-1">
-                  <span className="text-[11px] font-medium text-[#8a8f98]">当前项目 CLI 会话</span>
-                  <button
-                    type="button"
-                    onClick={() => void handleCreateSession()}
-                    className="inline-flex items-center gap-0.5 rounded-md bg-[#18181b] px-2 py-0.5 text-[10.5px] font-medium text-white hover:bg-[#27272a]"
-                  >
-                    <Plus className="h-2.5 w-2.5" />
-                    新建会话
-                  </button>
-                </div>
-                <div className="max-h-60 space-y-0.5 overflow-y-auto">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveSessionId('');
-                      setShowSessionMenu(false);
-                    }}
-                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left ${
-                      !activeSessionId ? 'bg-[#f4f4f5] font-medium text-[#111827]' : 'text-[#3f3f46] hover:bg-[#fafafa]'
-                    }`}
-                  >
-                    <span className="truncate">默认主会话</span>
-                    {!activeSessionId && <Check className="h-3.5 w-3.5 text-[#18181b]" />}
-                  </button>
-                  {threadSessions.map((sess) => {
-                    const selected = sess.id === activeSessionId;
-                    return (
-                      <button
-                        key={sess.id}
-                        type="button"
-                        onClick={() => {
-                          setActiveSessionId(sess.id);
-                          setShowSessionMenu(false);
-                        }}
-                        className={`flex w-full items-start justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left ${
-                          selected ? 'bg-[#f4f4f5] font-medium text-[#111827]' : 'text-[#3f3f46] hover:bg-[#fafafa]'
-                        }`}
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-[12px]">{sess.title}</div>
-                          <div className="mt-0.5 text-[10.5px] text-[#8a8f98]">
-                            {sess.source === 'imported' ? '本地导入 · resume · ' : ''}
-                            {new Date(sess.updatedAt).toLocaleDateString('zh-CN')}
-                          </div>
-                        </div>
-                        {selected && <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#18181b]" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
+        <span className="text-xs text-slate-500">{isPrivate?'独立私聊':'本群任务记录 · 请在群内 @ 员工'}</span>
       </header>
 
       {/* Sub-Tabs */}
@@ -367,6 +265,7 @@ export const MemberProcessWindow: React.FC<MemberProcessWindowProps> = ({
           </button>
           <button
             type="button"
+            hidden={isPrivate}
             onClick={() => setTab('diff')}
             className={`inline-flex items-center gap-1.5 border-b-2 pb-2.5 transition-colors ${
               tab === 'diff' ? 'border-[#0f172a] text-[#0f172a]' : 'border-transparent text-[#64748b] hover:text-[#0f172a]'
@@ -400,7 +299,7 @@ export const MemberProcessWindow: React.FC<MemberProcessWindowProps> = ({
           </button>
         </div>
 
-        {hasDmHistory && dmGroup && (
+        {isPrivate && hasDmHistory && dmGroup && (
           <button
             type="button"
             onClick={() =>
@@ -433,7 +332,7 @@ export const MemberProcessWindow: React.FC<MemberProcessWindowProps> = ({
                   {member.nickname} · {project?.name || '默认总控台'}
                 </div>
                 <p className="mt-1.5 text-[12px] leading-relaxed text-[#71717a]">
-                  该成员在当前项目的完整 CLI 分析与执行过程将实时显示在这里。你也可以直接在下方输入框向 TA 发消息追问或微调。
+                  {isPrivate?'此处仅展示与该员工的独立私聊任务。':'此处仅展示本项目群分配给该员工的任务。请回到群内 @ 员工派单。'}
                 </p>
               </div>
             ) : (
@@ -585,7 +484,7 @@ export const MemberProcessWindow: React.FC<MemberProcessWindowProps> = ({
           </div>
 
           {/* Direct Chat Composer */}
-          {member.kind === 'cli' && (
+          {isPrivate && member.kind === 'cli' && (
             <form
               onSubmit={(e) => void handleSendDirect(e)}
               className="shrink-0 bg-gradient-to-t from-[#f8f9fb] via-[#f8f9fb] to-transparent px-4 pt-2 pb-4"
@@ -644,13 +543,13 @@ export const MemberProcessWindow: React.FC<MemberProcessWindowProps> = ({
           agentId={memberCliId}
           cwd={project?.repoPath}
           onSendReviewComments={
-            member.kind === 'cli'
+            isPrivate && member.kind === 'cli'
               ? async (compiledPrompt) => {
                   const res = await window.fmc.orgSendMemberProcessMessage({
                     memberId: member.id,
                     projectId: project?.id,
                     groupId,
-                    sessionId: activeSessionId || undefined,
+
                     content: compiledPrompt,
                     useWorktree
                   });
@@ -850,7 +749,7 @@ export const MemberProcessWindow: React.FC<MemberProcessWindowProps> = ({
                     onChange={(e) => setIsLead(e.target.checked)}
                   />
                   <label htmlFor="mpw-is-lead" className="text-[12px] font-medium text-[#18181b]">
-                    设为部门主管（自动在部门群派活汇总）
+                    设为部长（在项目内协调已加入的员工）
                   </label>
                 </div>
               </>

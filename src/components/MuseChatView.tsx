@@ -1,3 +1,4 @@
+import { MuseActions, type ActionHandle } from './MuseActions';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -435,6 +436,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [voiceSec, setVoiceSec] = useState(0);
   const [voiceTip, setVoiceTip] = useState('');
+  const actionsRef = useRef<ActionHandle>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -737,7 +739,14 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    await sendText(input, true);
+    const route = !pictures.length && !replyingTo && actionsRef.current?.route(input);
+    if (route === 'busy') return;
+    if (route) {
+      setInput('');
+      setPicker(null);
+      return;
+    }
+    await sendText(input.replace(/^\/\//, ''), true);
   };
 
   const handleCopyMessage = async (idx: number, text: string) => {
@@ -2315,6 +2324,10 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
             </div>
           </div>
 
+          <MuseActions ref={actionsRef} request={window.fmc.museActions} openGroup={id => {
+            const group = state.orgGroups?.find(g => g.id === id);
+            if (group) onOpenOrgGroup?.(group);
+          }} />
           {/* Floating Codex-style Composer with Perched Pixel Stage */}
           <div className="shrink-0 bg-gradient-to-t from-[#f8f9fb] via-[#f8f9fb] to-[#f8f9fb]/80 px-5 pt-0 pb-4">
             <form onSubmit={(e) => void handleSend(e)} className="mx-auto max-w-[760px]">

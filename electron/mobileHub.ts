@@ -257,6 +257,7 @@ export class MobileHub {
   private spaces?: SpaceManager;
   private mdDocs?: MdDocManager;
   private podcasts?: PodcastManager;
+  public actions?: import('./museActions').MuseActions;
   private groupOrg?: GroupOrgManager;
   private quotas?: QuotaManager;
   private checkpoints?: CheckpointManager;
@@ -324,7 +325,7 @@ export class MobileHub {
     const builtinClis = CLI_REGISTRY.map((c) => {
       const cfg = st.cliConfigs?.[c.id];
       const mergedModels = Array.from(
-        new Set([cfg?.defaultModel || '', ...(cfg?.allowedModels || []), ...c.models].filter(Boolean))
+        new Set(cfg?.allowedModels?.length ? cfg.allowedModels : [cfg?.defaultModel || '', ...(cfg?.scannedModels?.length ? cfg.scannedModels : cfg?.authMode==='api_key'?[]:c.models)].filter(Boolean))
       );
       return {
         id: c.id,
@@ -1029,6 +1030,17 @@ self.addEventListener('fetch', (event) => {
         unauthorized: true,
         error: '尚未配对或登录态已失效，请扫描电脑端二维码或输入 6 位配对码'
       });
+      return true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/mobile/actions') {
+      if (!this.actions) {
+        this.sendMobileJson(req,res,503,{ok:false,error:'管理服务尚未就绪'});
+        return true;
+      }
+      const body=await this.readJsonBody(req);
+      const result=await this.actions.request('mobile:'+auth.deviceId,body as unknown as import('./actionCatalog').Request);
+      this.sendMobileJson(req,res,200,{ok:!result.error,...result});
       return true;
     }
 
@@ -1996,7 +2008,10 @@ self.addEventListener('fetch', (event) => {
       const body = await this.readJsonBody(req);
       const projectId = String(body.projectId || '').trim();
       const reviewId = String(body.reviewId || '').trim();
-      const decision = body.decision === 'rejected' ? 'rejected' : 'accepted';
+      if(body.decision!=='accepted' && body.decision!=='rejected'){
+        this.sendMobileJson(req,res,400,{ok:false,error:'请选择通过或驳回'});return true;
+      }
+      const decision = body.decision;
       const note = typeof body.note === 'string' ? body.note : undefined;
       if (!brain || !projectId || !reviewId) {
         this.sendMobileJson(req, res, 400, { ok: false, error: '参数不完整' });
@@ -2004,8 +2019,12 @@ self.addEventListener('fetch', (event) => {
       }
       const st = this.store.getState();
       const proj = (st.projects || []).find((p) => p.id === projectId) || { id: projectId, name: '项目', repoPath: '' };
-      const snap = brain.reviewTaskRecord(proj, reviewId, decision, '老板（手机端）', note);
-      this.sendMobileJson(req, res, 200, { ok: true, brain: snap });
+      try {
+        const snap = brain.reviewTaskRecord(proj, reviewId, decision, '老板（手机端）', note);
+        this.sendMobileJson(req, res, 200, { ok: true, brain: snap });
+      } catch {
+        this.sendMobileJson(req,res,409,{ok:false,error:'本轮已结束或保存失败，请刷新核对'});
+      }
       return true;
     }
 

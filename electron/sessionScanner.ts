@@ -504,7 +504,7 @@ function matchesPathFilter(sessionCwd: string, normFilter: string): boolean {
 
 export function scanLocalCliSessions(
   filterRepoPath?: string,
-  options?: { excludeSessionIds?: Set<string> | string[]; limit?: number }
+  options?: { providers?: string[]; excludeSessionIds?: Set<string> | string[]; limit?: number }
 ): ScannedLocalSession[] {
   const home = os.homedir();
   const normFilter = filterRepoPath ? normalizeFsPath(filterRepoPath) : '';
@@ -513,7 +513,7 @@ export function scanLocalCliSessions(
 
   // 1. Codex sessions (~/.codex/sessions/**/*.jsonl) — shared by Codex CLI & Codex Desktop GUI
   const codexDir = path.join(home, '.codex', 'sessions');
-  const codexFiles = walkFiles(codexDir, '.jsonl', 4)
+  const codexFiles = options?.providers && !options.providers.includes('codex') ? [] : walkFiles(codexDir, '.jsonl', 4)
     .map((f) => ({ f, mtime: fs.statSync(f).mtimeMs }))
     .sort((a, b) => b.mtime - a.mtime)
     .slice(0, 100);
@@ -527,7 +527,7 @@ export function scanLocalCliSessions(
 
   // 2. Claude Code sessions (~/.claude/projects/**/*.jsonl)
   const claudeDir = path.join(home, '.claude', 'projects');
-  const claudeFiles = walkFiles(claudeDir, '.jsonl', 3)
+  const claudeFiles = options?.providers && !options.providers.includes('claude') ? [] : walkFiles(claudeDir, '.jsonl', 3)
     .map((f) => ({ f, mtime: fs.statSync(f).mtimeMs }))
     .sort((a, b) => b.mtime - a.mtime)
     .slice(0, 100);
@@ -541,7 +541,7 @@ export function scanLocalCliSessions(
 
   // 3. Antigravity Brain transcripts (~/.gemini/antigravity/brain/<uuid>/.system_generated/logs/transcript.jsonl)
   const agBrainDir = path.join(home, '.gemini', 'antigravity', 'brain');
-  if (fs.existsSync(agBrainDir)) {
+  if ((!options?.providers || options.providers.includes('antigravity')) && fs.existsSync(agBrainDir)) {
     try {
       const convDirs = fs
         .readdirSync(agBrainDir, { withFileTypes: true })

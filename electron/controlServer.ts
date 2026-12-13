@@ -1,3 +1,4 @@
+import { catalog, type Kind } from './actionCatalog';
 import fs from 'fs';
 import http from 'http';
 import os from 'os';
@@ -247,6 +248,9 @@ ${benchmarkDigest || '（每日由你自主全网检索最新权威大模型评�
 
 ## 3.7 当前未决议题池（Open Questions Ledger · 供后续主动思考与追问）
 ${openQuestionsBlock}
+
+## MuseDeck 使用指南与用户决策
+用户询问软件用法，先查 GET ${baseUrl}/api/v1/muse/actions，按清单解释功能和入口，区分已支持、需电脑端操作和未提供的功能。主动询问是否要帮忙。用户希望办理清单内的管理操作时，优先 POST ${baseUrl}/api/v1/muse/actions/propose，正文如 {"kind":"department","text":"建立科研写作部"}。只写简短需求，不携带凭据或原始日志。引导用户在 Muse 原生聊天的操作卡上选择和确认。提议不代表执行成功，不可代替用户确认或绕过卡片执行该请求。
 
 ## 4. 核心调度接口
 1. **查看已启用 CLI、职能权重与可用模型列表**：\`GET ${baseUrl}/api/v1/clis\`（返回 \`availableModels\`、当前 \`defaultModel\`、\`reasoningEffort\` 以及含 Antigravity \`agy usage\` 与 Codex \`app-server\` 实时 5h/周限剩余百分比与精确重置时间 \`window5hResetAt\` / \`window7dResetAt\` 的 \`quota\`）；也可直接查 \`GET ${baseUrl}/api/v1/quotas?force=1\` 强制刷新实时限额。
@@ -983,6 +987,22 @@ export class ControlServer {
         s.muse.tunnelVerified = true;
       });
       this.onStateChanged();
+    }
+
+    if (req.method === 'GET' && pathname === '/api/v1/muse/actions') {
+      this.sendJson(res, 200, { catalog });
+      return;
+    }
+    if (req.method === 'POST' && pathname === '/api/v1/muse/actions/propose') {
+      const body = await this.readBody(req);
+      const kind = String(body?.kind || '') as Kind;
+      if (!this.mobileHub.actions || !Object.hasOwn(catalog, kind)) {
+        this.sendJson(res, 400, {error:'该功能暂不可用'});
+        return;
+      }
+      const id = this.mobileHub.actions.suggest(kind, String(body?.text || ''));
+      this.sendJson(res, 200, {id, status:'awaiting_user'});
+      return;
     }
 
     // Standard Streamable HTTP MCP Server endpoint (POST /mcp) for external agents (Claude Code / Codex / ChatGPT)

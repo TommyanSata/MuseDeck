@@ -1,3 +1,4 @@
+import { modelsFor } from '../staffing';
 import React, { useEffect, useState } from 'react';
 import { Activity, MessageSquare, Save, Sliders, Terminal, X } from 'lucide-react';
 import { DetectedCli, FmcState, OrgChatGroup, OrgMember, ReasoningEffort } from '../types';
@@ -56,7 +57,7 @@ export const MemberWorkflowModal: React.FC<MemberWorkflowModalProps> = ({
   const activeTask = tasks.find((t) => t.taskId === selectedTaskId) || tasks[0];
   const cliSpec = clis.find((c) => c.id === cliId);
   const modelOptions = Array.from(
-    new Set([model, ...(cliSpec?.config.allowedModels || []), ...(cliSpec?.models || [])].filter(Boolean))
+    new Set([model, ...modelsFor(cliSpec)].filter(Boolean))
   );
   const departments = state.orgDepartments || [];
 

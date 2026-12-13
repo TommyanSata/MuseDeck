@@ -110,12 +110,12 @@ export const MobileMemberSheet: React.FC<MobileMemberSheetProps> = ({
     const pid = group?.projectId;
     return [...recentCliMessages]
       .filter((m) => {
-        if (member.cliId && m.agentId !== member.cliId) return false;
+        if (m.sessionId !== `org:${group?.id}:${member.id}`) return false;
         if (pid && m.projectId && m.projectId !== pid) return false;
         return true;
       })
       .reverse();
-  }, [recentCliMessages, member.cliId, group?.projectId]);
+  }, [recentCliMessages, member.id, group?.id, group?.projectId]);
 
   const loadDiffData = useCallback(
     async (mode = diffMode, taskId = selectedTaskId) => {
@@ -164,6 +164,12 @@ export const MobileMemberSheet: React.FC<MobileMemberSheetProps> = ({
   }, [subTab, diffMode, selectedTaskId, loadDiffData]);
 
   const handleSendDirect = async (overrideText?: string) => {
+    if(group && group.kind!=='member_dm') {
+      if(!overrideText)return;
+      const res=await apiFetch<MobileOrgPatch>('/api/mobile/org/groups/message',{method:'POST',body:JSON.stringify({groupId:group.id,content:'@'+member.nickname+' '+overrideText})});
+      if(res.ok)onOrgPatch(res);
+      return;
+    }
     const text = (overrideText !== undefined ? overrideText : draft).trim();
     if (!text || sending || member.kind !== 'cli') return;
     if (overrideText === undefined) setDraft('');
@@ -309,16 +315,6 @@ export const MobileMemberSheet: React.FC<MobileMemberSheetProps> = ({
           </div>
         </div>
 
-        {member.kind === 'cli' && (
-          <button
-            type="button"
-            onClick={() => void handleOpenDm()}
-            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-[6px] bg-indigo-600 px-2.5 text-[12px] font-medium text-white active:bg-indigo-700"
-          >
-            <MessageSquare className="h-3.5 w-3.5" />
-            私聊
-          </button>
-        )}
       </header>
 
       {/* Clean WeChat Underline Sub-Tabs */}
@@ -330,7 +326,7 @@ export const MobileMemberSheet: React.FC<MobileMemberSheetProps> = ({
               { id: 'diff', label: 'Diff & 回退', icon: GitBranch },
               { id: 'config', label: '角色与模型', icon: Settings2 }
             ] as const
-          ).map((t) => {
+          ).filter(t=>group?.kind!=='member_dm'||t.id!=='diff').map((t) => {
             const Icon = t.icon;
             const active = subTab === t.id;
             return (
@@ -362,7 +358,7 @@ export const MobileMemberSheet: React.FC<MobileMemberSheetProps> = ({
                 <Terminal className="mx-auto mb-2 h-6 w-6 text-[#94a3b8]" />
                 <div>该成员暂无执行过程记录</div>
                 <div className="mt-1 text-[11px] text-[#94a3b8]">
-                  在下方直接向他发消息会立即派单，并自动将该成员收录到左侧「私聊」
+                  这里只显示当前会话的任务，项目派单请在群内 @ 员工
                 </div>
               </div>
             ) : (
@@ -400,7 +396,7 @@ export const MobileMemberSheet: React.FC<MobileMemberSheetProps> = ({
             )}
           </div>
 
-          {member.kind === 'cli' && (
+          {group?.kind==='member_dm' && member.kind === 'cli' && (
             <div
               className="shrink-0 border-t border-[#e5e7ee] bg-white px-3 pt-2.5"
               style={{ paddingBottom: 'max(10px, env(safe-area-inset-bottom))' }}
@@ -645,7 +641,7 @@ export const MobileMemberSheet: React.FC<MobileMemberSheetProps> = ({
                 className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#0f172a] py-2 text-[12px] font-semibold text-white"
               >
                 <Send className="h-3.5 w-3.5" />
-                打包发送 {comments.length} 条批注给 {member.nickname} 修改
+                {group?.kind==="member_dm"?"私聊发送":"群内公开发送"} {comments.length} 条批注给 {member.nickname} 修改
               </button>
             </div>
           )}

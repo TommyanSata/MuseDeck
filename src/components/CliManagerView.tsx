@@ -364,7 +364,7 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
     setSingleModelRecTip('');
     setHasLiveScan(false);
     setScannedModels(
-      cli.config.allowedModels && cli.config.allowedModels.length > 0
+      cli.config.scannedModels?.length ? cli.config.scannedModels : cli.config.allowedModels && cli.config.allowedModels.length > 0
         ? [...cli.config.allowedModels]
         : cli.config.authMode === 'api_key'
           ? []
@@ -442,6 +442,7 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
         setScanHint(`⚠️ ${res.error}`);
       } else {
         setHasLiveScan(true);
+        setDraft(prev => prev ? {...prev, scannedModels:res.models} : null);
         setScanHint(`已扫描到 ${res.models.length} 个模型（来源：${res.sources.join(' + ')}）`);
         if (isSmartGroupActive && res.models.length > 0) {
           // Strictly align smart-group model pool to what was actually scanned from the user's config
@@ -1046,6 +1047,7 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
                     onClick={() => {
                       setDraft({ ...draft, authMode: 'oauth' });
                       setScannedModels([]);
+                      setDraft(prev=>prev ? {...prev,scannedModels:undefined} : null);
                       setScanHint('');
                       setEndpointResult(null);
                     }}
@@ -1064,6 +1066,7 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
                     onClick={() => {
                       setDraft({ ...draft, authMode: 'api_key' });
                       setScannedModels([]);
+                      setDraft(prev=>prev ? {...prev,scannedModels:undefined} : null);
                       setScanHint('');
                       setEndpointResult(null);
                     }}
@@ -1118,6 +1121,7 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
                       onChange={(e) => {
                         setDraft({ ...draft, apiProtocol: e.target.value as ApiProtocol });
                         setScannedModels([]);
+                      setDraft(prev=>prev ? {...prev,scannedModels:undefined} : null);
                         setScanHint('');
                         setEndpointResult(null);
                       }}

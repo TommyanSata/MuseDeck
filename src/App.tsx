@@ -1,3 +1,4 @@
+import { domains } from './staffing';
 import { PanelLeft, Settings2 } from 'lucide-react';
 import appIconUrl from './assets/app-icon.png';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -33,7 +34,7 @@ import { BridgeView } from './components/BridgeView';
 import { CliBrandIcon } from './components/CliBrandIcon';
 import { CliManagerView } from './components/CliManagerView';
 import { CommandPalette } from './components/CommandPalette';
-import { DepartmentModal } from './components/DepartmentModal';
+import { DepartmentModal, DepartmentTree } from './components/DepartmentModal';
 import { ExternalProjectOnboardModal } from './components/ExternalProjectOnboardModal';
 import { GroupChatView } from './components/GroupChatView';
 import { MemberProcessWindow } from './components/MemberProcessWindow';
@@ -1052,6 +1053,9 @@ export const App: React.FC = () => {
               (g.description || '').toLowerCase().includes(q) ||
               (g.lastMessagePreview || '').toLowerCase().includes(q);
 
+            const activeProject = allGroups.find(g=>g.kind==='project' && g.id===activeOrgGroupId && g.projectId!=='proj-default');
+            const gap = activeProject && domains.find(d=>d.match.test([activeProject.name,activeProject.description].join(' ')) &&
+              !(state.orgDepartments||[]).some(dept=>dept.name===d.name));
             // 1. Project Groups (公司大群 proj-default pinned first!)
             const projectGroups = allGroups
               .filter(g=>g.kind==='project' && matchesQuery(g) && (!!marks[g.projectId||'']?.archive===archived || !!q))
@@ -1063,15 +1067,10 @@ export const App: React.FC = () => {
                 return (b.lastMessageAt || '').localeCompare(a.lastMessageAt || '');
               });
 
-            // 2. Department Groups
-            const departmentGroups = allGroups
-              .filter((g) => g.kind === 'department' && matchesQuery(g))
-              .sort((a, b) => (b.lastMessageAt || '').localeCompare(a.lastMessageAt || ''));
-
             // 3. Direct Messages (ONLY shown if user actually sent/has messages, or currently selected)
             const dmGroups = allGroups
               .filter((g) => {
-                if (g.kind !== 'member_dm') return false;
+                if (g.kind !== 'member_dm' || !allOrgMembers.some(m=>m.kind==='cli' && g.memberIds.includes(m.id))) return false;
                 if (!matchesQuery(g)) return false;
                 const hasMsgs = orgMessages.some((m) => m.groupId === g.id);
                 return hasMsgs || (activeTab === 'group' && activeOrgGroupId === g.id);
@@ -1216,48 +1215,19 @@ export const App: React.FC = () => {
                   {(archived||Object.values(marks).some(m=>m.archive)) && <button className="px-3 py-2 text-xs text-[#64748b]" onClick={()=>setArchived(!archived)}>{archived?'返回项目列表':'查看已归档项目'}</button>}
                 </div>
 
-                {/* Section 2: 部门群 */}
-                <div>
-                  <div className="mb-1.5 flex items-center justify-between px-2">
-                    <span className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-[#64748b]">
-                      <Building2 className="h-3 w-3 text-violet-500" />
-                      <span>部门群</span>
-                      {departmentGroups.length > 0 && (
-                        <span className="rounded bg-[#e6eaf0] px-1 text-[9.5px] font-semibold text-[#475569] tabular-nums">
-                          {departmentGroups.length}
-                        </span>
-                      )}
-                    </span>
-                    <div className="flex items-center gap-0.5">
-                      <button
-                        onClick={() => setShowDepartmentModal(true)}
-                        className="rounded-lg p-1 text-[#64748b] transition-colors hover:bg-[#e6eaf0] hover:text-[#0f172a]"
-                        title="管理部门、员工与发起私聊"
-                      >
-                        <Building2 className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        onClick={() => setShowDepartmentModal(true)}
-                        className="rounded-lg p-1 text-[#64748b] transition-colors hover:bg-[#e6eaf0] hover:text-[#0f172a]"
-                        title="新建部门"
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
+                <section>
+                  <div className="flex items-center gap-2 px-2 pb-1 text-xs font-semibold text-slate-500">
+                    <Building2 size={14}/> 部门与员工
+                    <button className="ml-auto text-indigo-600" onClick={()=>setShowDepartmentModal(true)}>规划与管理</button>
                   </div>
-                  {departmentGroups.length === 0 ? (
-                    <button
-                      type="button"
-                      onClick={() => setShowDepartmentModal(true)}
-                      className="flex w-full items-center gap-2 rounded-xl border border-dashed border-[#d5dbe6] bg-white/50 px-3 py-2 text-left text-[11.5px] text-[#64748b] transition-all hover:border-violet-300 hover:bg-white hover:text-[#0f172a]"
-                    >
-                      <Building2 className="h-3.5 w-3.5 shrink-0 text-violet-500" />
-                      <span>创建部门（管理员工与私聊）</span>
-                    </button>
-                  ) : (
-                    <div className="space-y-1">{departmentGroups.map(renderGroupRow)}</div>
-                  )}
-                </div>
+                  {!(state.orgDepartments||[]).length&&<button className="my-1 w-full rounded-xl border border-dashed border-indigo-200 p-2 text-xs text-indigo-600" onClick={()=>setShowDepartmentModal(true)}>让 Muse 建议初始部门</button>}
+                  {gap && !!state.orgDepartments?.length && <button
+                    className="mb-1 w-full rounded-lg bg-indigo-50 px-2 py-1.5 text-left text-xs text-indigo-700"
+                    onClick={()=>setShowDepartmentModal(true)}>项目建议 · 评估增设{gap.name}</button>}
+                  <DepartmentTree state={state} query={q} edit={()=>setShowDepartmentModal(true)} chat={async m=>{
+                    const r=await window.fmc.orgOpenMemberDm(m.id);setState(r.state);setActiveOrgGroupId(r.group.id);switchTab('group');
+                  }}/>
+                </section>
 
                 {/* Section 3: 私聊 */}
                 <div>
@@ -1274,7 +1244,7 @@ export const App: React.FC = () => {
                   </div>
                   {dmGroups.length === 0 ? (
                     <div className="rounded-xl px-2.5 py-1.5 text-[11px] leading-relaxed text-[#94a3b8]">
-                      在部门选择员工或成员小窗发消息后将显示于此
+                      在通讯录点击员工即可私聊
                     </div>
                   ) : (
                     <div className="space-y-1">{dmGroups.map(renderGroupRow)}</div>

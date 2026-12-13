@@ -69,6 +69,8 @@ export const ProjectBrainModal: React.FC<ProjectBrainModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [selectedDocKey, setSelectedDocKey] = useState<ProjectBrainDocKey>('overview');
+  const [notes,setNotes]=useState<Record<string,string>>({});
+  const [versions,setVersions]=useState<{id:number;stamp:string}[]>([]);
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState('');
   const [saving, setSaving] = useState(false);
@@ -103,6 +105,8 @@ export const ProjectBrainModal: React.FC<ProjectBrainModalProps> = ({
 
   useEffect(() => {
     if (!open || !projectId) return;
+    setVersions([]);
+    setNotes({});
     setEditing(false);
     setBannerMsg('');
     void loadAll();
@@ -374,7 +378,7 @@ export const ProjectBrainModal: React.FC<ProjectBrainModalProps> = ({
                         key={d.key}
                         type="button"
                         onClick={() => {
-                          setSelectedDocKey(d.key);
+                          setVersions([]);setSelectedDocKey(d.key);
                           setEditing(false);
                         }}
                         className={`w-full rounded-xl px-3 py-2 text-left transition-colors ${
@@ -404,6 +408,15 @@ export const ProjectBrainModal: React.FC<ProjectBrainModalProps> = ({
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5">
+                    {!editing && <button className="text-xs text-indigo-600" onClick={async()=>{
+                      const list=await window.fmc.brainVersions(projectId,selectedDocKey);
+                      setVersions(list);if(!list.length)showNotice('暂无旧版本')
+                    }}>历史版本</button>}
+                    {!editing && versions.length>0 && <select className="max-w-36 text-xs" value="" onChange={async e=>{
+                      if(!e.target.value)return;
+                      const [old]=await window.fmc.brainVersions(projectId,selectedDocKey,Number(e.target.value));
+                      if(old?.body!==undefined){setEditDraft(old.body);setEditing(true);setVersions([]);showNotice('已加载为草稿，保存后才会替换当前版本')}
+                    }}><option value="">查看旧版</option>{versions.map(v=><option key={v.id} value={v.id}>{new Date(v.stamp).toLocaleString()}</option>)}</select>}
                     {editing ? (
                       <>
                         <button
@@ -495,7 +508,12 @@ export const ProjectBrainModal: React.FC<ProjectBrainModalProps> = ({
                         </div>
 
                         <div className="flex items-center gap-1.5">
-                          {!b.isPrimary && b.resumeSupported && (
+                          {b.resumeSupported && <select title="原生会话所属员工" className="max-w-36 rounded border p-1 text-xs" value={b.memberId||''} onChange={async e=>{
+                            if(!confirm('确认将原生会话交给该员工并设为其主会话？这会让该员工延续原始上下文。'))return;
+                            const next=await window.fmc.setPrimarySessionBinding(projectId,b.id,e.target.value);
+                            if(next)setBrain(next);
+                          }}><option value="">不续聊</option>{cliMembers.filter(m=>m.cliId===b.provider).map(m=><option key={m.id} value={m.id}>{m.nickname}</option>)}</select>}
+                          {!!b.memberId && !b.isPrimary && b.resumeSupported && (
                             <button
                               type="button"
                               onClick={async () => {
@@ -560,6 +578,10 @@ export const ProjectBrainModal: React.FC<ProjectBrainModalProps> = ({
                     </button>
                   ))}
                 </div>
+                <label className="mt-3 block text-xs"><input type="checkbox" checked={brain.meta.governance.autoSyncExternal} onChange={async e=>{
+                  const next=await window.fmc.updateProjectBrainGovernance(projectId,{autoSyncExternal:e.target.checked});
+                  if(next)setBrain(next);
+                }}/> 在桌面项目群前台每两分钟同步已绑定会话与 Git 进度，新会话仍需确认</label>
                 <div className="mt-3 flex flex-wrap gap-4 text-[12px] text-[#3f3f46]">
                   <label className="inline-flex cursor-pointer items-center gap-2">
                     <input
@@ -594,7 +616,7 @@ export const ProjectBrainModal: React.FC<ProjectBrainModalProps> = ({
 
               {/* Role Permission Matrix */}
               <div className="rounded-2xl border border-[#eaecef] p-4">
-                <div className="mb-2.5 text-[13px] font-bold text-[#111827]">企业角色执行权限矩阵（代码层强制校验）</div>
+                <div className="mb-2.5 text-[13px] font-bold text-[#111827]">企业角色权限</div><p className="mb-2 text-xs text-slate-500">派单会检查写入权限，知识库会按角色提供摘要。合并与发布等选项用于记录分工，实际权限仍需在仓库和发布平台配置。</p>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-[12px]">
                     <thead>
@@ -742,8 +764,8 @@ export const ProjectBrainModal: React.FC<ProjectBrainModalProps> = ({
                                     projectId,
                                     rev.id,
                                     'accepted',
-                                    '老板'
-                                  );
+                                    '老板',notes[rev.id]
+                                  ).catch(()=>{showNotice('验收状态已变化或保存失败，请刷新核对');return null});
                                   if (next) {
                                     setBrain(next);
                                     showNotice('已验收通过并自动同步到「当前开发进度」');
@@ -761,8 +783,8 @@ export const ProjectBrainModal: React.FC<ProjectBrainModalProps> = ({
                                     projectId,
                                     rev.id,
                                     'rejected',
-                                    '老板'
-                                  );
+                                    '老板',notes[rev.id]
+                                  ).catch(()=>{showNotice('验收状态已变化或保存失败，请刷新核对');return null});
                                   if (next) setBrain(next);
                                 }}
                                 className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-600 hover:bg-red-50"
@@ -773,6 +795,7 @@ export const ProjectBrainModal: React.FC<ProjectBrainModalProps> = ({
                             </div>
                           )}
                         </div>
+                        {rev.status==='pending_review'?<input className="mt-2 w-full rounded border px-2 py-1 text-xs" placeholder="验收意见（选填，仅供本项目该岗位后续参考）" value={notes[rev.id]||''} onChange={e=>setNotes({...notes,[rev.id]:e.target.value})}/>:rev.reviewNote && <p className="mt-1 text-xs text-indigo-600">{rev.reviewNote}</p>}
                         <p className="mt-1.5 line-clamp-3 text-[12px] text-[#475569]">{rev.summary}</p>
                         {rev.changedFiles.length > 0 && (
                           <div className="mt-1.5 truncate font-mono text-[10.5px] text-[#71717a]">

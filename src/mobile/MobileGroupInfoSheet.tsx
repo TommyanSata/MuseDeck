@@ -96,7 +96,8 @@ export const MobileGroupInfoSheet: React.FC<MobileGroupInfoSheetProps> = ({
   const [brainLoading, setBrainLoading] = useState(false);
   const [brainSyncing, setBrainSyncing] = useState(false);
   const [brainDocKey, setBrainDocKey] = useState<ProjectBrainDocKey>('overview');
-  const [inviteCliId, setInviteCliId] = useState(availableClis[0]?.id || 'codex');
+  const [inviteModel,setInviteModel]=useState('');
+  const [inviteCliId, setInviteCliId] = useState(availableClis.find(c=>c.enabled)?.id || 'codex');
   const [inviteNick, setInviteNick] = useState('');
   const [inviting, setInviting] = useState(false);
 
@@ -255,7 +256,7 @@ export const MobileGroupInfoSheet: React.FC<MobileGroupInfoSheetProps> = ({
                 groupId: group.id,
                 cliId: inviteCliId,
                 nickname: inviteNick.trim() || undefined,
-                model: cliSpec?.defaultModel || undefined
+                model: inviteModel || cliSpec?.defaultModel || undefined
               }
         )
       });
@@ -743,14 +744,18 @@ export const MobileGroupInfoSheet: React.FC<MobileGroupInfoSheetProps> = ({
               <div className="text-[11.5px] font-semibold text-[#64748b]">新派一位 CLI 专员入群</div>
               <select
                 value={inviteCliId}
-                onChange={(e) => setInviteCliId(e.target.value)}
+                onChange={(e) => {setInviteCliId(e.target.value);setInviteModel('')}}
                 className="w-full rounded-xl border border-[#e2e5ec] bg-white px-3 py-2 text-[13px]"
               >
-                {availableClis.map((c) => (
+                {availableClis.filter(c=>c.enabled).map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name} {c.defaultModel ? `(${c.defaultModel})` : ''}
                   </option>
                 ))}
+              </select>
+              <select className="w-full rounded-xl border bg-white p-2 text-sm" value={inviteModel} onChange={e=>setInviteModel(e.target.value)}>
+                <option value="">CLI 默认模型</option>
+                {availableClis.find(c=>c.id===inviteCliId)?.models.map(m=><option key={m}>{m}</option>)}
               </select>
               <input
                 value={inviteNick}
@@ -760,7 +765,7 @@ export const MobileGroupInfoSheet: React.FC<MobileGroupInfoSheetProps> = ({
               />
               <button
                 type="button"
-                disabled={inviting}
+                disabled={inviting || !availableClis.some(c=>c.id===inviteCliId&&c.enabled)}
                 onClick={() => void handleInviteMember()}
                 className="w-full rounded-xl bg-[#0f172a] py-2.5 text-[13px] font-semibold text-white disabled:opacity-50"
               >

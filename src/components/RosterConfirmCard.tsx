@@ -1,3 +1,4 @@
+import { modelsFor } from '../staffing';
 import React, { useState } from 'react';
 import { Building2, Check, Crown, FolderOpen, Plus, Trash2, Users, X } from 'lucide-react';
 import {
@@ -219,7 +220,7 @@ export const RosterConfirmCard: React.FC<RosterConfirmCardProps> = ({
         {rows.map((row, idx) => {
           const cliSpec = clis.find((c) => c.id === row.cliId);
           const modelOpts = Array.from(
-            new Set([row.model, ...(cliSpec?.config.allowedModels || []), ...(cliSpec?.models || [])].filter(Boolean))
+            new Set([row.model, ...modelsFor(cliSpec)].filter(Boolean))
           );
           return (
             <div key={row.tempId || idx} className="rounded-xl border border-[#e5e7ee] bg-[#fafbfc] p-2.5 space-y-1.5 transition-colors hover:border-[#d5dae6]">

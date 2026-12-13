@@ -83,8 +83,8 @@ button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outli
 
 :root[data-theme=dark] :is(.bg-white,[class*=" bg-white/"],[class^="bg-white/"],[class^="bg-[#fff"],[class*=" bg-[#fff"],[class^="bg-[#FFF"],[class*=" bg-[#FFF"]){background-color:var(--surface)}
 :root[data-theme=dark] :is([class^="bg-[#f"],[class*=" bg-[#f"],[class^="bg-[#F"],[class*=" bg-[#F"],[class^="bg-[#e"],[class*=" bg-[#e"],[class^="bg-[#E"],[class*=" bg-[#E"],.bg-slate-50,.bg-gray-50,.bg-zinc-50,.bg-slate-100,.bg-gray-100,.bg-zinc-100):not([class*="text-white"]){background-color:var(--canvas)}
-:root[data-theme=dark] :is([class*="text-[#0"],[class*="text-[#1"],[class*="text-[#2"],[class*="text-[#3"],.text-black,.text-zinc-900,.text-slate-900,.text-gray-900){color:var(--ink)}
-:root[data-theme=dark] :is([class*="text-[#4"],[class*="text-[#5"],[class*="text-[#6"],[class*="text-[#7"],[class*="text-[#8"],[class*="text-[#9"],.text-zinc-500,.text-zinc-600,.text-slate-500,.text-gray-500){color:var(--muted)}
+:root[data-theme=dark] :is([class*="text-[#0"],[class*="text-[#1"],[class*="text-[#2"],[class*="text-[#3"],.text-black,.text-zinc-900,.text-slate-900,.text-slate-800,.text-slate-700,.text-gray-900){color:var(--ink)}
+:root[data-theme=dark] :is([class*="text-[#4"],[class*="text-[#5"],[class*="text-[#6"],[class*="text-[#7"],[class*="text-[#8"],[class*="text-[#9"],.text-zinc-500,.text-zinc-600,.text-slate-500,.text-slate-600,.text-gray-500){color:var(--muted)}
 :root[data-theme=dark] :is([class*="border-[#e"],[class*="border-[#d"],[class*="border-[#D"],[class*="border-[#E"],[class*="border-[#F"],[class*="border-[#f"],.border,.border-b,.border-t,[class*="divide-"]>*+*){border-color:var(--line)}
 :root[data-theme=dark] :is([class*="from-[#f"],[class*="from-white"],[class*="from-[#e"]){background-image:none}
 :root[data-theme=dark] :is(.bg-indigo-50,.bg-indigo-100,.bg-violet-50,.bg-blue-50,.bg-sky-50,.bg-emerald-50,.bg-red-50,.bg-amber-50,[class*="bg-emerald-50/"],[class*="bg-amber-50/"]){background-color:var(--tint)}

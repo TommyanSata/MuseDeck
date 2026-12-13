@@ -1,3 +1,4 @@
+import { modelsFor } from '../staffing';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
@@ -152,7 +153,20 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
       setWorkspaceStatus(snap?.workspaceStatus || null);
       setExternalDelta(delta);
     });
+    const timer = window.setInterval(async ()=>{
+      if (cancelled || document.hidden) return;
+      try {
+        const current=await window.fmc.getProjectBrain(pid);
+        if(cancelled || !current?.meta.governance.autoSyncExternal) return;
+        const delta=await window.fmc.detectProjectExternalDelta(pid);
+        if (!cancelled && delta?.hasChanges) {
+          await window.fmc.syncProjectExternalDelta(pid,{includeNewSessions:false});
+          if(!cancelled) setExternalDelta(await window.fmc.detectProjectExternalDelta(pid));
+        }
+      } catch { /* retain the last confirmed cursor until the next refresh */ }
+    },120000);
     return () => {
+      window.clearInterval(timer);
       cancelled = true;
     };
   }, [group?.id, group?.projectId, group?.repoPath]);
@@ -188,18 +202,19 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     [state.orgDepartments]
   );
 
+  const [expandedTeams,setExpandedTeams] = useState<string[]>([]);
+  const teamKey = (m:OrgMember)=>[groupId,m.departmentId,m.teamName].join(':');
+  const teamOf = (m:OrgMember)=>groupMembers.filter(peer=>peer.id!==m.id && !!m.teamName && teamKey(peer)===teamKey(m));
+  const visibleRoster = groupMembers.filter(m=>m.kind!=='user' && (m.isTeamLead || m.isDepartmentLead ||
+    !teamOf(m).some(p=>p.isTeamLead) || expandedTeams.includes(teamKey(m))))
+    .sort((a,b)=> Number(b.kind==='muse')-Number(a.kind==='muse') || Number(!!b.isDepartmentLead)-Number(!!a.isDepartmentLead) || Number(!!b.isTeamLead)-Number(!!a.isTeamLead));
   // Per-member CLI analysis process summary for this project
   const memberProcessStats = useMemo(() => {
     const map = new Map<string, { msgCount: number; sessionCount: number; latestSnippet: string; running: boolean }>();
-    const targetProjId = group?.projectId || 'proj-default';
+
     for (const m of groupMembers) {
       if (m.kind !== 'cli' || !m.cliId) continue;
-      const cliMsgs = (state.messages || []).filter(
-        (msg) => msg.projectId === targetProjId && msg.agentId === m.cliId
-      );
-      const cliSessions = (state.sessions || []).filter(
-        (s) => s.projectId === targetProjId && s.cliId === m.cliId
-      );
+      const cliMsgs = (state.messages || []).filter(msg=>msg.sessionId===`org:${groupId}:${m.id}`);
       const latest = cliMsgs[cliMsgs.length - 1];
       const snippet = latest
         ? (latest.content || '')
@@ -210,13 +225,13 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
         : '';
       map.set(m.id, {
         msgCount: cliMsgs.length,
-        sessionCount: cliSessions.length,
+        sessionCount: Number(cliMsgs.length > 0),
         latestSnippet: snippet,
         running: cliMsgs.some((x) => x.status === 'running')
       });
     }
     return map;
-  }, [group?.projectId, groupMembers, state.messages, state.sessions]);
+  }, [groupId, groupMembers, state.messages]);
 
   const invitableExistingMembers = useMemo(() => {
     if (!group) return [];
@@ -225,9 +240,9 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   }, [allMembers, group]);
 
   const openInvitePicker = () => {
-    const first = clis.find((c) => c.installed && c.config.enabled) || clis[0];
-    setInviteCliId(first?.id || 'codex');
-    setInviteModel(first?.config.defaultModel || first?.models[0] || '');
+    const first = clis.find((c) => c.installed && c.config.enabled);
+    setInviteCliId(first?.id || '');
+    setInviteModel(modelsFor(first)[0] || '');
     setInviteNickname('');
     setInvitePersona('');
     setInviteAsLead(false);
@@ -256,6 +271,10 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
 
   const handleInviteNewCli = async () => {
     if (!group || !inviteCliId || inviting) return;
+    if(!inviteNickname.trim() && groupMembers.some(m=>m.cliId===inviteCliId)){
+      alert('本群已有相同 CLI，请给新岗位设置独立昵称，方便精准 @。');return;
+    }
+    if(groupMembers.some(m=>m.nickname===inviteNickname.trim())){alert('群内已有同名员工，请更换昵称。');return}
     setInviting(true);
     try {
       const res = await window.fmc.orgAddMemberToGroup(group.id, {
@@ -325,7 +344,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
   const insertMention = (m: OrgMember) => {
     const disp = formatOrgMemberDisplay(m);
     const cursor = textareaRef.current?.selectionStart ?? draft.length;
-    const before = draft.slice(0, cursor).replace(/@([^\s@]*)$/, `@${disp} `);
+    const before = draft.slice(0,cursor).replace(/@[^\s@]*$/,'')+`@${disp} `;
     setDraft(before + draft.slice(cursor));
     setMentionQuery(null);
     textareaRef.current?.focus();
@@ -967,14 +986,10 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                     )}
                   </div>
                   <div className="border-b border-[#eef0f5] bg-[#f8f9fb] px-3.5 py-1.5 text-[10.5px] text-[#64748b]">
-                    {group.kind === 'department'
-                      ? '双击员工独立小窗查看过程；点「私聊」直接开启 1v1 对话'
-                      : '双击成员独立小窗查看其 CLI 完整分析过程与对话（仅查看不进左侧私聊）'}
+                    双击查看本群记录 · 点 @ 派单
                   </div>
                   <div className="divide-y divide-[#eef0f5]">
-                    {groupMembers
-                      .filter((m) => m.kind !== 'user')
-                      .map((m) => {
+                    {visibleRoster.map((m) => {
                         const stats = memberProcessStats.get(m.id);
                         const dept = m.departmentId ? departmentsMap.get(m.departmentId) : undefined;
                         const isBusy = m.status === 'busy' || stats?.running;
@@ -983,19 +998,19 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                             key={m.id}
                             onDoubleClick={() => handleOpenMemberWindow(m)}
                             title="双击弹出独立小窗查看该成员的分析过程与对话"
-                            className="group/row flex cursor-pointer items-start gap-2.5 px-3 py-3 transition-colors hover:bg-[#f8f9fc] select-none"
+                            className={`group/row flex cursor-pointer items-start gap-2 px-3 py-2.5 transition-colors hover:bg-[#f8f9fc] select-none ${!m.isTeamLead && teamOf(m).some(p=>p.isTeamLead)?"ml-4 border-l-2 border-indigo-100 bg-indigo-50/30":""}`}
                           >
                             <OrgMemberAvatar member={m} muse={state.muse} clis={clis} size="sm" />
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center justify-between gap-1.5">
                                 <div className="flex min-w-0 items-center gap-1">
                                   <span className="truncate text-[12px] font-semibold text-[#0f172a]">
-                                    {formatOrgMemberDisplay(m)}
+                                    {m.nickname}
                                   </span>
-                                  {m.isDepartmentLead && (
+                                  {(m.isDepartmentLead || m.isTeamLead) && (
                                     <span className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-amber-50 px-1.5 py-0.5 text-[9.5px] font-semibold text-amber-700 ring-1 ring-amber-200/70">
                                       <Crown className="h-2.5 w-2.5" />
-                                      主管
+                                      {m.isDepartmentLead?'部长':'组长'}
                                     </span>
                                   )}
                                 </div>
@@ -1012,7 +1027,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                               </div>
 
                               <div className="mt-1 truncate text-[11px] text-[#64748b]">
-                                {isBusy && m.currentTaskSummary
+                                {stats?.running && m.currentTaskSummary
                                   ? m.currentTaskSummary
                                   : stats?.latestSnippet
                                     ? stats.latestSnippet
@@ -1021,36 +1036,15 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
 
                               <div className="mt-1.5 flex items-center justify-between gap-1">
                                 <div className="flex min-w-0 items-center gap-1.5 text-[10px]">
-                                  {m.kind === 'cli' && (
-                                    <span className="rounded-md bg-[#f1f5f9] px-1.5 py-0.5 font-medium text-[#475569] tabular-nums">
-                                      {stats?.msgCount || 0} 条过程
-                                      {stats && stats.sessionCount > 0 ? ` · ${stats.sessionCount} 会话` : ''}
-                                    </span>
-                                  )}
-                                  {dept && (
-                                    <span className="truncate rounded-md bg-violet-50 px-1.5 py-0.5 font-medium text-violet-700">
-                                      {dept.name}
-                                    </span>
-                                  )}
+                                  <span className="min-w-0 truncate text-slate-500" title={[dept?.name,m.teamName,m.model].filter(Boolean).join(' · ')}>
+                                    {m.kind==='cli' ? [m.teamName||dept?.name,m.model||m.cliId].filter(Boolean).join(' · ') : '协调与汇总'}
+                                  </span>
                                 </div>
 
                                 <div className="flex shrink-0 items-center gap-0.5">
-                                  {group.kind === 'department' && m.kind === 'cli' && (
-                                    <button
-                                      type="button"
-                                      onClick={async (e) => {
-                                        e.stopPropagation();
-                                        const res = await window.fmc.orgOpenMemberDm(m.id);
-                                        onStateChange(res.state);
-                                        onSelectGroup(res.group);
-                                      }}
-                                      className="inline-flex items-center gap-0.5 rounded-lg border border-[#e2e5ec] bg-white px-2 py-0.5 text-[10.5px] font-medium text-[#0f172a] shadow-2xs transition-colors hover:bg-[#0f172a] hover:text-white"
-                                      title="发起私聊"
-                                    >
-                                      <MessageSquare className="h-2.5 w-2.5" />
-                                      私聊
-                                    </button>
-                                  )}
+                                  {m.isTeamLead && teamOf(m).length>0 && <button className="text-[11px] text-indigo-600" onClick={()=>setExpandedTeams(prev=>prev.includes(teamKey(m))?prev.filter(x=>x!==teamKey(m)):[...prev,teamKey(m)])}>
+                                    {expandedTeams.includes(teamKey(m))?'收起':'组员 '+teamOf(m).length}</button>}
+                                  <button title="在群内提及" className="px-1 text-indigo-600" onClick={()=>insertMention(m)}>@</button>
                                   <button
                                     type="button"
                                     onClick={(e) => {
@@ -1171,43 +1165,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                     </div>
                   </section>
 
-                  <section className="overflow-hidden rounded-2xl border border-[#eaecef] bg-white">
-                    <div className="flex items-center justify-between border-b border-[#f4f4f5] px-3.5 py-2.5 text-[12px] font-semibold">
-                      <span className="flex items-center gap-1.5">
-                        <Users className="h-3.5 w-3.5" /> 成员快捷私聊
-                      </span>
-                      <button type="button" onClick={onOpenDepartments} className="text-[11px] text-indigo-600 hover:underline">
-                        管理部门
-                      </button>
-                    </div>
-                    <div className="divide-y divide-[#f4f4f5]">
-                      {groupMembers
-                        .filter((m) => m.kind === 'cli')
-                        .map((m) => (
-                          <div key={m.id} className="flex items-center justify-between gap-2 px-3.5 py-2">
-                            <button
-                              type="button"
-                              onClick={() => handleOpenMemberWindow(m)}
-                              className="truncate text-left text-[12px] font-medium text-[#18181b] hover:underline"
-                            >
-                              {formatOrgMemberDisplay(m)}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                const res = await window.fmc.orgOpenMemberDm(m.id);
-                                onStateChange(res.state);
-                                onSelectGroup(res.group);
-                              }}
-                              className="rounded-lg p-1.5 text-[#71717a] hover:bg-[#f4f4f5] hover:text-[#111827]"
-                              title="单独私聊该员工"
-                            >
-                              <MessageSquare className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        ))}
-                    </div>
-                  </section>
+
                 </div>
               )}
             </div>
@@ -1331,7 +1289,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                     className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 hover:underline"
                   >
                     <Building2 className="h-3 w-3" />
-                    管理部门
+                    规划与扩充岗位
                   </button>
                 </div>
 
@@ -1359,7 +1317,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                                 )}
                                 {dept && (
                                   <span className="rounded bg-indigo-50 px-1.5 py-0.2 text-[10px] text-indigo-700">
-                                    {dept.name}
+                                    {dept.name}{m.teamName && ` · ${m.teamName}${m.isTeamLead?"组长":""}`}
                                   </span>
                                 )}
                               </div>
@@ -1394,11 +1352,11 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                       onChange={(e) => {
                         const c = clis.find((x) => x.id === e.target.value);
                         setInviteCliId(e.target.value);
-                        setInviteModel(c?.config.defaultModel || c?.models[0] || '');
+                        setInviteModel(modelsFor(c)[0] || '');
                       }}
                       className="w-full rounded-xl border border-[#e4e4e7] bg-white px-2.5 py-1.5 text-[12px]"
                     >
-                      {clis.map((c) => (
+                      {clis.filter(c=>c.installed && c.config.enabled).map((c) => (
                         <option key={c.id} value={c.id}>
                           {c.name} {c.installed ? (c.config.enabled ? '' : '(未启用)') : '(未安装)'}
                         </option>
@@ -1407,18 +1365,11 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                   </div>
                   <div>
                     <label className="mb-1 block text-[11px] font-medium text-[#52525b]">绑定模型</label>
-                    <input
-                      list="invite-cli-model-list"
-                      value={inviteModel}
-                      onChange={(e) => setInviteModel(e.target.value)}
-                      placeholder="留空则跟随 CLI 默认模型"
-                      className="w-full rounded-xl border border-[#e4e4e7] bg-white px-2.5 py-1.5 font-mono text-[11.5px]"
-                    />
-                    <datalist id="invite-cli-model-list">
-                      {(clis.find((c) => c.id === inviteCliId)?.models || []).map((mod) => (
-                        <option key={mod} value={mod} />
-                      ))}
-                    </datalist>
+                    <select value={inviteModel} onChange={e=>setInviteModel(e.target.value)}
+                      className="w-full rounded-xl border border-[#e4e4e7] bg-white px-2.5 py-1.5 font-mono text-xs">
+                      {!clis.find(c=>c.id===inviteCliId)?.config.allowedModels?.length && <option value="">跟随 CLI 默认模型</option>}
+                      {modelsFor(clis.find(c=>c.id===inviteCliId)).map(mod=><option key={mod}>{mod}</option>)}
+                    </select>
                   </div>
                   <div>
                     <label className="mb-1 block text-[11px] font-medium text-[#52525b]">岗位昵称（选填）</label>
@@ -1454,7 +1405,7 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
                 <div className="flex justify-end">
                   <button
                     type="button"
-                    disabled={!inviteCliId || inviting}
+                    disabled={!inviteCliId || inviting || !clis.some(c=>c.id===inviteCliId && c.config.enabled && c.installed)}
                     onClick={() => void handleInviteNewCli()}
                     className="inline-flex items-center gap-1.5 rounded-xl bg-[#18181b] px-4 py-1.5 text-[12px] font-semibold text-white hover:bg-[#27272a] disabled:opacity-50"
                   >
