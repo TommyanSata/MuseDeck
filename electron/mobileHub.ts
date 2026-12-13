@@ -12,6 +12,7 @@ import { CLI_REGISTRY } from './cliScanner';
 import { GroupOrgManager } from './groupOrgManager';
 import { GuestShareManager } from './guestShareManager';
 import { SystemHealthStatus } from './keepAwake';
+import { QuotaManager } from './quotaManager';
 import { MdDocManager, PodcastManager, PublishedPodcast, PublishedSpace, SpaceManager } from './spaceManager';
 import {
   FmcState,
@@ -215,6 +216,7 @@ export class MobileHub {
   private mdDocs?: MdDocManager;
   private podcasts?: PodcastManager;
   private groupOrg?: GroupOrgManager;
+  private quotas?: QuotaManager;
   private checkpoints?: CheckpointManager;
   private guestShare?: GuestShareManager;
   private hooks?: MobileBridgeHooks;
@@ -257,6 +259,10 @@ export class MobileHub {
     this.groupOrg = org;
   }
 
+  setQuotaManager(q: QuotaManager): void {
+    this.quotas = q;
+  }
+
   setCheckpoints(cp: CheckpointManager): void {
     this.checkpoints = cp;
   }
@@ -292,6 +298,8 @@ export class MobileHub {
       orgDepartments: st.orgDepartments || [],
       orgMessages: (st.orgMessages || []).slice(-180),
       orgSharedFiles: (st.orgSharedFiles || []).slice(0, 80),
+      orgPendingQuotaResumes: (st.orgPendingQuotaResumes || []).slice(0, 30),
+      cliQuotas: this.quotas?.getCachedQuotas() || {},
       pendingMuseProposal: st.pendingMuseProposal || null,
       orgDecisionMode: st.orgDecisionMode || 'smart',
       autonomousThinkingEnabled: st.workflow?.autonomousThinkingEnabled !== false,
@@ -1574,6 +1582,28 @@ self.addEventListener('fetch', (event) => {
           return true;
         }
 
+        if (req.method === 'POST' && pathname === '/api/mobile/org/quota-resumes/run-now') {
+          const body = await this.readJsonBody(req);
+          const id = String(body.id || body.resumeId || '').trim();
+          const result = await this.groupOrg.executePendingQuotaResume(id, true);
+          this.sendMobileJson(req, res, result.ok ? 200 : 400, {
+            ...result,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+
+        if (req.method === 'POST' && pathname === '/api/mobile/org/quota-resumes/cancel') {
+          const body = await this.readJsonBody(req);
+          const id = String(body.id || body.resumeId || '').trim();
+          const result = this.groupOrg.cancelQuotaResume(id);
+          this.sendMobileJson(req, res, result.ok ? 200 : 400, {
+            ...result,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+
         if (req.method === 'POST' && pathname === '/api/mobile/org/guest-share') {
           if (!this.guestShare) {
             this.sendMobileJson(req, res, 503, { ok: false, error: '只读访客分享未就绪' });
@@ -1601,6 +1631,31 @@ self.addEventListener('fetch', (event) => {
         });
         return true;
       }
+    }
+
+    // 13b. Live CLI 5h & Weekly Quota refresh for Mobile Console
+    if (pathname === '/api/mobile/quotas/refresh' && (req.method === 'POST' || req.method === 'GET')) {
+      if (!this.quotas) {
+        this.sendMobileJson(req, res, 200, { ok: true, cliQuotas: {} });
+        return true;
+      }
+      const st = this.store.getState();
+      const ids = Array.from(
+        new Set([
+          'antigravity',
+          'codex',
+          ...Object.entries(st.cliConfigs || {})
+            .filter(([, cfg]) => Boolean(cfg?.enabled))
+            .map(([id]) => id)
+        ])
+      );
+      const cliQuotas = await this.quotas.getAllQuotas(ids, true);
+      this.sendMobileJson(req, res, 200, {
+        ok: true,
+        cliQuotas,
+        orgPendingQuotaResumes: (st.orgPendingQuotaResumes || []).slice(0, 30)
+      });
+      return true;
     }
 
     // 14. Git Turn Checkpoints & Diff Review for Mobile Member Sheet

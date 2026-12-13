@@ -110,6 +110,10 @@ export interface FmcApi {
     draft: Partial<CliUserConfig>
   ) => Promise<{ ok: boolean; latencyMs: number; status?: number; modelCount?: number; message: string }>;
   getCliQuota: (cliId: string, force?: boolean) => Promise<import('./types').CliQuotaSnapshot>;
+  getAllQuotas: (
+    force?: boolean,
+    cliIds?: string[]
+  ) => Promise<Record<string, import('./types').CliQuotaSnapshot>>;
   scanCliModels: (cliId: string, draft?: Partial<CliUserConfig>) => Promise<ModelScanResult>;
   saveCliConfig: (cliId: string, config: CliUserConfig) => Promise<FmcState>;
 
@@ -393,6 +397,17 @@ export interface FmcApi {
       exitCode?: number | null;
     }>
   >;
+  orgRunQuotaResumeNow: (resumeId: string) => Promise<{
+    ok: boolean;
+    message: string;
+    record?: import('./types').OrgPendingQuotaResume;
+    state: FmcState;
+  }>;
+  orgCancelQuotaResume: (resumeId: string) => Promise<{
+    ok: boolean;
+    message: string;
+    state: FmcState;
+  }>;
   openPopoutWindow: (req: {
     kind: 'group' | 'member' | 'muse';
     groupId?: string;

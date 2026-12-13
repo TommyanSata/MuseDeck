@@ -71,15 +71,32 @@ export interface DecisionPriorityWeights {
   speed: number;
 }
 
+export interface CliQuotaBucket {
+  id: string;
+  groupName: string;
+  window: '5h' | 'weekly' | 'other';
+  remainingPct: number;
+  usedPct: number;
+  resetAt?: string;
+  description?: string;
+}
+
 export interface CliQuotaSnapshot {
   cliId: string;
   costTier: 'subscription' | 'metered';
   balanceText?: string;
   balanceNumeric?: number;
   currency?: string;
+  planType?: string;
   window5hUsedPct?: number;
+  window5hRemainingPct?: number;
+  window5hResetAt?: string;
   window7dUsedPct?: number;
+  window7dRemainingPct?: number;
+  window7dResetAt?: string;
   window30dUsedPct?: number;
+  nextResetAt?: string;
+  buckets?: CliQuotaBucket[];
   local5hTokens: number;
   local7dTokens: number;
   local30dTokens: number;
@@ -620,6 +637,30 @@ export interface CliPresetGroup {
   updatedAt: string;
 }
 
+export interface OrgPendingQuotaResume {
+  id: string;
+  groupId: string;
+  groupName: string;
+  memberId: string;
+  memberName: string;
+  cliId: string;
+  model?: string;
+  upstreamMemberId: string;
+  originalPrompt: string;
+  partialOutput?: string;
+  sharedFileIds?: string[];
+  roundId?: string;
+  cascadeBatchId?: string;
+  bucketLabel: string;
+  remainingPct?: number;
+  reason: string;
+  resumeAt: string;
+  retryCount: number;
+  status: 'waiting' | 'resuming' | 'resumed' | 'cancelled';
+  createdAt: string;
+  resumedAt?: string;
+}
+
 export interface FmcState {
   onboardingCompleted: boolean;
   lastSeenAppVersion?: string;
@@ -649,6 +690,7 @@ export interface FmcState {
   orgSharedFiles?: OrgSharedFile[];
   orgHabits?: OrgHabitRecord[];
   pendingMuseProposal?: OrgRosterProposal | null;
+  orgPendingQuotaResumes?: OrgPendingQuotaResume[];
 }
 
 export interface EmbeddedBrowserBounds {

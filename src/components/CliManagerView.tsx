@@ -22,6 +22,7 @@ import {
 import {
   ApiProtocol,
   CliPresetGroup,
+  CliQuotaSnapshot,
   CliUpdateInfo,
   CliUserConfig,
   DetectedCli,
@@ -29,6 +30,7 @@ import {
   UserProfileConfig
 } from '../types';
 import { CliBrandIcon } from './CliBrandIcon';
+import { QuotaMeterPills } from './QuotaMeterPills';
 import { PROFESSION_OPTIONS, PURPOSE_OPTIONS } from './OnboardingWizard';
 
 const EFFORT_OPTIONS: Array<{ id: ReasoningEffort; label: string }> = [
@@ -197,11 +199,45 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userProfile?.recommendedAt]);
 
-  // Endpoint latency test & quota/balance probe state (CC-Switch style)
+  // Endpoint latency test & quota/balance probe state (CC-Switch & Cockpit Tools style)
   const [testingEndpoint, setTestingEndpoint] = useState(false);
   const [endpointResult, setEndpointResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [checkingQuota, setCheckingQuota] = useState(false);
-  const [quotaPreview, setQuotaPreview] = useState<import('../types').CliQuotaSnapshot | null>(null);
+  const [quotaPreview, setQuotaPreview] = useState<CliQuotaSnapshot | null>(null);
+  const [quotaMap, setQuotaMap] = useState<Record<string, CliQuotaSnapshot>>({});
+  const [refreshingQuotas, setRefreshingQuotas] = useState(false);
+  const quotasAutoLoadedRef = useRef(false);
+
+  const loadAllQuotas = async (force = false) => {
+    setRefreshingQuotas(true);
+    try {
+      const targetIds = Array.from(
+        new Set([
+          ...clis
+            .filter((c) => c.installed && (c.id === 'antigravity' || c.id === 'codex' || c.config.enabled))
+            .map((c) => c.id)
+        ])
+      );
+      if (targetIds.length === 0) return;
+      const map = await window.fmc.getAllQuotas(force, targetIds);
+      if (map && typeof map === 'object') {
+        setQuotaMap(map);
+      }
+    } catch {
+      // ignore transient probe errors
+    } finally {
+      setRefreshingQuotas(false);
+    }
+  };
+
+  useEffect(() => {
+    if (quotasAutoLoadedRef.current) return;
+    if (clis.some((c) => c.installed)) {
+      quotasAutoLoadedRef.current = true;
+      void loadAllQuotas(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clis.length]);
 
   // Per-role 0-5 weight floating popover + custom role input
   const [activeRolePopover, setActiveRolePopover] = useState<{
@@ -455,11 +491,11 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
         key={cli.id}
         className="flex items-center justify-between gap-4 border-b border-[#eef0f4] px-4 py-3 last:border-b-0 transition-colors hover:bg-[#f8f9fb]"
       >
-        <div className="flex min-w-0 items-center gap-3">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[#e5e7ee] bg-[#f8f9fb] shadow-2xs">
+        <div className="flex min-w-0 flex-1 items-start gap-3">
+          <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[#e5e7ee] bg-[#f8f9fb] shadow-2xs">
             <CliBrandIcon cliId={cli.id} avatarUrl={cli.config.avatarUrl} className="h-5 w-5" />
           </div>
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[13px] font-semibold text-[#0f172a]">{cli.name}</span>
               {!compact && isSmartGroupActive ? (
@@ -520,6 +556,9 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
                   </div>
                 );
               })()}
+            {cli.installed && quotaMap[cli.id] && (
+              <QuotaMeterPills quota={quotaMap[cli.id]} compact={compact} />
+            )}
           </div>
         </div>
 
@@ -661,6 +700,15 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
             >
               <Plus className="h-3.5 w-3.5" />
               添加 ACP Agent
+            </button>
+            <button
+              onClick={() => void loadAllQuotas(true)}
+              disabled={refreshingQuotas}
+              className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-emerald-200/80 bg-emerald-50/75 px-2.5 text-[12px] font-medium text-emerald-800 shadow-2xs transition-colors hover:bg-emerald-100/80 disabled:opacity-50"
+              title="实时拉取 Antigravity (agy usage) 与 Codex (app-server) 的 5h 与周限额度"
+            >
+              <Activity className={`h-3.5 w-3.5 ${refreshingQuotas ? 'animate-pulse' : ''}`} />
+              {refreshingQuotas ? '读取额度...' : '刷新额度'}
             </button>
             <button
               onClick={() => void handleCheckUpdates()}
@@ -1674,6 +1722,7 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
                       {Math.round(quotaPreview.local30dTokens / 1000)}k tokens
                       {quotaPreview.error ? ` · ${quotaPreview.error}` : ''}
                     </div>
+                    <QuotaMeterPills quota={quotaPreview} compact />
                   </div>
                 )}
               </div>

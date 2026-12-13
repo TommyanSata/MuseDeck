@@ -1,5 +1,6 @@
 import {
   AggregatedMessage,
+  CliQuotaSnapshot,
   MuseActivityTrace,
   MuseChatMessage,
   OpenQuestionItem,
@@ -8,6 +9,7 @@ import {
   OrgDecisionMode,
   OrgDepartment,
   OrgMember,
+  OrgPendingQuotaResume,
   OrgRosterProposal,
   OrgSharedFile,
   PermissionLevel,
@@ -58,6 +60,8 @@ export interface MobileOrgPatch {
   orgDepartments?: OrgDepartment[];
   orgMessages?: OrgChatMessage[];
   orgSharedFiles?: OrgSharedFile[];
+  orgPendingQuotaResumes?: OrgPendingQuotaResume[];
+  cliQuotas?: Record<string, CliQuotaSnapshot>;
   pendingMuseProposal?: OrgRosterProposal | null;
   orgDecisionMode?: OrgDecisionMode;
   autonomousThinkingEnabled?: boolean;

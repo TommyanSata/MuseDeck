@@ -72,6 +72,7 @@ contextBridge.exposeInMainWorld('fmc', {
   testCliEndpoint: (cliId: string, draft: Record<string, unknown>) =>
     ipcRenderer.invoke('cli:testEndpoint', cliId, draft),
   getCliQuota: (cliId: string, force?: boolean) => ipcRenderer.invoke('cli:getQuota', cliId, force),
+  getAllQuotas: (force?: boolean, cliIds?: string[]) => ipcRenderer.invoke('cli:getAllQuotas', force, cliIds),
   scanCliModels: (cliId: string, draft?: Record<string, unknown>) =>
     ipcRenderer.invoke('cli:scanModels', cliId, draft),
   saveCliConfig: (cliId: string, config: Record<string, unknown>) =>
@@ -202,6 +203,8 @@ contextBridge.exposeInMainWorld('fmc', {
   orgShareFileToGroup: (params: Record<string, unknown>) => ipcRenderer.invoke('org:shareFileToGroup', params),
   orgReadSharedFile: (fileId: string) => ipcRenderer.invoke('org:readSharedFile', fileId),
   orgGetMemberTasks: (memberId: string) => ipcRenderer.invoke('org:getMemberTasks', memberId),
+  orgRunQuotaResumeNow: (resumeId: string) => ipcRenderer.invoke('org:runQuotaResumeNow', resumeId),
+  orgCancelQuotaResume: (resumeId: string) => ipcRenderer.invoke('org:cancelQuotaResume', resumeId),
   openPopoutWindow: (req: {
     kind: 'group' | 'member' | 'muse';
     groupId?: string;

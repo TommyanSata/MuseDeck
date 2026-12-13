@@ -249,7 +249,8 @@ ${benchmarkDigest || '（每日由你自主全网检索最新权威大模型评�
 ${openQuestionsBlock}
 
 ## 4. 核心调度接口
-1. **查看已启用 CLI、职能权重与可用模型列表**：\`GET ${baseUrl}/api/v1/clis\`（返回 \`availableModels\`、当前 \`defaultModel\` 与 \`reasoningEffort\`）
+1. **查看已启用 CLI、职能权重与可用模型列表**：\`GET ${baseUrl}/api/v1/clis\`（返回 \`availableModels\`、当前 \`defaultModel\`、\`reasoningEffort\` 以及含 Antigravity \`agy usage\` 与 Codex \`app-server\` 实时 5h/周限剩余百分比与精确重置时间 \`window5hResetAt\` / \`window7dResetAt\` 的 \`quota\`）；也可直接查 \`GET ${baseUrl}/api/v1/quotas?force=1\` 强制刷新实时限额。
+   - **群聊限额自动续跑**：当群内任意 CLI 成员额度耗尽并 \`@Muse总管\` 报备时，MuseDeck 会自动读取其精确恢复时间并在群里 \`@成员\` 排程到点核验续跑；可通过 \`GET ${baseUrl}/api/v1/org/quota-resumes\` 查看排程，或调用 \`POST ${baseUrl}/api/v1/org/quota-resumes/run-now\` 提前续跑。
 2. **动态调整指定 CLI 的默认模型与思考等级**：
    \`POST ${baseUrl}/api/v1/clis/<agentId>/model\`
    Body: \`{"defaultModel": "模型名", "reasoningEffort": "default" | "low" | "medium" | "high" | "xhigh"}\`
@@ -387,6 +388,7 @@ export class ControlServer {
     this.podcasts = podcasts;
     this.onPodcastPublished = onPodcastPublished;
     this.mobileHub = new MobileHub(store, workflow, spaces, mdDocs, podcasts);
+    this.mobileHub.setQuotaManager(quotas);
     this.mobileHub.setGuestShare(this.guestShare);
   }
 
@@ -1163,6 +1165,32 @@ export class ControlServer {
       });
       this.onMdDocPublished?.(doc);
       this.sendJson(res, 200, { ok: true, doc });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/v1/quotas') {
+      const force = parsed.searchParams.get('force') === '1' || parsed.searchParams.get('force') === 'true';
+      const st = this.store.getState();
+      const ids = Array.from(
+        new Set([
+          'antigravity',
+          'codex',
+          ...Object.entries(st.cliConfigs || {})
+            .filter(([, cfg]) => Boolean(cfg?.enabled))
+            .map(([id]) => id)
+        ])
+      );
+      const map = await this.quotas.getAllQuotas(ids, force);
+      this.sendJson(
+        res,
+        200,
+        {
+          ok: true,
+          quotas: map,
+          pendingQuotaResumes: (st.orgPendingQuotaResumes || []).filter((r) => r.status === 'waiting')
+        },
+        true
+      );
       return;
     }
 
@@ -2442,8 +2470,31 @@ export class ControlServer {
             decisionMode: st.orgDecisionMode || 'smart',
             groups: st.orgGroups || [],
             departments: st.orgDepartments || [],
-            members: st.orgMembers || []
+            members: st.orgMembers || [],
+            pendingQuotaResumes: st.orgPendingQuotaResumes || []
           }, true);
+          return;
+        }
+        if (req.method === 'GET' && pathname === '/api/v1/org/quota-resumes') {
+          const groupId = parsed.searchParams.get('groupId') || undefined;
+          this.sendJson(res, 200, {
+            ok: true,
+            items: this.groupOrg.listPendingQuotaResumes(groupId)
+          }, true);
+          return;
+        }
+        if (req.method === 'POST' && pathname === '/api/v1/org/quota-resumes/run-now') {
+          const body = await this.readBody(req);
+          const id = String(body.id || body.resumeId || '').trim();
+          const result = await this.groupOrg.executePendingQuotaResume(id, true);
+          this.sendJson(res, result.ok ? 200 : 400, result, true);
+          return;
+        }
+        if (req.method === 'POST' && pathname === '/api/v1/org/quota-resumes/cancel') {
+          const body = await this.readBody(req);
+          const id = String(body.id || body.resumeId || '').trim();
+          const result = this.groupOrg.cancelQuotaResume(id);
+          this.sendJson(res, result.ok ? 200 : 400, result, true);
           return;
         }
         if (req.method === 'POST' && pathname === '/api/v1/org/propose') {

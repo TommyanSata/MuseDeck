@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Building2,
   Check,
+  Clock,
   Copy,
   Crown,
   ExternalLink,
@@ -11,6 +12,7 @@ import {
   MessageSquare,
   PanelRightClose,
   PanelRightOpen,
+  Play,
   Plus,
   Reply,
   Send,
@@ -37,6 +39,7 @@ import {
   parseInlineAndMultilineOptions
 } from './OrgAvatar';
 import { RosterConfirmCard } from './RosterConfirmCard';
+import { formatShortResetCountdown } from './QuotaMeterPills';
 
 interface GroupChatViewProps {
   groupId: string;
@@ -76,6 +79,31 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
     () => (state.orgSharedFiles || []).filter((f) => f.groupId === groupId),
     [state.orgSharedFiles, groupId]
   );
+  const pendingQuotaResumes = useMemo(
+    () => (state.orgPendingQuotaResumes || []).filter((r) => r.groupId === groupId && r.status === 'waiting'),
+    [state.orgPendingQuotaResumes, groupId]
+  );
+  const [busyResumeId, setBusyResumeId] = useState('');
+
+  const handleRunQuotaResumeNow = async (resumeId: string) => {
+    setBusyResumeId(resumeId);
+    try {
+      const res = await window.fmc.orgRunQuotaResumeNow(resumeId);
+      if (res.state) onStateChange(res.state);
+    } finally {
+      setBusyResumeId('');
+    }
+  };
+
+  const handleCancelQuotaResume = async (resumeId: string) => {
+    setBusyResumeId(resumeId);
+    try {
+      const res = await window.fmc.orgCancelQuotaResume(resumeId);
+      if (res.state) onStateChange(res.state);
+    } finally {
+      setBusyResumeId('');
+    }
+  };
 
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
@@ -622,6 +650,57 @@ export const GroupChatView: React.FC<GroupChatViewProps> = ({
 
         {/* Floating Elevated Composer */}
         <div className="relative shrink-0 bg-gradient-to-t from-[#f8f9fb] via-[#f8f9fb] to-transparent px-4 pt-2 pb-4">
+          {pendingQuotaResumes.length > 0 && (
+            <div className="mb-2 space-y-1.5">
+              {pendingQuotaResumes.map((rec) => {
+                const cd = formatShortResetCountdown(rec.resumeAt);
+                const clockStr = new Date(rec.resumeAt).toLocaleTimeString('zh-CN', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  hour12: false
+                });
+                const isBusy = busyResumeId === rec.id;
+                return (
+                  <div
+                    key={rec.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200/90 bg-amber-50/90 px-3 py-2 text-[12px] text-amber-950 shadow-2xs"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Clock className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                      <div className="min-w-0">
+                        <span className="font-semibold">Muse 自动续跑已排程</span>
+                        <span className="mx-1.5 text-amber-700">·</span>
+                        <span>
+                          待 <b>{rec.memberName}</b> 于 <b>{clockStr}</b>
+                          {cd ? `（约 ${cd} 后）` : ''} 恢复{rec.bucketLabel ? `【${rec.bucketLabel}】` : '限额'}后自动继续任务
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleRunQuotaResumeNow(rec.id)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-[#0f172a] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#1e293b] disabled:opacity-50"
+                      >
+                        <Play className="h-3 w-3" />
+                        立即续跑
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handleCancelQuotaResume(rec.id)}
+                        className="rounded-lg border border-amber-300 bg-white px-2 py-1 text-[11px] font-medium text-amber-900 hover:bg-amber-100/70 disabled:opacity-50"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
           {mentionCandidates.length > 0 && (
             <div className="absolute bottom-full left-4 mb-2 z-30 max-h-56 w-72 overflow-y-auto rounded-2xl border border-[#e2e5ec] bg-white p-1.5 shadow-popover">
               <div className="px-2.5 py-1 text-[10.5px] font-semibold text-[#64748b]">选择要 @ 的群成员</div>

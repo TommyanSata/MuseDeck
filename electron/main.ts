@@ -560,6 +560,8 @@ function pushSanitizedMobileStateSoon(): void {
       orgDepartments: st.orgDepartments || [],
       orgMessages: (st.orgMessages || []).slice(-180),
       orgSharedFiles: (st.orgSharedFiles || []).slice(0, 80),
+      orgPendingQuotaResumes: (st.orgPendingQuotaResumes || []).slice(0, 30),
+      cliQuotas: quotas?.getCachedQuotas() || {},
       pendingMuseProposal: st.pendingMuseProposal || null,
       orgDecisionMode: st.orgDecisionMode || 'smart',
       autonomousThinkingEnabled: st.workflow?.autonomousThinkingEnabled !== false,
@@ -3995,7 +3997,28 @@ async function readMuseMessagesInternal(): Promise<{
   });
 
   ipcMain.handle('cli:getQuota', async (_ev, cliId: string, force = false) => {
-    return quotas.getQuota(cliId, force);
+    const snap = await quotas.getQuota(cliId, force);
+    pushSanitizedMobileStateSoon();
+    return snap;
+  });
+
+  ipcMain.handle('cli:getAllQuotas', async (_ev, force = false, cliIds?: string[]) => {
+    const st = store.getState();
+    const ids =
+      Array.isArray(cliIds) && cliIds.length > 0
+        ? cliIds
+        : Array.from(
+            new Set([
+              'antigravity',
+              'codex',
+              ...Object.entries(st.cliConfigs || {})
+                .filter(([, cfg]) => Boolean(cfg?.enabled))
+                .map(([id]) => id)
+            ])
+          );
+    const result = await quotas.getAllQuotas(ids, force);
+    pushSanitizedMobileStateSoon();
+    return result;
   });
 
   ipcMain.handle('cli:scanModels', async (_ev, cliId: string, draft?: Partial<CliUserConfig>) => {
@@ -5255,6 +5278,14 @@ async function readMuseMessagesInternal(): Promise<{
   });
   ipcMain.handle('org:readSharedFile', (_ev, fileId: string) => groupOrg.readSharedFile(fileId));
   ipcMain.handle('org:getMemberTasks', (_ev, memberId: string) => groupOrg.getMemberTasks(memberId));
+  ipcMain.handle('org:runQuotaResumeNow', async (_ev, resumeId: string) => {
+    const res = await groupOrg.executePendingQuotaResume(resumeId, true);
+    return { ...res, state: store.getState() };
+  });
+  ipcMain.handle('org:cancelQuotaResume', (_ev, resumeId: string) => {
+    const res = groupOrg.cancelQuotaResume(resumeId);
+    return { ...res, state: store.getState() };
+  });
   ipcMain.handle(
     'window:openPopout',
     (
@@ -5514,6 +5545,7 @@ app.whenReady().then(async () => {
     runner,
     spaceManager: spaces,
     mdDocManager: mdDocs,
+    quotaManager: quotas,
     onStateChanged: () => broadcast('state:changed', store.getState()),
     onWakeMuse: async (text) => {
       await sendTextToMuseChat(text);
@@ -5693,6 +5725,14 @@ app.whenReady().then(async () => {
   if (savedState.onboardingCompleted && savedState.controlApi.autoSyncToMuse !== false) {
     scheduleBriefAutoSync(6000);
   }
+  // Pre-warm live Antigravity (agy usage) & Codex (app-server) 5h/weekly quota cache shortly after launch
+  setTimeout(() => {
+    void quotas
+      ?.getAllQuotas(['antigravity', 'codex'], false)
+      .then(() => pushSanitizedMobileStateSoon())
+      .catch(() => undefined);
+  }, 3200);
+
   // Auto-check for new MuseDeck release once on startup if enabled in Settings
   if (savedState.onboardingCompleted && savedState.settings?.checkUpdateOnStartup !== false) {
     setTimeout(async () => {
@@ -5723,6 +5763,7 @@ app.on('before-quit', () => {
   }
   popoutWindows.clear();
   benchmarks?.stop();
+  groupOrg?.stop();
   keepAwake?.stop();
   localBrowser?.destroyAll();
   tunnel?.stop();

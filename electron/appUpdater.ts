@@ -32,8 +32,9 @@ export interface WhatsNewInfo {
 
 export const BUILTIN_RELEASE_HIGHLIGHTS: Record<string, { title: string; highlights: string[] }> = {
   '1.2.0': {
-    title: '全平台桌面端与移动端正式发布 · 手机/平板群聊组织协作完整版 · 微信/QQ 风格群信息页',
+    title: '全平台桌面端与移动端正式发布 · Antigravity/Codex 5h/周限额雷达与 Muse 到点自动续跑 · 微信/QQ 风格移动端群聊',
     highlights: [
+      'CLI 实时限额雷达与 Muse 到点自动续跑（借鉴 Cockpit Tools 并深度发挥 Muse 主动性）：直接调用官方 Antigravity CLI (`agy usage --json`) 与 Codex CLI (`codex app-server`) 实时读取 5h / 周限剩余额度与精确重置倒计时；群聊中 CLI 成员额度耗尽时自动 @Muse总管 报备，Muse 立即查询精确恢复时间并排程，到点后自动核验余量恢复并 @成员 续跑原任务（支持桌面端/移动端随时「立即续跑」或「取消」）',
       '全平台桌面端安装包：同步支持 Windows x64 (.exe)、macOS Apple Silicon & Intel (.dmg)、Linux x64 (.AppImage & .deb)，内嵌各架构原生编译的 Go Tailscale 443 隧道组件，自动更新按系统智能匹配对应安装包',
       '全平台移动端交付：新增 Android 原生安装包 (.apk) 与 iOS 工程/免签包 (.ipa)，并全面升级 /m PWA（支持手机单栏与 iPad/平板双栏自适应），支持独立 App 填写电脑端地址/粘贴配对链接一键直连与局域网/公网无缝热切换',
       '移动端群聊与组织协作完全体：同步桌面端三段非重合导航（项目群/公司大群、部门群、私聊）、步骤 1&2 建群与成员确认卡、@成员派单、实时 150ms 流式输出、成员分析过程与 Git Diff 行内批注回退、以及主机防休眠/健康状态卡',

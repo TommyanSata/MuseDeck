@@ -6,12 +6,14 @@ import {
   Building2,
   Check,
   ChevronRight,
+  Clock,
   Copy,
   FileText,
   FolderKanban,
   Loader2,
   MessageSquare,
   MoreHorizontal,
+  Play,
   Plus,
   Reply,
   Sparkles,
@@ -26,12 +28,14 @@ import {
   OrgDepartment,
   OrgDepartmentLeadMode,
   OrgMember,
+  OrgPendingQuotaResume,
   OrgSharedFile
 } from '../types';
 import {
   OrgGroupMosaicAvatar,
   OrgMemberAvatar
 } from '../components/OrgAvatar';
+import { formatShortResetCountdown } from '../components/QuotaMeterPills';
 import { MobileGroupInfoSheet } from './MobileGroupInfoSheet';
 import { MobileMemberSheet } from './MobileMemberSheet';
 import { MobileRosterCard } from './MobileRosterCard';
@@ -43,6 +47,7 @@ interface MobileOrgViewProps {
   orgDepartments: OrgDepartment[];
   orgMessages: OrgChatMessage[];
   orgSharedFiles: OrgSharedFile[];
+  orgPendingQuotaResumes?: OrgPendingQuotaResume[];
   orgDecisionMode: OrgDecisionMode;
   recentCliMessages: AggregatedMessage[];
   availableClis: MobileCliOption[];
@@ -70,6 +75,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
   orgDepartments,
   orgMessages,
   orgSharedFiles,
+  orgPendingQuotaResumes = [],
   orgDecisionMode,
   recentCliMessages,
   availableClis,
@@ -90,6 +96,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
   // WeChat/QQ Style Group Info Sheet & Member Process Sheet
   const [showGroupInfo, setShowGroupInfo] = useState(false);
   const [showMemberStrip, setShowMemberStrip] = useState(true);
+  const [busyResumeId, setBusyResumeId] = useState('');
   const [inspectMember, setInspectMember] = useState<OrgMember | null>(null);
   const [readingFile, setReadingFile] = useState<{ file: OrgSharedFile; content: string; loading: boolean } | null>(null);
   const [copiedFile, setCopiedFile] = useState(false);
@@ -654,6 +661,81 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
                 </div>
               </div>
             )}
+
+            {/* Scheduled Quota Auto-Resume Banner */}
+            {(() => {
+              const groupResumes = orgPendingQuotaResumes.filter(
+                (r) => r.groupId === activeGroup.id && r.status === 'waiting'
+              );
+              if (groupResumes.length === 0) return null;
+              return (
+                <div className="w-full min-w-0 shrink-0 space-y-1.5 border-t border-amber-200/80 bg-amber-50/95 px-3 py-2">
+                  {groupResumes.map((rec) => {
+                    const cd = formatShortResetCountdown(rec.resumeAt);
+                    const clockStr = new Date(rec.resumeAt).toLocaleTimeString('zh-CN', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      hour12: false
+                    });
+                    const isBusy = busyResumeId === rec.id;
+                    return (
+                      <div key={rec.id} className="flex items-center justify-between gap-2 text-[11.5px] text-amber-950">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <Clock className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                          <span className="truncate">
+                            <b>{rec.memberName}</b> · {clockStr}
+                            {cd ? ` (${cd})` : ''} 自动续跑
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={async () => {
+                              setBusyResumeId(rec.id);
+                              try {
+                                const res = await apiFetch<MobileOrgPatch & { message?: string }>(
+                                  '/api/mobile/org/quota-resumes/run-now',
+                                  { method: 'POST', body: JSON.stringify({ id: rec.id }) }
+                                );
+                                onOrgPatch(res);
+                                showToast(res.message || '已触发续跑');
+                              } finally {
+                                setBusyResumeId('');
+                              }
+                            }}
+                            className="inline-flex items-center gap-0.5 rounded-lg bg-[#0f172a] px-2 py-1 text-[10.5px] font-semibold text-white disabled:opacity-50"
+                          >
+                            <Play className="h-2.5 w-2.5" />
+                            续跑
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={async () => {
+                              setBusyResumeId(rec.id);
+                              try {
+                                const res = await apiFetch<MobileOrgPatch & { message?: string }>(
+                                  '/api/mobile/org/quota-resumes/cancel',
+                                  { method: 'POST', body: JSON.stringify({ id: rec.id }) }
+                                );
+                                onOrgPatch(res);
+                                showToast(res.message || '已取消自动续跑');
+                              } finally {
+                                setBusyResumeId('');
+                              }
+                            }}
+                            className="rounded-lg border border-amber-300 bg-white px-2 py-1 text-[10.5px] font-medium text-amber-900 disabled:opacity-50"
+                          >
+                            取消
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
 
             {/* Floating Group Composer */}
             <form

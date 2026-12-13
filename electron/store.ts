@@ -383,6 +383,30 @@ export interface AppSettings {
   museDisplayMode: MuseDisplayMode;
 }
 
+export interface OrgPendingQuotaResume {
+  id: string;
+  groupId: string;
+  groupName: string;
+  memberId: string;
+  memberName: string;
+  cliId: string;
+  model?: string;
+  upstreamMemberId: string;
+  originalPrompt: string;
+  partialOutput?: string;
+  sharedFileIds?: string[];
+  roundId?: string;
+  cascadeBatchId?: string;
+  bucketLabel: string;
+  remainingPct?: number;
+  reason: string;
+  resumeAt: string;
+  retryCount: number;
+  status: 'waiting' | 'resuming' | 'resumed' | 'cancelled';
+  createdAt: string;
+  resumedAt?: string;
+}
+
 export interface FmcState {
   onboardingCompleted: boolean;
   lastSeenAppVersion?: string;
@@ -412,6 +436,7 @@ export interface FmcState {
   orgSharedFiles?: OrgSharedFile[];
   orgHabits?: OrgHabitRecord[];
   pendingMuseProposal?: OrgRosterProposal | null;
+  orgPendingQuotaResumes?: OrgPendingQuotaResume[];
 }
 
 function defaultState(): FmcState {

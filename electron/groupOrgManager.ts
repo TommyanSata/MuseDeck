@@ -4,6 +4,7 @@ import path from 'path';
 import { CliRunner, RunningTaskInfo } from './cliRunner';
 import { CLI_REGISTRY, DetectedCli, scanLocalClis } from './cliScanner';
 import { buildPortableHandoff } from './handoffBuilder';
+import { formatCountdownZh, QuotaManager } from './quotaManager';
 import { MdDocManager, SpaceManager } from './spaceManager';
 import {
   FmcStore,
@@ -15,6 +16,7 @@ import {
   OrgHabitRecord,
   OrgMember,
   OrgMemberStatus,
+  OrgPendingQuotaResume,
   OrgProposedMember,
   OrgRosterProposal,
   OrgSharedFile,
@@ -41,6 +43,8 @@ interface PendingTaskLink {
   groupId: string;
   memberId: string;
   upstreamMemberId: string;
+  originalPrompt: string;
+  sharedFileIds?: string[];
   roundId?: string;
   /** For Department Lead cascade child tasks */
   cascadeBatchId?: string;
@@ -48,6 +52,20 @@ interface PendingTaskLink {
   silentDmMirror?: boolean;
   /** Optional project group to also mirror changed files into */
   mirrorProjectGroupId?: string;
+}
+
+function formatResumeClockZh(iso: string): { full: string; short: string } {
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return { full: iso, short: iso };
+  const now = new Date();
+  const hhmm = dt.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+  const sameDay =
+    dt.getFullYear() === now.getFullYear() &&
+    dt.getMonth() === now.getMonth() &&
+    dt.getDate() === now.getDate();
+  if (sameDay) return { full: `今天 ${hhmm}`, short: hhmm };
+  const mmdd = `${dt.getMonth() + 1}/${dt.getDate()}`;
+  return { full: `${mmdd} ${hhmm}`, short: `${mmdd} ${hhmm}` };
 }
 
 interface ActiveRoundTracker {
@@ -106,18 +124,22 @@ export class GroupOrgManager {
   private readonly runner: CliRunner;
   private readonly spaceManager: SpaceManager;
   private readonly mdDocManager: MdDocManager;
+  private readonly quotaManager?: QuotaManager;
   private readonly onStateChanged: () => void;
   private readonly onWakeMuse?: (text: string) => Promise<void>;
 
   private readonly taskLinks = new Map<string, PendingTaskLink>();
   private readonly rounds = new Map<string, ActiveRoundTracker>();
   private readonly cascadeBatches = new Map<string, DepartmentCascadeBatch>();
+  private readonly resumingIds = new Set<string>();
+  private quotaResumeTimer: NodeJS.Timeout | null = null;
 
   constructor(params: {
     store: FmcStore;
     runner: CliRunner;
     spaceManager: SpaceManager;
     mdDocManager: MdDocManager;
+    quotaManager?: QuotaManager;
     onStateChanged: () => void;
     onWakeMuse?: (text: string) => Promise<void>;
   }) {
@@ -125,9 +147,34 @@ export class GroupOrgManager {
     this.runner = params.runner;
     this.spaceManager = params.spaceManager;
     this.mdDocManager = params.mdDocManager;
+    this.quotaManager = params.quotaManager;
     this.onStateChanged = params.onStateChanged;
     this.onWakeMuse = params.onWakeMuse;
     this.ensureSeeded();
+    this.startQuotaResumeWatcher();
+  }
+
+  stop(): void {
+    if (this.quotaResumeTimer) {
+      clearInterval(this.quotaResumeTimer);
+      this.quotaResumeTimer = null;
+    }
+  }
+
+  private startQuotaResumeWatcher(): void {
+    if (this.quotaResumeTimer) clearInterval(this.quotaResumeTimer);
+    this.quotaResumeTimer = setInterval(() => {
+      const now = Date.now();
+      const pending = (this.store.getState().orgPendingQuotaResumes || []).filter(
+        (r) => r.status === 'waiting' && new Date(r.resumeAt).getTime() <= now
+      );
+      for (const rec of pending) {
+        if (!this.resumingIds.has(rec.id)) {
+          void this.executePendingQuotaResume(rec.id, false);
+        }
+      }
+    }, 20_000);
+    this.quotaResumeTimer.unref?.();
   }
 
   /**
@@ -147,6 +194,7 @@ export class GroupOrgManager {
       if (!Array.isArray(s.orgMessages)) s.orgMessages = [];
       if (!Array.isArray(s.orgSharedFiles)) s.orgSharedFiles = [];
       if (!Array.isArray(s.orgHabits)) s.orgHabits = [];
+      if (!Array.isArray(s.orgPendingQuotaResumes)) s.orgPendingQuotaResumes = [];
 
       if (!s.orgMembers.some((m) => m.id === ORG_USER_ID)) {
         s.orgMembers.push({
@@ -353,7 +401,11 @@ export class GroupOrgManager {
       const m = (s.orgMembers || []).find((x) => x.id === memberId);
       if (m) {
         m.status = status;
-        m.currentTaskSummary = status === 'busy' ? summary : undefined;
+        if (summary !== undefined) {
+          m.currentTaskSummary = summary || undefined;
+        } else if (status !== 'busy') {
+          m.currentTaskSummary = undefined;
+        }
         m.updatedAt = new Date().toISOString();
       }
     });
@@ -1035,6 +1087,7 @@ export class GroupOrgManager {
     prompt: string;
     sharedFileIds?: string[];
     skipDispatchBubble?: boolean;
+    skipQuotaPrecheck?: boolean;
     roundId?: string;
     cascadeBatchId?: string;
   }): Promise<void> {
@@ -1115,6 +1168,29 @@ export class GroupOrgManager {
       }
     }
 
+    // Proactive pre-check: if this CLI is already known to be in runtime quota cooldown, report immediately & schedule resume!
+    const targetCliId = member.cliId || 'codex';
+    if (!params.skipQuotaPrecheck && this.quotaManager?.isRuntimeExhausted(targetCliId)) {
+      await this.handleMemberQuotaExhausted({
+        link: {
+          taskId: `precheck-${Date.now().toString(36)}`,
+          groupId: group.id,
+          memberId: member.id,
+          upstreamMemberId: upstream.id,
+          originalPrompt: params.prompt,
+          sharedFileIds: params.sharedFileIds,
+          roundId: params.roundId,
+          cascadeBatchId: params.cascadeBatchId
+        },
+        group,
+        member,
+        upstream,
+        reason: '当前 5h/周限额冷却中',
+        fallbackRetryAfterMs: undefined
+      });
+      return;
+    }
+
     // Step 4: Member acknowledges ("收到 @上游") & turns status dot RED (busy)
     const summaryText = params.prompt.replace(/\s+/g, ' ').slice(0, 60);
     this.setMemberStatus(member.id, 'busy', summaryText);
@@ -1151,7 +1227,7 @@ export class GroupOrgManager {
 
     const taskInfo = await this.runner.dispatch({
       projectId: group.projectId || 'proj-default',
-      agentId: member.cliId || 'codex',
+      agentId: targetCliId,
       prompt: fullPrompt,
       source: upstream.kind === 'muse' ? 'muse' : 'user',
       model: member.model || undefined,
@@ -1164,6 +1240,8 @@ export class GroupOrgManager {
       groupId: group.id,
       memberId: member.id,
       upstreamMemberId: upstream.id,
+      originalPrompt: params.prompt,
+      sharedFileIds: params.sharedFileIds,
       roundId: params.roundId,
       cascadeBatchId: params.cascadeBatchId
     });
@@ -1239,6 +1317,22 @@ export class GroupOrgManager {
       }
       s.orgSharedFiles = files.slice(0, 400);
     });
+
+    // Proactive Quota-Exhausted Closed Loop:
+    // CLI reports "@Muse总管 我的限额用完了" -> Muse reads live 5h/weekly reset time -> schedules auto-resume!
+    if (task.quotaExhausted) {
+      void this.handleMemberQuotaExhausted({
+        link,
+        task,
+        group,
+        member,
+        upstream,
+        addedIds,
+        reason: task.quotaReason || '额度或限流已耗尽',
+        fallbackRetryAfterMs: task.quotaRetryAfterMs
+      });
+      return;
+    }
 
     // Flip member status dot back to GREEN (idle) or error
     this.setMemberStatus(member.id, task.status === 'error' ? 'error' : 'idle');
@@ -1335,6 +1429,271 @@ export class GroupOrgManager {
         }
       }
     }
+  }
+
+  private async handleMemberQuotaExhausted(params: {
+    link: PendingTaskLink;
+    task?: RunningTaskInfo;
+    group: OrgChatGroup;
+    member: OrgMember;
+    upstream: OrgMember;
+    addedIds?: string[];
+    reason: string;
+    fallbackRetryAfterMs?: number;
+  }): Promise<void> {
+    const { link, task, group, member, upstream, addedIds, reason, fallbackRetryAfterMs } = params;
+    const muse = this.getMember(ORG_MUSE_ID);
+    const cliId = member.cliId || task?.agentId || 'codex';
+    const memberDisp = formatOrgMemberName(member);
+    const museDisp = muse ? formatOrgMemberName(muse) : 'Muse总管';
+
+    // 1. CLI Member posts explicit @Muse总管 quota-exhausted alert in the group chat!
+    const mentions: Array<{ memberId: string; displayName: string }> = [];
+    if (muse) mentions.push({ memberId: muse.id, displayName: museDisp });
+    if (upstream.id !== ORG_MUSE_ID) {
+      mentions.push({ memberId: upstream.id, displayName: formatOrgMemberName(upstream) });
+    }
+    this.appendMessage({
+      groupId: group.id,
+      sender: member,
+      kind: 'report',
+      content: `@${museDisp} 我的限额已用完（${reason}），当前任务被迫暂停，待额度恢复后请再安排我继续执行。`,
+      mentions,
+      taskId: task?.taskId,
+      sharedFileIds: addedIds && addedIds.length > 0 ? addedIds : undefined
+    });
+
+    // 2. Muse proactively reads live official 5h / weekly quota & exact recovery timestamp!
+    let resetAt: string;
+    let waitMs: number;
+    let bucketLabel = `${cliId} 5h 限额`;
+    let remainingPct: number | undefined;
+    if (this.quotaManager) {
+      const est = await this.quotaManager.getRecoveryEstimate(cliId, member.model, fallbackRetryAfterMs);
+      resetAt = est.resetAt;
+      waitMs = est.waitMs;
+      bucketLabel = est.bucketLabel;
+      remainingPct = est.remainingPct;
+      this.quotaManager.markRuntimeExhausted(cliId, reason, waitMs);
+    } else {
+      waitMs = Math.max(60_000, fallbackRetryAfterMs || 30 * 60_000);
+      resetAt = new Date(Date.now() + waitMs).toISOString();
+    }
+
+    const clock = formatResumeClockZh(resetAt);
+    const countdown = formatCountdownZh(waitMs);
+    const nowIso = new Date().toISOString();
+    const partialOut = (task?.output || '').trim().slice(-1500) || undefined;
+
+    // 3. Persist auto-resume schedule so even across app restarts Muse remembers to resume!
+    const record: OrgPendingQuotaResume = {
+      id: `qres-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
+      groupId: group.id,
+      groupName: group.name,
+      memberId: member.id,
+      memberName: memberDisp,
+      cliId,
+      model: member.model || undefined,
+      upstreamMemberId: upstream.id,
+      originalPrompt: link.originalPrompt,
+      partialOutput: partialOut,
+      sharedFileIds: link.sharedFileIds,
+      roundId: link.roundId,
+      cascadeBatchId: link.cascadeBatchId,
+      reason,
+      bucketLabel,
+      remainingPct,
+      resumeAt: resetAt,
+      createdAt: nowIso,
+      status: 'waiting',
+      retryCount: 0
+    };
+
+    this.store.update((s) => {
+      const list = (s.orgPendingQuotaResumes || []).filter(
+        (r) => !(r.status === 'waiting' && r.groupId === group.id && r.memberId === member.id && r.originalPrompt === link.originalPrompt)
+      );
+      s.orgPendingQuotaResumes = [record, ...list].slice(0, 60);
+    });
+
+    // Update member subtitle to clearly show scheduled resume time while freeing busy red dot
+    this.setMemberStatus(member.id, 'idle', `⏳ 等额度恢复 · ${clock.short} 自动续跑`);
+
+    // 4. Muse总管 replies in group tagging @member with exact recovery time & auto-resume promise!
+    if (muse) {
+      const remPart = remainingPct !== undefined ? `（当前剩余 ${remainingPct}%）` : '';
+      this.appendMessage({
+        groupId: group.id,
+        sender: muse,
+        kind: 'chat',
+        content: `@${memberDisp} 收到！我已实时读取官方限额【${bucketLabel}】${remPart}，预计将于 **${clock.full}**（约 ${countdown} 后）恢复。\n\n我已记入自动续跑日程，到点后会自动核验额度余量并再次 @你 接续完成剩余任务，无需人工值守（也可在输入框上方点击「立即续跑」或「取消」）。`,
+        mentions: [{ memberId: member.id, displayName: memberDisp }]
+      });
+    }
+
+    // 5. Notify cloud Muse secretary when autonomous thinking is enabled
+    if (this.onWakeMuse && this.store.getState().workflow.autonomousThinkingEnabled !== false) {
+      void this.onWakeMuse(
+        `【群聊限额自动续跑已排程】项目群「${group.name}」成员 ${memberDisp} 因「${reason}」额度耗尽并已向你报备。系统已实时读取【${bucketLabel}】将于 ${clock.full}（约 ${countdown} 后）恢复，并已自动排程到点核验并续跑（scheduleId=${record.id}）。`
+      );
+    }
+  }
+
+  /**
+   * Lists scheduled / historical group quota-resume records.
+   */
+  listPendingQuotaResumes(groupId?: string): OrgPendingQuotaResume[] {
+    const all = this.store.getState().orgPendingQuotaResumes || [];
+    return groupId ? all.filter((r) => r.groupId === groupId) : all;
+  }
+
+  /**
+   * Automatically (on timer) or manually (user clicks "立即续跑") verifies quota recovery & resumes the interrupted group task!
+   */
+  async executePendingQuotaResume(
+    resumeId: string,
+    forceNow = false
+  ): Promise<{ ok: boolean; message: string; record?: OrgPendingQuotaResume }> {
+    if (this.resumingIds.has(resumeId)) {
+      return { ok: false, message: '该续跑任务正在执行中' };
+    }
+    const rec = (this.store.getState().orgPendingQuotaResumes || []).find((r) => r.id === resumeId);
+    if (!rec || rec.status !== 'waiting') {
+      return { ok: false, message: '未找到待续跑日程' };
+    }
+
+    const group = this.getGroup(rec.groupId);
+    const member = this.getMember(rec.memberId);
+    const muse = this.getMember(ORG_MUSE_ID);
+    if (!group || !member) {
+      this.store.update((s) => {
+        const hit = (s.orgPendingQuotaResumes || []).find((r) => r.id === resumeId);
+        if (hit) hit.status = 'cancelled';
+      });
+      this.onStateChanged();
+      return { ok: false, message: '关联群聊或成员已不存在，已取消日程' };
+    }
+
+    this.resumingIds.add(resumeId);
+    try {
+      const memberDisp = formatOrgMemberName(member);
+
+      // Verify live official quota when triggered by scheduled timer (skip when user forces "立即续跑")
+      if (!forceNow && this.quotaManager) {
+        this.quotaManager.clearRuntimeExhausted(rec.cliId);
+        const est = await this.quotaManager.getRecoveryEstimate(rec.cliId, member.model);
+        const snap = est.snapshot;
+        const stillZero =
+          (est.remainingPct !== undefined && est.remainingPct <= 0) ||
+          snap.health === 'exhausted';
+        if (stillZero && (rec.retryCount || 0) < 3) {
+          const nextResumeMs = Math.max(Date.now() + 2 * 60_000, new Date(est.resetAt).getTime());
+          const nextResumeIso = new Date(nextResumeMs).toISOString();
+          const nextClock = formatResumeClockZh(nextResumeIso);
+          this.store.update((s) => {
+            const hit = (s.orgPendingQuotaResumes || []).find((r) => r.id === resumeId);
+            if (hit) {
+              hit.resumeAt = nextResumeIso;
+              hit.remainingPct = est.remainingPct;
+              hit.retryCount = (hit.retryCount || 0) + 1;
+            }
+          });
+          this.setMemberStatus(member.id, 'idle', `⏳ 额度未刷新 · ${nextClock.short} 重试`);
+          if (muse) {
+            this.appendMessage({
+              groupId: group.id,
+              sender: muse,
+              kind: 'chat',
+              content: `@${memberDisp} 刚到点核验官方限额【${est.bucketLabel}】暂未完全刷新，已顺延至 **${nextClock.full}** 再次自动核验续跑。`,
+              mentions: [{ memberId: member.id, displayName: memberDisp }]
+            });
+          }
+          return { ok: false, message: `官方额度尚未刷新，已顺延至 ${nextClock.full}` };
+        }
+      }
+
+      // Quota recovered (or forced immediately)! Mark resumed & re-dispatch cleanly!
+      const nowIso = new Date().toISOString();
+      this.quotaManager?.clearRuntimeExhausted(rec.cliId);
+      let updatedRec: OrgPendingQuotaResume | undefined;
+      this.store.update((s) => {
+        const hit = (s.orgPendingQuotaResumes || []).find((r) => r.id === resumeId);
+        if (hit) {
+          hit.status = 'resumed';
+          hit.resumedAt = nowIso;
+          updatedRec = { ...hit };
+        }
+      });
+      this.onStateChanged();
+
+      if (muse) {
+        this.appendMessage({
+          groupId: group.id,
+          sender: muse,
+          kind: 'dispatch',
+          content: `@${memberDisp} ${forceNow ? '老板已触发提前续跑' : `官方限额【${rec.bucketLabel || rec.cliId}】已恢复`}！请立即接续此前暂停的任务并交付完整结果：\n\n${rec.originalPrompt}`,
+          mentions: [{ memberId: member.id, displayName: memberDisp }],
+          sharedFileIds: rec.sharedFileIds
+        });
+      }
+
+      const continuationPrompt = [
+        `[Muse总管 · 额度恢复自动续跑通知]`,
+        `此前该任务因「${rec.reason}」被迫暂停，现额度已恢复，请直接在当前工作区检查已有进度并继续完成全部要求（不要重复已完成部分）：`,
+        rec.partialOutput ? `\n【上次中断前末尾输出片段】\n${rec.partialOutput.slice(-1000)}\n` : '',
+        `【原始任务要求】\n${rec.originalPrompt}`
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      await this.dispatchToMember({
+        groupId: group.id,
+        memberId: member.id,
+        upstreamMemberId: rec.upstreamMemberId || ORG_MUSE_ID,
+        prompt: continuationPrompt,
+        sharedFileIds: rec.sharedFileIds,
+        skipDispatchBubble: true,
+        skipQuotaPrecheck: true,
+        roundId: rec.roundId,
+        cascadeBatchId: rec.cascadeBatchId
+      });
+
+      return { ok: true, message: `已通知 ${memberDisp} 继续执行任务`, record: updatedRec };
+    } finally {
+      this.resumingIds.delete(resumeId);
+    }
+  }
+
+  /**
+   * Cancels a scheduled group quota-resume record.
+   */
+  cancelQuotaResume(resumeId: string): { ok: boolean; message: string } {
+    const rec = (this.store.getState().orgPendingQuotaResumes || []).find((r) => r.id === resumeId);
+    if (!rec || rec.status !== 'waiting') {
+      return { ok: false, message: '未找到待取消的续跑日程' };
+    }
+    this.store.update((s) => {
+      const hit = (s.orgPendingQuotaResumes || []).find((r) => r.id === resumeId);
+      if (hit) hit.status = 'cancelled';
+    });
+    const stillWaitingForMember = (this.store.getState().orgPendingQuotaResumes || []).some(
+      (r) => r.status === 'waiting' && r.memberId === rec.memberId
+    );
+    if (!stillWaitingForMember) {
+      this.setMemberStatus(rec.memberId, 'idle', '');
+    }
+    const boss = this.getMember(ORG_USER_ID);
+    if (boss && this.getGroup(rec.groupId)) {
+      this.appendMessage({
+        groupId: rec.groupId,
+        sender: boss,
+        kind: 'system',
+        content: `已取消 ${rec.memberName} 的限额自动续跑日程`
+      });
+    } else {
+      this.onStateChanged();
+    }
+    return { ok: true, message: '已取消自动续跑日程' };
   }
 
   private async finalizeDepartmentBatch(batch: DepartmentCascadeBatch): Promise<void> {
@@ -1760,6 +2119,7 @@ export class GroupOrgManager {
       groupId: dmGroup.id,
       memberId: member.id,
       upstreamMemberId: ORG_USER_ID,
+      originalPrompt: text,
       silentDmMirror: true,
       mirrorProjectGroupId: sourceGroup?.kind === 'project' ? sourceGroup.id : undefined
     });

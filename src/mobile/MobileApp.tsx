@@ -45,6 +45,7 @@ import {
 } from '../types';
 import { parseInlineAndMultilineOptions } from '../components/OrgAvatar';
 import { PodcastPlayerCard } from '../components/PodcastPlayerCard';
+import { QuotaMeterPills } from '../components/QuotaMeterPills';
 import { MobileOrgView } from './MobileOrgView';
 import { MobileRosterCard } from './MobileRosterCard';
 import {
@@ -330,6 +331,8 @@ export const MobileApp: React.FC = () => {
       orgDepartments: [],
       orgMessages: [],
       orgSharedFiles: [],
+      orgPendingQuotaResumes: [],
+      cliQuotas: {},
       pendingMuseProposal: null,
       orgDecisionMode: 'smart',
       autonomousThinkingEnabled: true,
@@ -341,6 +344,7 @@ export const MobileApp: React.FC = () => {
 
   const [draft, setDraft] = useState<string>(() => localStorage.getItem(STORAGE_DRAFT_KEY) || '');
   const [sending, setSending] = useState(false);
+  const [refreshingQuotas, setRefreshingQuotas] = useState(false);
   const [capturingSpace, setCapturingSpace] = useState(false);
   const [activeSpace, setActiveSpace] = useState<MobileSpaceItem | null>(null);
   const [activeDoc, setActiveDoc] = useState<{
@@ -418,6 +422,10 @@ export const MobileApp: React.FC = () => {
           ...(patch.orgDepartments !== undefined ? { orgDepartments: patch.orgDepartments } : {}),
           ...(patch.orgMessages !== undefined ? { orgMessages: patch.orgMessages } : {}),
           ...(patch.orgSharedFiles !== undefined ? { orgSharedFiles: patch.orgSharedFiles } : {}),
+          ...(patch.orgPendingQuotaResumes !== undefined
+            ? { orgPendingQuotaResumes: patch.orgPendingQuotaResumes }
+            : {}),
+          ...(patch.cliQuotas !== undefined ? { cliQuotas: patch.cliQuotas } : {}),
           ...(patch.pendingMuseProposal !== undefined ? { pendingMuseProposal: patch.pendingMuseProposal } : {}),
           ...(patch.orgDecisionMode !== undefined ? { orgDecisionMode: patch.orgDecisionMode } : {}),
           ...(patch.autonomousThinkingEnabled !== undefined
@@ -732,6 +740,10 @@ export const MobileApp: React.FC = () => {
               ...(patch.orgDepartments !== undefined ? { orgDepartments: patch.orgDepartments } : {}),
               ...(patch.orgMessages !== undefined ? { orgMessages: patch.orgMessages } : {}),
               ...(patch.orgSharedFiles !== undefined ? { orgSharedFiles: patch.orgSharedFiles } : {}),
+              ...(patch.orgPendingQuotaResumes !== undefined
+                ? { orgPendingQuotaResumes: patch.orgPendingQuotaResumes }
+                : {}),
+              ...(patch.cliQuotas !== undefined ? { cliQuotas: patch.cliQuotas } : {}),
               ...(patch.pendingMuseProposal !== undefined ? { pendingMuseProposal: patch.pendingMuseProposal } : {}),
               ...(patch.orgDecisionMode !== undefined ? { orgDecisionMode: patch.orgDecisionMode } : {}),
               ...(patch.autonomousThinkingEnabled !== undefined
@@ -1330,6 +1342,7 @@ export const MobileApp: React.FC = () => {
           orgDepartments={data.orgDepartments || []}
           orgMessages={data.orgMessages || []}
           orgSharedFiles={data.orgSharedFiles || []}
+          orgPendingQuotaResumes={data.orgPendingQuotaResumes || []}
           orgDecisionMode={data.orgDecisionMode || 'smart'}
           recentCliMessages={data.recentCliMessages || []}
           availableClis={data.availableClis || []}
@@ -2302,6 +2315,75 @@ export const MobileApp: React.FC = () => {
               </div>
             </section>
           )}
+
+          {/* Live CLI 5h & Weekly Quota Radar (Antigravity + Codex) */}
+          <section className="rounded-2xl border border-[#e5e7ee] bg-white p-4 shadow-card">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[14px] font-semibold text-[#0f172a]">
+                <Terminal className="h-4 w-4 text-emerald-600" />
+                CLI 实时限额雷达 (5h / 周限)
+              </div>
+              <button
+                type="button"
+                disabled={refreshingQuotas}
+                onClick={async () => {
+                  setRefreshingQuotas(true);
+                  try {
+                    const res = await apiFetch<{
+                      cliQuotas?: Record<string, import('../types').CliQuotaSnapshot>;
+                      orgPendingQuotaResumes?: import('../types').OrgPendingQuotaResume[];
+                    }>('/api/mobile/quotas/refresh', { method: 'POST', body: JSON.stringify({}) });
+                    if (res.cliQuotas) {
+                      applyOrgPatch({
+                        cliQuotas: res.cliQuotas,
+                        ...(res.orgPendingQuotaResumes !== undefined
+                          ? { orgPendingQuotaResumes: res.orgPendingQuotaResumes }
+                          : {})
+                      });
+                      showToast('已刷新 Antigravity / Codex 实时额度');
+                    }
+                  } finally {
+                    setRefreshingQuotas(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1 rounded-xl border border-[#e2e5ec] bg-[#f8f9fb] px-2.5 py-1 text-[11.5px] font-medium text-[#334155] active:bg-[#eef0f5] disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3 w-3 ${refreshingQuotas ? 'animate-spin' : ''}`} />
+                {refreshingQuotas ? '读取中' : '刷新额度'}
+              </button>
+            </div>
+            {(() => {
+              const entries = Object.values(data.cliQuotas || {}).filter(
+                (q) =>
+                  (q.buckets && q.buckets.length > 0) ||
+                  q.window5hRemainingPct !== undefined ||
+                  q.window7dRemainingPct !== undefined ||
+                  Boolean(q.balanceText)
+              );
+              if (entries.length === 0) {
+                return (
+                  <p className="mt-2 text-[12px] text-[#64748b]">
+                    点击右上角「刷新额度」实时读取本机 Antigravity (`agy usage`) 与 Codex (`app-server`) 的 5h 与周限余量；群聊成员额度耗尽时 Muse 将自动排程恢复后续跑。
+                  </p>
+                );
+              }
+              return (
+                <div className="mt-3 space-y-3">
+                  {entries.map((q) => (
+                    <div key={q.cliId} className="rounded-xl border border-[#eef0f4] bg-[#fafbfc] p-2.5">
+                      <div className="flex items-center justify-between text-[12px]">
+                        <span className="font-semibold text-[#0f172a] capitalize">
+                          {q.cliId === 'antigravity' ? 'Antigravity CLI' : q.cliId === 'codex' ? 'Codex CLI' : q.cliId}
+                        </span>
+                        <span className="text-[10.5px] text-[#64748b]">{q.source}</span>
+                      </div>
+                      <QuotaMeterPills quota={q} compact />
+                    </div>
+                  ))}
+                </div>
+              );
+            })()}
+          </section>
 
           {/* Team Decision Mode Switcher */}
           <section className="rounded-2xl border border-[#e5e7ee] bg-white p-4 shadow-card">
