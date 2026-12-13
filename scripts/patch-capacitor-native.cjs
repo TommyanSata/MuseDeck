@@ -113,6 +113,31 @@ public class MainActivity extends BridgeActivity {
     let gradle = fs.readFileSync(gradlePath, 'utf-8');
     gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${versionCode}`);
     gradle = gradle.replace(/versionName\s+"[^"]+"/, `versionName "${version}"`);
+
+    const hasReleaseSigning = Boolean(
+      process.env.ANDROID_KEYSTORE_PATH &&
+        process.env.ANDROID_KEYSTORE_PASS &&
+        process.env.ANDROID_KEY_ALIAS &&
+        process.env.ANDROID_KEY_PASS
+    );
+    if (hasReleaseSigning) {
+      if (!gradle.includes('signingConfigs {')) {
+        const signingBlock = `    signingConfigs {\n        release {\n            storeFile file(System.getenv("ANDROID_KEYSTORE_PATH"))\n            storePassword System.getenv("ANDROID_KEYSTORE_PASS")\n            keyAlias System.getenv("ANDROID_KEY_ALIAS")\n            keyPassword System.getenv("ANDROID_KEY_PASS")\n        }\n    }\n    buildTypes {`;
+        if (!/buildTypes\s*\{/.test(gradle)) {
+          throw new Error('[patch-capacitor-native] Could not locate buildTypes block in android/app/build.gradle');
+        }
+        gradle = gradle.replace(/buildTypes\s*\{/, signingBlock);
+      }
+      if (!gradle.includes('signingConfig signingConfigs.release')) {
+        const releaseRe = /(buildTypes\s*\{[\s\S]*?release\s*\{)/;
+        if (!releaseRe.test(gradle)) {
+          throw new Error('[patch-capacitor-native] Could not locate release buildType in android/app/build.gradle');
+        }
+        gradle = gradle.replace(releaseRe, `$1\n            signingConfig signingConfigs.release`);
+      }
+      console.log('[patch-capacitor-native] Configured permanent Android Release signingConfig from env');
+    }
+
     fs.writeFileSync(gradlePath, gradle, 'utf-8');
     console.log(`[patch-capacitor-native] Updated Android versionName=${version} (code=${versionCode})`);
   }

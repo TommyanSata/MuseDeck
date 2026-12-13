@@ -171,6 +171,12 @@ export interface FmcApi {
     projectName?: string;
     resolution?: string;
   }) => Promise<FmcState>;
+  readResearchNote: (id: string) => Promise<{
+    ok: boolean;
+    note?: import('./types').ResearchNoteItem;
+    content?: string;
+    message?: string;
+  }>;
   deleteResearchNote: (id: string) => Promise<FmcState>;
   getMuseExtensionStatus: () => Promise<import('./types').MuseExtensionStatus>;
   launchMuseExtensionHost: (openStore?: boolean) => Promise<{
@@ -208,12 +214,13 @@ export interface FmcApi {
   goBackEmbeddedView: (target: 'muse') => Promise<boolean>;
 
   listSpaces: () => Promise<import('./types').PublishedSpaceItem[]>;
-  captureMuseSpace: () => Promise<{
+  captureMuseSpace: (opts?: { domId?: string; title?: string; pinToSidebar?: boolean }) => Promise<{
     ok: boolean;
     space?: import('./types').PublishedSpaceItem;
     publicUrl?: string;
     message: string;
   }>;
+  setSpacePinned: (spaceId: string, pinned: boolean) => Promise<import('./types').PublishedSpaceItem[]>;
   importHtmlSpace: () => Promise<{
     ok: boolean;
     space?: import('./types').PublishedSpaceItem;
@@ -225,6 +232,13 @@ export interface FmcApi {
 
   listMdDocs: () => Promise<import('./types').PublishedMdDocItem[]>;
   readMdDoc: (docId: string) => Promise<{ ok: boolean; doc?: import('./types').PublishedMdDocItem; content?: string }>;
+  captureMuseMd: (opts?: { domId?: string; title?: string; pinToSidebar?: boolean }) => Promise<{
+    ok: boolean;
+    doc?: import('./types').PublishedMdDocItem;
+    content?: string;
+    message: string;
+  }>;
+  setMdDocPinned: (docId: string, pinned: boolean) => Promise<import('./types').PublishedMdDocItem[]>;
   importMdDoc: () => Promise<{
     ok: boolean;
     doc?: import('./types').PublishedMdDocItem;
@@ -239,11 +253,13 @@ export interface FmcApi {
     title?: string;
     coverUrl?: string;
     durationText?: string;
+    pinToSidebar?: boolean;
   }) => Promise<{
     ok: boolean;
     podcast?: import('./types').PublishedPodcastItem;
     message: string;
   }>;
+  setPodcastPinned: (podcastId: string, pinned: boolean) => Promise<import('./types').PublishedPodcastItem[]>;
   importAudioPodcast: () => Promise<{
     ok: boolean;
     podcast?: import('./types').PublishedPodcastItem;

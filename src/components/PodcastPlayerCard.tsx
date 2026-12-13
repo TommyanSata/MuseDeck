@@ -4,7 +4,10 @@ import {
   Globe,
   Headphones,
   Loader2,
+  Maximize2,
   Pause,
+  Pin,
+  PinOff,
   Play,
   Volume2,
   VolumeX
@@ -17,6 +20,12 @@ export interface PodcastPlayerCardProps {
   coverUrl?: string;
   audioUrl?: string;
   compact?: boolean;
+  /** Whether this podcast is currently pinned to the right sidebar (only shown when onTogglePin is provided) */
+  pinnedToSidebar?: boolean;
+  /** Toggle right-sidebar pinning */
+  onTogglePin?: () => Promise<void> | void;
+  /** Optional open enlarged podcast player modal */
+  onExpandModal?: () => void;
   /** Called when audioUrl is not yet resolved and user clicks Play (triggers silent capture from Muse) */
   onCaptureAudio?: () => Promise<{ ok: boolean; audioUrl?: string; coverUrl?: string; message?: string }>;
   /** Optional download / save to disk callback (desktop) */
@@ -94,6 +103,9 @@ export const PodcastPlayerCard: React.FC<PodcastPlayerCardProps> = ({
   coverUrl,
   audioUrl,
   compact = false,
+  pinnedToSidebar,
+  onTogglePin,
+  onExpandModal,
   onCaptureAudio,
   onSaveToDisk,
   onOpenInMuse
@@ -223,7 +235,7 @@ export const PodcastPlayerCard: React.FC<PodcastPlayerCardProps> = ({
     }
 
     if (!urlToPlay) {
-      setErrorTip('暂未获取到音频地址，可点右上角前往网页视图播放一次以自动收录');
+      setErrorTip('暂未捕获到音频流，请稍后再试一次');
       return;
     }
 
@@ -258,7 +270,7 @@ export const PodcastPlayerCard: React.FC<PodcastPlayerCardProps> = ({
           // fall through
         }
       }
-      setErrorTip('音频加载受阻，请重试或切至网页视图触发收录');
+      setErrorTip('音频加载受阻，请点播放键重试一次');
     } finally {
       setLoading(false);
     }
@@ -349,6 +361,40 @@ export const PodcastPlayerCard: React.FC<PodcastPlayerCardProps> = ({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          {onTogglePin && resolvedUrl && (
+            <button
+              type="button"
+              onClick={() => void onTogglePin()}
+              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[10.5px] font-medium transition-colors ${
+                pinnedToSidebar !== false
+                  ? 'bg-violet-100 text-violet-700 hover:bg-violet-200/70'
+                  : 'border border-[#e4e4e7] bg-white text-[#52525b] hover:bg-[#fafafa] hover:text-[#111827]'
+              }`}
+              title={pinnedToSidebar !== false ? '已常驻右侧播客栏，点击取消常驻' : '加入右侧播客栏常驻'}
+            >
+              {pinnedToSidebar !== false ? (
+                <>
+                  <PinOff className="h-3 w-3" />
+                  <span>已常驻</span>
+                </>
+              ) : (
+                <>
+                  <Pin className="h-3 w-3" />
+                  <span>常驻右侧</span>
+                </>
+              )}
+            </button>
+          )}
+          {onExpandModal && resolvedUrl && (
+            <button
+              type="button"
+              onClick={onExpandModal}
+              className="rounded-lg p-1.5 text-[#71717a] transition-colors hover:bg-white/80 hover:text-[#111827]"
+              title="大窗播放"
+            >
+              <Maximize2 className="h-3.5 w-3.5" />
+            </button>
+          )}
           {onSaveToDisk && resolvedUrl && (
             <button
               type="button"

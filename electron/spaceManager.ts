@@ -12,6 +12,7 @@ export interface PublishedSpace {
   htmlPath: string;
   previewPngPath?: string;
   pdfPath?: string;
+  pinnedToSidebar?: boolean;
   createdAt: string;
 }
 
@@ -158,6 +159,7 @@ ${trimmed}
     html: string;
     summary?: string;
     projectId?: string;
+    pinnedToSidebar?: boolean;
   }): Promise<PublishedSpace> {
     const id = `sp-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
     const key = crypto.randomBytes(6).toString('hex');
@@ -182,6 +184,7 @@ ${trimmed}
       summary: (input.summary || '').trim() || undefined,
       projectId: input.projectId,
       htmlPath,
+      pinnedToSidebar: input.pinnedToSidebar,
       createdAt: new Date().toISOString()
     };
 
@@ -201,7 +204,7 @@ ${trimmed}
 
   async publishFromFile(
     filePath: string,
-    opts?: { title?: string; summary?: string; projectId?: string }
+    opts?: { title?: string; summary?: string; projectId?: string; pinnedToSidebar?: boolean }
   ): Promise<PublishedSpace> {
     const html = fs.readFileSync(filePath, 'utf8');
     const fallbackTitle = path.basename(filePath, path.extname(filePath));
@@ -209,7 +212,8 @@ ${trimmed}
       title: opts?.title || fallbackTitle,
       html,
       summary: opts?.summary,
-      projectId: opts?.projectId
+      projectId: opts?.projectId,
+      pinnedToSidebar: opts?.pinnedToSidebar
     });
   }
 
@@ -288,6 +292,14 @@ ${trimmed}
     }
   }
 
+  setPinned(id: string, pinned: boolean): PublishedSpace | null {
+    const target = this.getSpace(id);
+    if (!target) return null;
+    target.pinnedToSidebar = pinned;
+    this.saveIndex();
+    return target;
+  }
+
   deleteSpace(id: string): boolean {
     const target = this.getSpace(id);
     if (!target) return false;
@@ -309,7 +321,8 @@ export interface PublishedMdDoc {
   excerpt: string;
   mdPath: string;
   projectId?: string;
-  source?: 'muse_api' | 'muse_download' | 'research' | 'import';
+  source?: 'muse_api' | 'muse_download' | 'muse_capture' | 'research' | 'import';
+  pinnedToSidebar?: boolean;
   createdAt: string;
 }
 
@@ -390,6 +403,7 @@ export class MdDocManager {
     projectId?: string;
     source?: PublishedMdDoc['source'];
     existingFilePath?: string;
+    pinnedToSidebar?: boolean;
   }): PublishedMdDoc {
     const content = (input.content || '').trim();
     const { title, excerpt } = this.deriveTitleAndExcerpt(content, input.title);
@@ -412,6 +426,7 @@ export class MdDocManager {
       mdPath,
       projectId: input.projectId,
       source: input.source || 'muse_api',
+      pinnedToSidebar: input.pinnedToSidebar,
       createdAt: new Date().toISOString()
     };
 
@@ -426,7 +441,13 @@ export class MdDocManager {
 
   publishFromFile(
     filePath: string,
-    opts?: { title?: string; summary?: string; projectId?: string; source?: PublishedMdDoc['source'] }
+    opts?: {
+      title?: string;
+      summary?: string;
+      projectId?: string;
+      source?: PublishedMdDoc['source'];
+      pinnedToSidebar?: boolean;
+    }
   ): PublishedMdDoc {
     const content = fs.readFileSync(filePath, 'utf8');
     const rawBase = path.basename(filePath, path.extname(filePath)).replace(/^\d{10,14}-/, '');
@@ -435,8 +456,17 @@ export class MdDocManager {
       content,
       summary: opts?.summary,
       projectId: opts?.projectId,
-      source: opts?.source || 'import'
+      source: opts?.source || 'import',
+      pinnedToSidebar: opts?.pinnedToSidebar
     });
+  }
+
+  setPinned(id: string, pinned: boolean): PublishedMdDoc | null {
+    const target = this.getDoc(id);
+    if (!target) return null;
+    target.pinnedToSidebar = pinned;
+    this.saveIndex();
+    return target;
   }
 
   deleteDoc(id: string): boolean {
@@ -469,6 +499,7 @@ export interface PublishedPodcast {
   sourceUrl?: string;
   projectId?: string;
   source?: 'muse_capture' | 'muse_download' | 'muse_api' | 'import';
+  pinnedToSidebar?: boolean;
   createdAt: string;
 }
 
@@ -591,6 +622,7 @@ export class PodcastManager {
     sourceUrl?: string;
     projectId?: string;
     source?: PublishedPodcast['source'];
+    pinnedToSidebar?: boolean;
   }): PublishedPodcast {
     const cleanSourceUrl = (input.sourceUrl || '').trim() || undefined;
     const cleanTitle = (input.title || '').trim().slice(0, 100) || 'Muse 音频播客';
@@ -639,6 +671,7 @@ export class PodcastManager {
       sourceUrl: cleanSourceUrl,
       projectId: input.projectId,
       source: input.source || 'muse_capture',
+      pinnedToSidebar: input.pinnedToSidebar,
       createdAt: new Date().toISOString()
     };
 
@@ -659,6 +692,7 @@ export class PodcastManager {
       durationText?: string;
       projectId?: string;
       source?: PublishedPodcast['source'];
+      pinnedToSidebar?: boolean;
     }
   ): PublishedPodcast {
     const buffer = fs.readFileSync(filePath);
@@ -672,8 +706,17 @@ export class PodcastManager {
       buffer,
       mimeType,
       projectId: opts?.projectId,
-      source: opts?.source || 'import'
+      source: opts?.source || 'import',
+      pinnedToSidebar: opts?.pinnedToSidebar
     });
+  }
+
+  setPinned(id: string, pinned: boolean): PublishedPodcast | null {
+    const target = this.getPodcast(id);
+    if (!target) return null;
+    target.pinnedToSidebar = pinned;
+    this.saveIndex();
+    return target;
   }
 
   deletePodcast(id: string): boolean {

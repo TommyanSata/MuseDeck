@@ -26,6 +26,7 @@ export interface MobileSpaceItem {
   title: string;
   summary?: string;
   projectId?: string;
+  pinnedToSidebar?: boolean;
   createdAt: string;
   relativeUrl: string;
   previewUrl?: string;
@@ -41,6 +42,7 @@ export interface MobilePodcastItem {
   durationSec?: number;
   mimeType?: string;
   projectId?: string;
+  pinnedToSidebar?: boolean;
   createdAt: string;
   relativeUrl: string;
   coverUrl?: string;

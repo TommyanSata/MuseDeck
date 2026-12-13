@@ -435,7 +435,10 @@ let readMuseMessagesBridge:
   | null = null;
 let sendMuseChatBridge: ((text: string) => Promise<{ ok: boolean; message: string }>) | null = null;
 let captureMuseSpaceBridge:
-  | (() => Promise<{ ok: boolean; space?: unknown; publicUrl?: string; message: string }>)
+  | ((opts?: { domId?: string; title?: string; pinToSidebar?: boolean }) => Promise<{ ok: boolean; space?: unknown; publicUrl?: string; message: string }>)
+  | null = null;
+let captureMuseMdBridge:
+  | ((opts?: { domId?: string; title?: string; pinToSidebar?: boolean }) => Promise<{ ok: boolean; doc?: unknown; content?: string; message: string }>)
   | null = null;
 let captureMusePodcastBridge:
   | ((opts?: {
@@ -443,8 +446,11 @@ let captureMusePodcastBridge:
       title?: string;
       coverUrl?: string;
       durationText?: string;
+      pinToSidebar?: boolean;
     }) => Promise<{ ok: boolean; podcast?: unknown; message: string }>)
   | null = null;
+const pendingMdDownloadWaiters: Array<(doc: import('./spaceManager').PublishedMdDoc) => void> = [];
+const pendingSpaceDownloadWaiters: Array<(sp: import('./spaceManager').PublishedSpace) => void> = [];
 let clickMuseActionBridge:
   | ((actionId: string) => Promise<{ ok: boolean; message: string }>)
   | null = null;
@@ -733,6 +739,7 @@ async function archiveMusePodcastFromUrl(params: {
   durationText?: string;
   coverUrl?: string;
   mimeType?: string;
+  pinnedToSidebar?: boolean;
 }): Promise<PublishedPodcast | null> {
   if (!podcasts) return null;
   const rawUrl = (params.audioUrl || '').trim();
@@ -757,7 +764,8 @@ async function archiveMusePodcastFromUrl(params: {
       coverBuffer: cover.buf,
       coverMimeType: cover.ct,
       sourceUrl: rawUrl,
-      source: 'muse_capture'
+      source: 'muse_capture',
+      pinnedToSidebar: params.pinnedToSidebar
     });
     broadcast('podcasts:updated', enrichPodcastsList());
     return pod;
@@ -841,16 +849,24 @@ function ensureEmbeddedView(target: 'muse', initialUrl?: string): WebContentsVie
           if (isHtml && spaces) {
             void (async () => {
               try {
-                await spaces.publishFromFile(savePath);
+                const sp = await spaces.publishFromFile(savePath);
                 broadcast('spaces:updated', enrichSpacesList());
+                while (pendingSpaceDownloadWaiters.length > 0) {
+                  const fn = pendingSpaceDownloadWaiters.shift();
+                  fn?.(sp);
+                }
               } catch {
                 // ignore
               }
             })();
           } else if (isMd && mdDocs) {
             try {
-              mdDocs.publishFromFile(savePath, { source: 'muse_download' });
+              const doc = mdDocs.publishFromFile(savePath, { source: 'muse_download' });
               broadcast('mddocs:updated', mdDocs.listDocs());
+              while (pendingMdDownloadWaiters.length > 0) {
+                const fn = pendingMdDownloadWaiters.shift();
+                fn?.(doc);
+              }
             } catch {
               // ignore
             }
@@ -3070,10 +3086,31 @@ async function readMuseMessagesInternal(): Promise<{
     }
   });
 
-  const captureMuseSpaceInternal = async () => {
+  const captureMuseSpaceInternal = async (opts?: { domId?: string; title?: string; pinToSidebar?: boolean }) => {
     const view = ensureEmbeddedView('muse');
     if (!view || view.webContents.isDestroyed()) {
       return { ok: false, message: 'Muse 网页视图未就绪' };
+    }
+
+    const reqDomId = (opts?.domId || '').trim();
+    const reqTitle = (opts?.title || '').trim();
+    const beforeUrl = view.webContents.getURL();
+    let clickedCardInBg = false;
+    if (reqTitle && spaces) {
+      const norm = reqTitle.toLowerCase();
+      const existing = spaces.listSpaces().find((s) => {
+        const st = (s.title || '').trim().toLowerCase();
+        return st === norm || (norm.length >= 6 && (st.includes(norm.slice(0, 10)) || norm.includes(st.slice(0, 10))));
+      });
+      if (existing) {
+        const enriched = enrichSpaceItem(existing);
+        return {
+          ok: true,
+          space: enriched,
+          publicUrl: enriched.publicUrl,
+          message: `已加载交互空间《${existing.title}》`
+        };
+      }
     }
 
     const extractFromSubtreeOrInline = async (): Promise<{ html: string; title: string } | null> => {
@@ -3147,12 +3184,14 @@ async function readMuseMessagesInternal(): Promise<{
     try {
       let extracted = await extractFromSubtreeOrInline();
 
-      // If no Space iframe is open yet (user clicked Capture directly from the chat screen),
-      // auto-click the latest visible "空间 / Space" card in chat and wait briefly for its iframe to mount!
-      let autoOpenedTitle = '';
-      if (!extracted) {
+      // If a specific Space card was requested OR no Space iframe is open yet,
+      // auto-click the target (or latest visible) "空间 / Space" card in chat and wait for its iframe to mount!
+      let autoOpenedTitle = reqTitle;
+      if (!extracted || reqDomId || reqTitle) {
         const openRes = (await view.webContents.executeJavaScript(
           `(() => {
+            const reqDomId = ${JSON.stringify(reqDomId)};
+            const reqTitle = ${JSON.stringify(reqTitle)};
             // Dismiss any accidental "下载应用" modal if open
             const closeBtn = Array.from(document.querySelectorAll('[role="dialog"] button')).find(
               (b) => (b.getBoundingClientRect().width <= 44 && b.getBoundingClientRect().height <= 44)
@@ -3160,8 +3199,16 @@ async function readMuseMessagesInternal(): Promise<{
             if (closeBtn && (document.body?.innerText || '').includes('下载应用')) {
               closeBtn.click();
             }
-            const tagged = Array.from(document.querySelectorAll('[data-fmc-space-id]'));
-            let target = tagged[tagged.length - 1] || null;
+            let target = reqDomId ? document.querySelector('[data-fmc-space-id=' + JSON.stringify(reqDomId) + ']') : null;
+            if (!target && reqTitle) {
+              const tagged = Array.from(document.querySelectorAll('[data-fmc-space-id]'));
+              const needle = reqTitle.toLowerCase().slice(0, 12);
+              target = tagged.find((el) => (el.innerText || '').toLowerCase().includes(needle)) || null;
+            }
+            if (!target) {
+              const tagged = Array.from(document.querySelectorAll('[data-fmc-space-id]'));
+              target = tagged[tagged.length - 1] || null;
+            }
             if (!target) {
               const divs = Array.from(document.querySelectorAll('div')).filter((el) => {
                 if (el.closest('nav, aside, header, form, [role="dialog"]')) return false;
@@ -3170,7 +3217,6 @@ async function readMuseMessagesInternal(): Promise<{
                 const t = (el.innerText || '').trim();
                 return t.length >= 4 && t.length <= 160 && /(?:^|\\n)(?:空间|Space)\\s*$/i.test(t);
               });
-              // Pick the bottom-most (latest) innermost Space card
               divs.sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top);
               target = divs[0] || null;
             }
@@ -3186,8 +3232,10 @@ async function readMuseMessagesInternal(): Promise<{
         )) as { clicked?: boolean; title?: string };
 
         if (openRes?.clicked) {
-          autoOpenedTitle = openRes.title || '';
-          for (let attempt = 0; attempt < 8; attempt++) {
+          clickedCardInBg = true;
+          autoOpenedTitle = reqTitle || openRes.title || '';
+          extracted = null;
+          for (let attempt = 0; attempt < 9; attempt++) {
             await new Promise((r) => setTimeout(r, 450));
             extracted = await extractFromSubtreeOrInline();
             if (extracted) break;
@@ -3198,7 +3246,8 @@ async function readMuseMessagesInternal(): Promise<{
       if (extracted?.html) {
         const sp = await spaces.publishHtml({
           title: extracted.title || autoOpenedTitle || '',
-          html: extracted.html
+          html: extracted.html,
+          pinnedToSidebar: opts?.pinToSidebar
         });
         const enriched = enrichSpaceItem(sp);
         broadcast('spaces:updated', enrichSpacesList());
@@ -3206,7 +3255,7 @@ async function readMuseMessagesInternal(): Promise<{
           ok: true,
           space: enriched,
           publicUrl: enriched.publicUrl,
-          message: `已捕获交互空间《${sp.title}》`
+          message: `已打开交互空间《${sp.title}》`
         };
       }
 
@@ -3232,23 +3281,70 @@ async function readMuseMessagesInternal(): Promise<{
       )) as boolean;
 
       if (clickedSafeDl) {
+        const dlSpace = await new Promise<import('./spaceManager').PublishedSpace | null>((resolve) => {
+          const timer = setTimeout(() => resolve(null), 4500);
+          pendingSpaceDownloadWaiters.push((sp) => {
+            clearTimeout(timer);
+            resolve(sp);
+          });
+        });
+        if (dlSpace) {
+          if (opts?.pinToSidebar === false) {
+            spaces.setPinned(dlSpace.id, false);
+            broadcast('spaces:updated', enrichSpacesList());
+          }
+          const enriched = enrichSpaceItem(dlSpace);
+          return {
+            ok: true,
+            space: enriched,
+            publicUrl: enriched.publicUrl,
+            message: `已打开交互空间《${dlSpace.title}》`
+          };
+        }
         return {
-          ok: true,
-          message: '已触发空间 HTML 下载，下载完成后将自动收录到右侧交互空间！'
+          ok: false,
+          message: '后台静默捕获超时，请稍后再试一次'
         };
       }
 
       return {
         ok: false,
-        message:
-          '请先点进具体「空间」详情页再点捕获，或直接点空间内的导出/下载 HTML（MuseDeck 会自动接管并托管成手机交互链接）！'
+        message: '暂未在后台获取到该空间 HTML，请稍后再试一次'
       };
     } catch (err) {
       return { ok: false, message: `捕获失败：${err instanceof Error ? err.message : String(err)}` };
+    } finally {
+      // Silently restore hidden background Muse view so subsequent captures stay clean
+      if (clickedCardInBg && activeEmbedded !== 'muse' && !view.webContents.isDestroyed()) {
+        try {
+          if (view.webContents.getURL() !== beforeUrl && view.webContents.navigationHistory.canGoBack()) {
+            view.webContents.navigationHistory.goBack();
+          } else {
+            await view.webContents.executeJavaScript(
+              `(() => {
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+                const closeBtn = document.querySelector('[role="dialog"] button[aria-label*="关闭"], [role="dialog"] button[aria-label*="Close" i]');
+                if (closeBtn instanceof HTMLElement) closeBtn.click();
+              })()`,
+              true
+            );
+          }
+        } catch {
+          // ignore silent cleanup errors
+        }
+      }
     }
   };
   captureMuseSpaceBridge = captureMuseSpaceInternal;
-  ipcMain.handle('spaces:captureFromMuse', () => captureMuseSpaceInternal());
+  ipcMain.handle('spaces:captureFromMuse', (_ev, opts?: { domId?: string; title?: string; pinToSidebar?: boolean }) =>
+    captureMuseSpaceInternal(opts)
+  );
+  ipcMain.handle('spaces:setPinned', (_ev, spaceId: string, pinned: boolean) => {
+    spaces?.setPinned(spaceId, Boolean(pinned));
+    const list = enrichSpacesList();
+    broadcast('spaces:updated', list);
+    return list;
+  });
 
   ipcMain.handle('spaces:importHtml', async () => {
     if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, message: '窗口未就绪' };
@@ -3279,6 +3375,442 @@ async function readMuseMessagesInternal(): Promise<{
     const found = mdDocs?.readDocContent(docId);
     if (!found) return { ok: false };
     return { ok: true, doc: found.doc, content: found.content };
+  });
+
+  const captureMuseMdInternal = async (opts?: { domId?: string; title?: string; pinToSidebar?: boolean }) => {
+    if (!mdDocs) return { ok: false, message: 'Markdown 文档管理器未就绪' };
+    const reqDomId = (opts?.domId || '').trim();
+    const reqTitle = (opts?.title || '').trim();
+
+    if (reqTitle) {
+      const norm = reqTitle.toLowerCase();
+      const existing = mdDocs.listDocs().find((d) => {
+        const dt = (d.title || '').trim().toLowerCase();
+        return dt === norm || (norm.length >= 6 && (dt.includes(norm.slice(0, 10)) || norm.includes(dt.slice(0, 10))));
+      });
+      if (existing) {
+        const read = mdDocs.readDocContent(existing.id);
+        if (read) {
+          return { ok: true, doc: read.doc, content: read.content, message: `已打开文档《${read.doc.title}》` };
+        }
+      }
+    }
+
+    const view = ensureEmbeddedView('muse');
+    if (!view || view.webContents.isDestroyed()) {
+      return { ok: false, message: 'Muse 网页视图未就绪' };
+    }
+
+    const beforeUrl = view.webContents.getURL();
+    const beforePerfCount = (await view.webContents
+      .executeJavaScript('performance.getEntriesByType("resource").length', true)
+      .catch(() => 0)) as number;
+    let clickedCardInBg = false;
+
+    let downloadedDoc: import('./spaceManager').PublishedMdDoc | null = null;
+    const onDl = (doc: import('./spaceManager').PublishedMdDoc) => {
+      downloadedDoc = doc;
+    };
+    pendingMdDownloadWaiters.push(onDl);
+
+    const cleanupWaiter = () => {
+      const idx = pendingMdDownloadWaiters.indexOf(onDl);
+      if (idx >= 0) pendingMdDownloadWaiters.splice(idx, 1);
+    };
+
+    try {
+      // Layer 1: Locate & click the target MD card (also check direct blob/.md href first!)
+      const clickRes = (await view.webContents.executeJavaScript(
+        `(async () => {
+          const reqDomId = ${JSON.stringify(reqDomId)};
+          const reqTitle = ${JSON.stringify(reqTitle)};
+          let target = reqDomId ? document.querySelector('[data-fmc-md-id=' + JSON.stringify(reqDomId) + ']') : null;
+          if (!target && reqTitle) {
+            const tagged = Array.from(document.querySelectorAll('[data-fmc-md-id]'));
+            const needle = reqTitle.toLowerCase().slice(0, 12);
+            target = tagged.find((el) => (el.innerText || '').toLowerCase().includes(needle)) || null;
+          }
+          if (!target) {
+            const tagged = Array.from(document.querySelectorAll('[data-fmc-md-id]'));
+            target = tagged[tagged.length - 1] || null;
+          }
+          if (!target) {
+            const allDivs = Array.from(document.querySelectorAll('div, article, button, a')).filter((el) => {
+              if (el.closest('nav, aside, header, form, [role="dialog"]')) return false;
+              const r = el.getBoundingClientRect();
+              if (r.left < 100 || r.width < 100 || r.height < 40 || r.width > 640) return false;
+              const t = (el.innerText || '').trim();
+              if (reqTitle && t.toLowerCase().includes(reqTitle.toLowerCase().slice(0, 10))) return true;
+              return t.length >= 4 && t.length <= 260 && /(?:^|\\n)(?:MD|Markdown)\\s*$/i.test(t);
+            });
+            allDivs.sort((a, b) => (a.getBoundingClientRect().width * a.getBoundingClientRect().height) - (b.getBoundingClientRect().width * b.getBoundingClientRect().height));
+            target = allDivs[0] || null;
+          }
+          if (!target || !(target instanceof HTMLElement)) {
+            return { clicked: false, title: reqTitle, directText: '' };
+          }
+          const lines = (target.innerText || '').replace(/\\n+(?:MD|Markdown)\\s*$/i, '').split('\\n').map((s) => s.trim()).filter(Boolean);
+          const cardTitle = reqTitle || lines[lines.length - 1] || lines[0] || 'Muse Markdown 文档';
+
+          // Check direct blob: or .md anchor on the card first
+          const link = target.closest('a') || target.querySelector('a[href]');
+          if (link && link instanceof HTMLAnchorElement) {
+            const href = link.href || '';
+            if (href.startsWith('blob:') || /\\.md(?:\\?|$)/i.test(href)) {
+              try {
+                const resp = await fetch(href, { credentials: 'include' });
+                const text = await resp.text();
+                if (text && text.trim().length > 20) {
+                  return { clicked: true, title: cardTitle, directText: text };
+                }
+              } catch {}
+            }
+          }
+
+          target.scrollIntoView({ behavior: 'auto', block: 'center' });
+          target.click();
+          const clickable = target.querySelector('a, button, [role="button"]');
+          if (clickable && clickable instanceof HTMLElement) clickable.click();
+          return { clicked: true, title: cardTitle, directText: '' };
+        })()`,
+        true
+      )) as { clicked?: boolean; title?: string; directText?: string };
+
+      if (clickRes?.clicked) clickedCardInBg = true;
+      const effectiveTitle = (reqTitle || clickRes?.title || 'Muse Markdown 文档').trim();
+
+      if (clickRes?.directText && clickRes.directText.trim().length > 20) {
+        const doc = mdDocs.publishMarkdown({
+          title: effectiveTitle,
+          content: clickRes.directText,
+          source: 'muse_capture',
+          pinnedToSidebar: opts?.pinToSidebar
+        });
+        broadcast('mddocs:updated', mdDocs.listDocs());
+        return { ok: true, doc, content: clickRes.directText, message: `已打开文档《${doc.title}》` };
+      }
+
+      // Layer 2.5: Check newly fetched .md / text/markdown resource URLs via Performance API (100% lossless!)
+      const fetchNewlyLoadedMarkdownResource = async (): Promise<string> => {
+        try {
+          const text = (await view.webContents.executeJavaScript(
+            `(async () => {
+              const entries = performance.getEntriesByType('resource').slice(${Math.max(0, beforePerfCount)});
+              const candidates = entries
+                .map((e) => e.name || '')
+                .filter((u) => /^https?:\\/\\//i.test(u) && !/\\.(?:js|mjs|css|png|jpe?g|webp|gif|svg|ico|woff2?|ttf|mp3|m4a|mp4|webm)(?:\\?|$)/i.test(u))
+                .filter((u) => /\\.md(?:\\?|$)|markdown|artifact|document|file|download|content|raw/i.test(u))
+                .reverse()
+                .slice(0, 8);
+              for (const u of candidates) {
+                try {
+                  const r = await fetch(u, { credentials: 'include' });
+                  if (!r.ok) continue;
+                  const ct = (r.headers.get('content-type') || '').toLowerCase();
+                  if (ct.includes('image/') || ct.includes('audio/') || ct.includes('video/') || ct.includes('javascript') || ct.includes('css') || ct.includes('html')) continue;
+                  const body = await r.text();
+                  const trimmed = (body || '').trim();
+                  if (trimmed.length < 40 || trimmed.length > 500000) continue;
+                  if (ct.includes('markdown') || ct.includes('text/plain') || /\\.md(?:\\?|$)/i.test(u)) {
+                    if (!trimmed.startsWith('{') && !trimmed.startsWith('<!doctype') && !trimmed.startsWith('<html')) {
+                      return trimmed;
+                    }
+                  }
+                  if (trimmed.startsWith('{')) {
+                    try {
+                      const obj = JSON.parse(trimmed);
+                      const found = obj?.content || obj?.markdown || obj?.data?.content || obj?.data?.markdown || obj?.text;
+                      if (typeof found === 'string' && found.trim().length > 60 && /^#|\\n##|\\n-\\s|\\|.+\\|/m.test(found)) {
+                        return found.trim();
+                      }
+                    } catch {}
+                  }
+                } catch {}
+              }
+              return '';
+            })()`,
+            true
+          )) as string;
+          return (text || '').trim();
+        } catch {
+          return '';
+        }
+      };
+
+      // Layer 2 & 3: Poll for will-download, resource fetch, OR newly opened document preview pane / dialog / iframe!
+      const extractStructuredMarkdownFromDom = async (): Promise<string> => {
+        // 2a. Check child frames first (in case Muse renders MD inside a sandboxed preview frame)
+        try {
+          const mainFrame = view.webContents.mainFrame;
+          const childFrames = (mainFrame.framesInSubtree || []).filter((f) => f !== mainFrame);
+          for (const fr of childFrames) {
+            try {
+              const txt = (await fr.executeJavaScript(
+                `(() => {
+                  const raw = (document.querySelector('pre, textarea')?.textContent || document.body?.innerText || '').trim();
+                  return raw.length > 40 ? raw : '';
+                })()`,
+                true
+              )) as string;
+              if (txt && txt.length > 40) return txt;
+            } catch {
+              // ignore detached frame
+            }
+          }
+        } catch {
+          // ignore
+        }
+
+        // 2b. Inspect opened right-hand document drawer / modal / dialog / markdown prose container in mainFrame
+        const res = (await view.webContents.executeJavaScript(
+          `(async () => {
+            const titleHint = ${JSON.stringify(effectiveTitle.slice(0, 14).toLowerCase())};
+            const hasChatComposer = (el) =>
+              Boolean(
+                el.querySelector(
+                  'form textarea, textarea[placeholder*="发送"], textarea[placeholder*="输入"], textarea[placeholder*="消息"], textarea[placeholder*="Ask" i], textarea[placeholder*="Message" i], [contenteditable="true"][data-placeholder], [contenteditable="true"][aria-placeholder]'
+                )
+              );
+            const toMd = (root) => {
+              if (!root) return '';
+              const rawPre = root.querySelector('textarea, pre > code.language-markdown');
+              if (rawPre && (rawPre.value || rawPre.textContent || '').trim().length > 40) {
+                return (rawPre.value || rawPre.textContent || '').trim();
+              }
+              const walk = (node) => {
+                if (!node) return '';
+                if (node.nodeType === 3) return node.nodeValue || '';
+                if (node.nodeType !== 1) return '';
+                const el = node;
+                const tag = el.tagName.toLowerCase();
+                if (tag === 'script' || tag === 'style' || tag === 'svg' || tag === 'noscript' || tag === 'button') return '';
+                const style = window.getComputedStyle(el);
+                if (style && (style.display === 'none' || style.visibility === 'hidden')) return '';
+                const inner = () => Array.from(el.childNodes).map(walk).join('');
+                if (/^h[1-6]$/.test(tag)) {
+                  const lvl = Number(tag[1]);
+                  const txt = inner().trim();
+                  return txt ? '\\n\\n' + '#'.repeat(lvl) + ' ' + txt + '\\n\\n' : '';
+                }
+                if (tag === 'pre') {
+                  const code = (el.innerText || el.textContent || '').replace(/\\n$/, '');
+                  return code ? '\\n\\n\`\`\`\\n' + code + '\\n\`\`\`\\n\\n' : '';
+                }
+                if (tag === 'code') {
+                  const txt = (el.textContent || '').trim();
+                  return txt ? '\`' + txt + '\`' : '';
+                }
+                if (tag === 'strong' || tag === 'b') {
+                  const txt = inner().trim();
+                  return txt ? '**' + txt + '**' : '';
+                }
+                if (tag === 'blockquote') {
+                  const txt = inner().trim();
+                  return txt ? '\\n\\n' + txt.split('\\n').map((l) => '> ' + l).join('\\n') + '\\n\\n' : '';
+                }
+                if (tag === 'li') {
+                  const txt = inner().trim();
+                  return txt ? '\\n- ' + txt : '';
+                }
+                if (tag === 'ul' || tag === 'ol') {
+                  return '\\n' + inner() + '\\n\\n';
+                }
+                if (tag === 'table') {
+                  const rows = Array.from(el.querySelectorAll('tr')).map((tr) =>
+                    Array.from(tr.querySelectorAll('th, td')).map((c) => (c.innerText || '').replace(/\\s+/g, ' ').trim())
+                  ).filter((r) => r.length > 0);
+                  if (rows.length === 0) return '';
+                  const head = '| ' + rows[0].join(' | ') + ' |';
+                  const sep = '| ' + rows[0].map(() => '---').join(' | ') + ' |';
+                  const body = rows.slice(1).map((r) => '| ' + r.join(' | ') + ' |');
+                  return '\\n\\n' + [head, sep, ...body].join('\\n') + '\\n\\n';
+                }
+                if (tag === 'hr') return '\\n\\n---\\n\\n';
+                if (tag === 'br') return '\\n';
+                if (tag === 'p' || tag === 'div' || tag === 'section' || tag === 'article') {
+                  const txt = inner().trim();
+                  return txt ? '\\n' + txt + '\\n' : '';
+                }
+                return inner();
+              };
+              return walk(root).replace(/\\n{3,}/g, '\\n\\n').trim();
+            };
+
+            // Check any blob/.md download links now mounted in dialogs or right-side drawers
+            const dlLinks = Array.from(document.querySelectorAll('a[href^="blob:"], a[download], a[href*=".md"]')).filter((a) => {
+              const r = a.getBoundingClientRect();
+              return r.left > 140 && r.width > 0;
+            });
+            for (const a of dlLinks) {
+              try {
+                const resp = await fetch(a.href, { credentials: 'include' });
+                const text = await resp.text();
+                if (text && text.trim().length > 30) return { md: text.trim(), hasDlBtn: false };
+              } catch {}
+            }
+
+            // Look for newly opened modal / dialog / right-half document pane (r.left >= window.innerWidth * 0.35 or [role="dialog"])
+            const vw = window.innerWidth || 1200;
+            const vh = window.innerHeight || 800;
+            const candidates = [];
+            const sel = '[role="dialog"], [aria-modal="true"], aside, section, main, article, div';
+            for (const el of Array.from(document.querySelectorAll(sel))) {
+              if (el.closest('nav')) continue;
+              const r = el.getBoundingClientRect();
+              if (r.width < 260 || r.height < 220) continue;
+              const isDialog = el.matches('[role="dialog"], [aria-modal="true"]');
+              const isRightDrawer = r.left >= vw * 0.36 && r.width >= 300 && r.height >= vh * 0.45;
+              const isFullViewer = r.left >= 60 && r.width >= vw * 0.55 && r.height >= vh * 0.65 && (el.querySelector('h1, h2, table, pre') !== null) && !hasChatComposer(el);
+              if (!isDialog && !isRightDrawer && !isFullViewer) continue;
+              const txt = (el.innerText || '').trim();
+              if (txt.length < 60) continue;
+              if (txt.includes('下载应用') && txt.length < 300) continue;
+              if (hasChatComposer(el)) continue;
+              const hasHeading = Boolean(el.querySelector('h1, h2, h3, table, ul, ol, pre'));
+              const titleMatch = titleHint && txt.toLowerCase().includes(titleHint) ? 2000 : 0;
+              const score = titleMatch + (isDialog ? 1500 : 0) + (isRightDrawer ? 1200 : 0) + (hasHeading ? 600 : 0) + Math.min(2000, txt.length) - (r.width * r.height) / 20000;
+              candidates.push({ el, score, txtLen: txt.length });
+            }
+            candidates.sort((a, b) => b.score - a.score);
+            const best = candidates[0];
+            if (best) {
+              const dlBtn = Array.from(best.el.querySelectorAll('button, a, [role="button"]')).find((b) => {
+                const br = b.getBoundingClientRect();
+                if (br.width < 14 || br.height < 14 || br.top > 200) return false;
+                const t = (b.innerText || b.getAttribute('aria-label') || b.getAttribute('title') || '').trim();
+                if (!t || /(应用|App|客户端|二维码|扫码|Install|iOS|Android)/i.test(t)) return false;
+                return /(下载|导出|Download|Export)/i.test(t);
+              });
+              const md = toMd(best.el);
+              if (dlBtn && dlBtn instanceof HTMLElement) {
+                return { md, hasDlBtn: true };
+              }
+              return { md, hasDlBtn: false };
+            }
+            return { md: '', hasDlBtn: false };
+          })()`,
+          true
+        )) as { md?: string; hasDlBtn?: boolean };
+
+        return res?.md || '';
+      };
+
+      let extractedMd = '';
+      let triedDlClick = false;
+      for (let attempt = 0; attempt < 9; attempt++) {
+        await new Promise((r) => setTimeout(r, 450));
+        if (downloadedDoc) break;
+
+        if (attempt === 1 || attempt === 3) {
+          const fromRes = await fetchNewlyLoadedMarkdownResource();
+          if (fromRes && fromRes.length >= 40) {
+            extractedMd = fromRes;
+            break;
+          }
+        }
+
+        if (!triedDlClick && attempt >= 1) {
+          // Safely check if an opened document viewer has a Download button for lossless raw .md
+          const clickedDl = (await view.webContents.executeJavaScript(
+            `(() => {
+              const dlBtn = Array.from(document.querySelectorAll('[role="dialog"] button, [role="dialog"] a, header button, button, a')).find((b) => {
+                if (b.closest('nav')) return false;
+                const r = b.getBoundingClientRect();
+                if (r.left < 220 || r.top > 180 || r.width < 14 || r.height < 14) return false;
+                const t = (b.innerText || b.getAttribute('aria-label') || b.getAttribute('title') || '').trim();
+                if (!t || /(应用|App|客户端|二维码|扫码|Install|iOS|Android)/i.test(t)) return false;
+                return /(下载|导出|Download|Export)/i.test(t);
+              });
+              if (dlBtn && dlBtn instanceof HTMLElement) {
+                dlBtn.click();
+                return true;
+              }
+              return false;
+            })()`,
+            true
+          )) as boolean;
+          if (clickedDl) {
+            triedDlClick = true;
+            await new Promise((r) => setTimeout(r, 1200));
+            if (downloadedDoc) break;
+          }
+        }
+
+        const candidate = await extractStructuredMarkdownFromDom();
+        if (candidate && candidate.length >= 60) {
+          extractedMd = candidate;
+          if (attempt >= 2) break;
+        }
+      }
+
+      const resolvedDl = downloadedDoc as import('./spaceManager').PublishedMdDoc | null;
+      if (resolvedDl) {
+        if (opts?.pinToSidebar === false) {
+          mdDocs.setPinned(resolvedDl.id, false);
+          broadcast('mddocs:updated', mdDocs.listDocs());
+        }
+        const read = mdDocs.readDocContent(resolvedDl.id);
+        return {
+          ok: true,
+          doc: read?.doc || resolvedDl,
+          content: read?.content || '',
+          message: `已打开文档《${resolvedDl.title}》`
+        };
+      }
+
+      if (extractedMd && extractedMd.length >= 40) {
+        const doc = mdDocs.publishMarkdown({
+          title: effectiveTitle,
+          content: extractedMd,
+          source: 'muse_capture',
+          pinnedToSidebar: opts?.pinToSidebar
+        });
+        broadcast('mddocs:updated', mdDocs.listDocs());
+        return {
+          ok: true,
+          doc,
+          content: extractedMd,
+          message: `已打开文档《${doc.title}》`
+        };
+      }
+
+      return {
+        ok: false,
+        message: '后台静默读取该 MD 文档暂未获取到正文，请稍后再试一次'
+      };
+    } catch (err) {
+      return { ok: false, message: `捕获 MD 失败：${err instanceof Error ? err.message : String(err)}` };
+    } finally {
+      cleanupWaiter();
+      if (clickedCardInBg && activeEmbedded !== 'muse' && !view.webContents.isDestroyed()) {
+        try {
+          if (view.webContents.getURL() !== beforeUrl && view.webContents.navigationHistory.canGoBack()) {
+            view.webContents.navigationHistory.goBack();
+          } else {
+            await view.webContents.executeJavaScript(
+              `(() => {
+                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+                const closeBtn = document.querySelector('[role="dialog"] button[aria-label*="关闭"], [role="dialog"] button[aria-label*="Close" i]');
+                if (closeBtn instanceof HTMLElement) closeBtn.click();
+              })()`,
+              true
+            );
+          }
+        } catch {
+          // ignore silent cleanup errors
+        }
+      }
+    }
+  };
+  captureMuseMdBridge = captureMuseMdInternal;
+  ipcMain.handle('mddocs:captureFromMuse', (_ev, opts?: { domId?: string; title?: string; pinToSidebar?: boolean }) =>
+    captureMuseMdInternal(opts)
+  );
+  ipcMain.handle('mddocs:setPinned', (_ev, docId: string, pinned: boolean) => {
+    mdDocs?.setPinned(docId, Boolean(pinned));
+    const list = mdDocs?.listDocs() || [];
+    broadcast('mddocs:updated', list);
+    return list;
   });
 
   ipcMain.handle('mddocs:openCardInMuse', async (_ev, domId: string) => {
@@ -3335,6 +3867,7 @@ async function readMuseMessagesInternal(): Promise<{
     title?: string;
     coverUrl?: string;
     durationText?: string;
+    pinToSidebar?: boolean;
   }) => {
     if (!podcasts) return { ok: false, message: '播客管理器未就绪' };
     if (opts?.title) {
@@ -3424,7 +3957,8 @@ async function readMuseMessagesInternal(): Promise<{
           mimeType: info.mimeType || 'audio/mpeg',
           coverBuffer: cover.buf,
           coverMimeType: cover.ct,
-          source: 'muse_capture'
+          source: 'muse_capture',
+          pinnedToSidebar: opts?.pinToSidebar
         });
         broadcast('podcasts:updated', enrichPodcastsList());
         return { ok: true, podcast: enrichPodcastItem(pod), message: `已捕获播客《${pod.title}》` };
@@ -3436,7 +3970,8 @@ async function readMuseMessagesInternal(): Promise<{
           audioUrl: info.src,
           title: effectiveTitle,
           durationText: effectiveDuration,
-          coverUrl: effectiveCover
+          coverUrl: effectiveCover,
+          pinnedToSidebar: opts?.pinToSidebar
         });
         if (pod) {
           return { ok: true, podcast: enrichPodcastItem(pod), message: `已捕获播客《${pod.title}》` };
@@ -3523,7 +4058,8 @@ async function readMuseMessagesInternal(): Promise<{
               title: effectiveTitle,
               durationText: effectiveDuration,
               coverUrl: effectiveCover,
-              mimeType: capturedSniff.contentType
+              mimeType: capturedSniff.contentType,
+              pinnedToSidebar: opts?.pinToSidebar
             });
             if (pod) {
               return { ok: true, podcast: enrichPodcastItem(pod), message: `已捕获播客《${pod.title}》` };
@@ -3539,7 +4075,8 @@ async function readMuseMessagesInternal(): Promise<{
               mimeType: info.mimeType || 'audio/mpeg',
               coverBuffer: cover.buf,
               coverMimeType: cover.ct,
-              source: 'muse_capture'
+              source: 'muse_capture',
+              pinnedToSidebar: opts?.pinToSidebar
             });
             broadcast('podcasts:updated', enrichPodcastsList());
             return { ok: true, podcast: enrichPodcastItem(pod), message: `已捕获播客《${pod.title}》` };
@@ -3549,7 +4086,8 @@ async function readMuseMessagesInternal(): Promise<{
               audioUrl: info.src,
               title: effectiveTitle,
               durationText: effectiveDuration,
-              coverUrl: effectiveCover
+              coverUrl: effectiveCover,
+              pinnedToSidebar: opts?.pinToSidebar
             });
             if (pod) {
               return { ok: true, podcast: enrichPodcastItem(pod), message: `已捕获播客《${pod.title}》` };
@@ -3568,7 +4106,8 @@ async function readMuseMessagesInternal(): Promise<{
           title: effectiveTitle,
           durationText: effectiveDuration,
           coverUrl: effectiveCover,
-          mimeType: latest.contentType
+          mimeType: latest.contentType,
+          pinnedToSidebar: opts?.pinToSidebar
         });
         if (pod) {
           return { ok: true, podcast: enrichPodcastItem(pod), message: `已捕获播客《${pod.title}》` };
@@ -3577,7 +4116,7 @@ async function readMuseMessagesInternal(): Promise<{
 
       return {
         ok: false,
-        message: '暂未捕获到播客音频流，请先切至「网页视图」点击一下播客播放键，MuseDeck 将自动接管收录！'
+        message: '后台静默捕获暂未拦截到播客音频流，请稍后再试一次'
       };
     } catch (err) {
       return { ok: false, message: `播客捕获失败：${err instanceof Error ? err.message : String(err)}` };
@@ -3587,9 +4126,15 @@ async function readMuseMessagesInternal(): Promise<{
 
   ipcMain.handle(
     'podcasts:captureFromMuse',
-    (_ev, opts?: { domId?: string; title?: string; coverUrl?: string; durationText?: string }) =>
+    (_ev, opts?: { domId?: string; title?: string; coverUrl?: string; durationText?: string; pinToSidebar?: boolean }) =>
       captureMusePodcastInternal(opts)
   );
+  ipcMain.handle('podcasts:setPinned', (_ev, podcastId: string, pinned: boolean) => {
+    podcasts?.setPinned(podcastId, Boolean(pinned));
+    const list = enrichPodcastsList();
+    broadcast('podcasts:updated', list);
+    return list;
+  });
 
   ipcMain.handle('podcasts:importAudio', async () => {
     if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, message: '窗口未就绪' };
@@ -4570,6 +5115,35 @@ async function readMuseMessagesInternal(): Promise<{
     });
     broadcast('state:changed', st);
     return st;
+  });
+
+  ipcMain.handle('research:read', (_ev, id: string) => {
+    const note = (store.getState().researchNotes || []).find((n) => n.id === id);
+    if (!note) return { ok: false, message: '未找到该调研笔记' };
+    let content = '';
+    if (note.savedFilePath && fs.existsSync(note.savedFilePath)) {
+      try {
+        content = fs.readFileSync(note.savedFilePath, 'utf-8');
+      } catch {
+        content = '';
+      }
+    }
+    if (!content.trim()) {
+      const parts = [
+        `# ${note.title}`,
+        '',
+        note.projectName ? `- **所属项目**：${note.projectName}` : '',
+        `- **收录时间**：${new Date(note.createdAt).toLocaleString('zh-CN')}`,
+        note.sources && note.sources.length > 0
+          ? `- **参考来源**：\n${note.sources.map((u) => `  - ${u}`).join('\n')}`
+          : '',
+        '',
+        '## 核心摘要',
+        note.summary || '（暂无更多正文内容）'
+      ].filter((line) => line !== '');
+      content = parts.join('\n');
+    }
+    return { ok: true, note, content };
   });
 
   ipcMain.handle('research:delete', (_ev, id: string) => {
@@ -5612,13 +6186,35 @@ app.whenReady().then(async () => {
     },
     getMuseLiveState: () => ({ ...lastLiveMuseState }),
     getMuseActivity: () => currentMuseActivity,
-    captureSpaceFromMuse: async () => {
-      if (captureMuseSpaceBridge) return captureMuseSpaceBridge();
+    captureSpaceFromMuse: async (opts) => {
+      if (captureMuseSpaceBridge) return captureMuseSpaceBridge(opts);
       return { ok: false, message: '捕获服务尚未就绪' };
+    },
+    captureMdFromMuse: async (opts) => {
+      if (captureMuseMdBridge) return captureMuseMdBridge(opts);
+      return { ok: false, message: 'MD 捕获服务尚未就绪' };
     },
     capturePodcastFromMuse: async (opts) => {
       if (captureMusePodcastBridge) return captureMusePodcastBridge(opts);
       return { ok: false, message: '播客捕获服务尚未就绪' };
+    },
+    setArtifactPinned: (kind, id, pinned) => {
+      if (kind === 'space' && spaces) {
+        const ok = Boolean(spaces.setPinned(id, pinned));
+        broadcast('spaces:updated', enrichSpacesList());
+        return ok;
+      }
+      if (kind === 'md' && mdDocs) {
+        const ok = Boolean(mdDocs.setPinned(id, pinned));
+        broadcast('mddocs:updated', mdDocs.listDocs());
+        return ok;
+      }
+      if (kind === 'podcast' && podcasts) {
+        const ok = Boolean(podcasts.setPinned(id, pinned));
+        broadcast('podcasts:updated', enrichPodcastsList());
+        return ok;
+      }
+      return false;
     },
     clickMuseAction: async (actionId) => {
       if (clickMuseActionBridge) return clickMuseActionBridge(actionId);

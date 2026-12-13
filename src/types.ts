@@ -794,6 +794,7 @@ export interface PublishedPodcastItem {
   sourceUrl?: string;
   projectId?: string;
   source?: 'muse_capture' | 'muse_download' | 'muse_api' | 'import';
+  pinnedToSidebar?: boolean;
   createdAt: string;
   localUrl: string;
   publicUrl: string;
@@ -807,7 +808,8 @@ export interface PublishedMdDocItem {
   excerpt: string;
   mdPath: string;
   projectId?: string;
-  source?: 'muse_api' | 'muse_download' | 'research' | 'import';
+  source?: 'muse_api' | 'muse_download' | 'muse_capture' | 'research' | 'import';
+  pinnedToSidebar?: boolean;
   createdAt: string;
 }
 
@@ -820,6 +822,7 @@ export interface PublishedSpaceItem {
   htmlPath: string;
   previewPngPath?: string;
   pdfPath?: string;
+  pinnedToSidebar?: boolean;
   createdAt: string;
   localUrl: string;
   publicUrl: string;

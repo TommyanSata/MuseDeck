@@ -21,6 +21,8 @@ import {
   MessageSquare,
   Mic,
   PanelRight,
+  Pin,
+  PinOff,
   Plus,
   Radio,
   Reply,
@@ -344,7 +346,6 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
     return 296;
   });
   const [draggingRight, setDraggingRight] = useState(false);
-  const [showAllFiles, setShowAllFiles] = useState(false);
   const [showAllBgTasks, setShowAllBgTasks] = useState(false);
   const [showMobilePairModal, setShowMobilePairModal] = useState(false);
   const [sendToCliTarget, setSendToCliTarget] = useState<{
@@ -390,9 +391,11 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
   const [previewSpace, setPreviewSpace] = useState<PublishedSpaceItem | null>(null);
   const [spaceTip, setSpaceTip] = useState('');
   const [capturingSpace, setCapturingSpace] = useState(false);
+  const [capturingSpaceId, setCapturingSpaceId] = useState<string | null>(null);
   const [mdDocs, setMdDocs] = useState<PublishedMdDocItem[]>([]);
   const [readingMdDoc, setReadingMdDoc] = useState<{ doc: PublishedMdDocItem; content: string } | null>(null);
   const [mdTip, setMdTip] = useState('');
+  const [capturingMdId, setCapturingMdId] = useState<string | null>(null);
   const [podcasts, setPodcasts] = useState<PublishedPodcastItem[]>([]);
   const [playingPodcastModal, setPlayingPodcastModal] = useState<PublishedPodcastItem | null>(null);
   const [capturingPodcast, setCapturingPodcast] = useState(false);
@@ -1253,14 +1256,29 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                                 durationText={matchedPod?.durationText || pc.durationText}
                                 coverUrl={matchedPod?.coverUrl || pc.coverUrl}
                                 audioUrl={matchedPod?.localUrl || pc.audioUrl}
+                                pinnedToSidebar={matchedPod?.pinnedToSidebar}
+                                onTogglePin={
+                                  matchedPod
+                                    ? async () => {
+                                        const nextPin = matchedPod.pinnedToSidebar === false;
+                                        const list = await window.fmc.setPodcastPinned(matchedPod.id, nextPin);
+                                        setPodcasts(list);
+                                        flashSpaceTip(nextPin ? '已加入右侧播客常驻' : '已从右侧播客栏移除');
+                                      }
+                                    : undefined
+                                }
+                                onExpandModal={matchedPod ? () => setPlayingPodcastModal(matchedPod) : undefined}
                                 onCaptureAudio={async () => {
                                   const res = await window.fmc.captureMusePodcast({
                                     domId: pc.id,
                                     title: pc.title,
                                     coverUrl: pc.coverUrl,
-                                    durationText: pc.durationText
+                                    durationText: pc.durationText,
+                                    pinToSidebar: false
                                   });
                                   if (res.ok && res.podcast) {
+                                    const freshList = await window.fmc.listPodcasts();
+                                    setPodcasts(freshList);
                                     return {
                                       ok: true,
                                       audioUrl: res.podcast.localUrl,
@@ -1278,12 +1296,6 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                                       }
                                     : undefined
                                 }
-                                onOpenInMuse={() => {
-                                  setViewMode('web');
-                                  setTimeout(() => {
-                                    void window.fmc.openMusePodcastCard(pc.id);
-                                  }, 300);
-                                }}
                               />
                             </div>
                           );
@@ -1369,10 +1381,16 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
 
                         {m.spaceCard ? (() => {
                           const matchedSp =
-                            spaces.find((s) =>
-                              s.title.includes(m.spaceCard!.title.slice(0, 8)) ||
-                              m.spaceCard!.title.includes(s.title.slice(0, 8))
-                            ) || null;
+                            spaces.find((s) => {
+                              const a = (s.title || '').trim().toLowerCase();
+                              const b = (m.spaceCard!.title || '').trim().toLowerCase();
+                              return (
+                                a === b ||
+                                (b.length >= 6 &&
+                                  (a.includes(b.slice(0, 10)) || b.includes(a.slice(0, 10))))
+                              );
+                            }) || null;
+                          const isBusySpace = capturingSpaceId === m.spaceCard!.id;
                           return (
                             <div className="mt-2.5 overflow-hidden rounded-xl border border-indigo-200/80 bg-indigo-50/35">
                               {matchedSp?.previewUrl && (
@@ -1380,7 +1398,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                                   type="button"
                                   onClick={() => setPreviewSpace(matchedSp)}
                                   className="block w-full overflow-hidden border-b border-indigo-100 bg-white"
-                                  title="点击直接在原生对话全屏交互浏览"
+                                  title="点击直接在聊天窗口全屏交互浏览"
                                 >
                                   <img
                                     src={matchedSp.previewUrl}
@@ -1396,7 +1414,11 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                                     {matchedSp?.title || m.spaceCard.title}
                                   </span>
                                   <span className="rounded-md bg-indigo-100 px-1.5 py-0.5 text-[10px] font-medium text-indigo-800">
-                                    {matchedSp ? '已托管 · 可直接交互' : 'Muse 交互空间'}
+                                    {matchedSp
+                                      ? matchedSp.pinnedToSidebar !== false
+                                        ? '已常驻右侧'
+                                        : '可直接打开'
+                                      : 'Muse 交互空间'}
                                   </span>
                                 </div>
                                 <div className="mt-2 flex flex-wrap gap-1.5">
@@ -1408,7 +1430,33 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                                         className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181b] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#27272a]"
                                       >
                                         <Maximize2 className="h-3 w-3" />
-                                        直接全屏交互预览
+                                        直接打开交互预览
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          const nextPin = matchedSp.pinnedToSidebar === false;
+                                          const list = await window.fmc.setSpacePinned(matchedSp.id, nextPin);
+                                          setSpaces(list);
+                                          flashSpaceTip(nextPin ? '已加入右侧交互空间常驻' : '已取消右侧常驻');
+                                        }}
+                                        className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                                          matchedSp.pinnedToSidebar !== false
+                                            ? 'border-indigo-200 bg-indigo-100/70 text-indigo-800 hover:bg-indigo-100'
+                                            : 'border-indigo-200 bg-white text-indigo-800 hover:bg-indigo-50'
+                                        }`}
+                                      >
+                                        {matchedSp.pinnedToSidebar !== false ? (
+                                          <>
+                                            <PinOff className="h-3 w-3" />
+                                            已常驻右侧
+                                          </>
+                                        ) : (
+                                          <>
+                                            <Pin className="h-3 w-3" />
+                                            加入右侧常驻
+                                          </>
+                                        )}
                                       </button>
                                       <button
                                         type="button"
@@ -1426,49 +1474,37 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                                       </button>
                                     </>
                                   ) : (
-                                    <>
-                                      <button
-                                        type="button"
-                                        disabled={capturingSpace}
-                                        onClick={async () => {
-                                          setCapturingSpace(true);
-                                          try {
-                                            const res = await window.fmc.captureMuseSpace();
-                                            if (res.ok && res.space) {
-                                              setPreviewSpace(res.space);
-                                            } else {
-                                              setViewMode('web');
-                                              setTimeout(() => {
-                                                void window.fmc.openMuseSpaceCard(m.spaceCard!.id);
-                                              }, 300);
-                                            }
-                                          } finally {
-                                            setCapturingSpace(false);
+                                    <button
+                                      type="button"
+                                      disabled={isBusySpace}
+                                      onClick={async () => {
+                                        setCapturingSpaceId(m.spaceCard!.id);
+                                        try {
+                                          const res = await window.fmc.captureMuseSpace({
+                                            domId: m.spaceCard!.id,
+                                            title: m.spaceCard!.title,
+                                            pinToSidebar: false
+                                          });
+                                          if (res.ok && res.space) {
+                                            const fresh = await window.fmc.listSpaces();
+                                            setSpaces(fresh);
+                                            setPreviewSpace(res.space);
+                                          } else {
+                                            flashSpaceTip(res.message || '后台静默获取空间失败，请稍后重试');
                                           }
-                                        }}
-                                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181b] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#27272a] disabled:opacity-60"
-                                      >
-                                        {capturingSpace ? (
-                                          <Loader2 className="h-3 w-3 animate-spin" />
-                                        ) : (
-                                          <Maximize2 className="h-3 w-3" />
-                                        )}
-                                        一键捕获并直接交互
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setViewMode('web');
-                                          setTimeout(() => {
-                                            void window.fmc.openMuseSpaceCard(m.spaceCard!.id);
-                                          }, 300);
-                                        }}
-                                        className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11.5px] font-medium text-indigo-800 hover:bg-indigo-50"
-                                      >
-                                        <Globe className="h-3 w-3" />
-                                        网页视图打开
-                                      </button>
-                                    </>
+                                        } finally {
+                                          setCapturingSpaceId(null);
+                                        }
+                                      }}
+                                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181b] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#27272a] disabled:opacity-60"
+                                    >
+                                      {isBusySpace ? (
+                                        <Loader2 className="h-3 w-3 animate-spin" />
+                                      ) : (
+                                        <Maximize2 className="h-3 w-3" />
+                                      )}
+                                      {isBusySpace ? '正在后台加载交互空间...' : '直接打开交互预览'}
+                                    </button>
                                   )}
                                 </div>
                               </div>
@@ -1476,10 +1512,16 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                           );
                         })() : m.mdCard ? (() => {
                           const matchedMd =
-                            mdDocs.find((d) =>
-                              d.title.includes(m.mdCard!.title.slice(0, 8)) ||
-                              m.mdCard!.title.includes(d.title.slice(0, 8))
-                            ) || null;
+                            mdDocs.find((d) => {
+                              const a = (d.title || '').trim().toLowerCase();
+                              const b = (m.mdCard!.title || '').trim().toLowerCase();
+                              return (
+                                a === b ||
+                                (b.length >= 6 &&
+                                  (a.includes(b.slice(0, 10)) || b.includes(a.slice(0, 10))))
+                              );
+                            }) || null;
+                          const isBusyMd = capturingMdId === m.mdCard!.id;
                           return (
                             <div className="mt-2.5 rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-3">
                               <div className="flex items-center justify-between gap-2">
@@ -1488,7 +1530,11 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                                   {matchedMd?.title || m.mdCard.title}
                                 </span>
                                 <span className="rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800">
-                                  {matchedMd ? '已收录 · 可直接阅读' : 'Markdown 文档'}
+                                  {matchedMd
+                                    ? matchedMd.pinnedToSidebar !== false
+                                      ? '已常驻右侧'
+                                      : '可直接阅读'
+                                    : 'Markdown 文档'}
                                 </span>
                               </div>
                               {matchedMd?.excerpt && (
@@ -1498,32 +1544,78 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                               )}
                               <div className="mt-2 flex flex-wrap gap-1.5">
                                 {matchedMd ? (
-                                  <button
-                                    type="button"
-                                    onClick={async () => {
-                                      const r = await window.fmc.readMdDoc(matchedMd.id);
-                                      if (r.ok && r.doc && typeof r.content === 'string') {
-                                        setReadingMdDoc({ doc: r.doc, content: r.content });
-                                      }
-                                    }}
-                                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181b] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#27272a]"
-                                  >
-                                    <FileText className="h-3 w-3" />
-                                    直接排版阅读
-                                  </button>
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        const r = await window.fmc.readMdDoc(matchedMd.id);
+                                        if (r.ok && r.doc && typeof r.content === 'string') {
+                                          setReadingMdDoc({ doc: r.doc, content: r.content });
+                                        }
+                                      }}
+                                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181b] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#27272a]"
+                                    >
+                                      <FileText className="h-3 w-3" />
+                                      直接打开阅读
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        const nextPin = matchedMd.pinnedToSidebar === false;
+                                        const list = await window.fmc.setMdDocPinned(matchedMd.id, nextPin);
+                                        setMdDocs(list);
+                                        flashMdTip(nextPin ? '已加入右侧文档常驻' : '已取消右侧常驻');
+                                      }}
+                                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                                        matchedMd.pinnedToSidebar !== false
+                                          ? 'border-emerald-200 bg-emerald-100/70 text-emerald-800 hover:bg-emerald-100'
+                                          : 'border-emerald-200 bg-white text-emerald-800 hover:bg-emerald-50'
+                                      }`}
+                                    >
+                                      {matchedMd.pinnedToSidebar !== false ? (
+                                        <>
+                                          <PinOff className="h-3 w-3" />
+                                          已常驻右侧
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Pin className="h-3 w-3" />
+                                          加入右侧常驻
+                                        </>
+                                      )}
+                                    </button>
+                                  </>
                                 ) : (
                                   <button
                                     type="button"
-                                    onClick={() => {
-                                      setViewMode('web');
-                                      setTimeout(() => {
-                                        void window.fmc.openMuseMdCard(m.mdCard!.id);
-                                      }, 300);
+                                    disabled={isBusyMd}
+                                    onClick={async () => {
+                                      setCapturingMdId(m.mdCard!.id);
+                                      try {
+                                        const res = await window.fmc.captureMuseMd({
+                                          domId: m.mdCard!.id,
+                                          title: m.mdCard!.title,
+                                          pinToSidebar: false
+                                        });
+                                        if (res.ok && res.doc && typeof res.content === 'string') {
+                                          const fresh = await window.fmc.listMdDocs();
+                                          setMdDocs(fresh);
+                                          setReadingMdDoc({ doc: res.doc, content: res.content });
+                                        } else {
+                                          flashMdTip(res.message || '后台静默读取 MD 正文失败，请稍后重试');
+                                        }
+                                      } finally {
+                                        setCapturingMdId(null);
+                                      }
                                     }}
-                                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181b] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#27272a]"
+                                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181b] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#27272a] disabled:opacity-60"
                                   >
-                                    <ExternalLink className="h-3 w-3" />
-                                    打开并收录 MD 文档
+                                    {isBusyMd ? (
+                                      <Loader2 className="h-3 w-3 animate-spin" />
+                                    ) : (
+                                      <FileText className="h-3 w-3" />
+                                    )}
+                                    {isBusyMd ? '正在后台静默读取...' : '直接打开阅读 MD'}
                                   </button>
                                 )}
                               </div>
@@ -1534,11 +1626,39 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                             <div className="mt-2.5 border-t border-[#f1f1f3] pt-2">
                               <button
                                 type="button"
-                                onClick={() => setViewMode('web')}
-                                className="inline-flex items-center gap-1.5 rounded-lg border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1 text-[11.5px] font-medium text-[#3f3f46] transition-colors hover:bg-[#f4f4f5] hover:text-[#111827]"
+                                disabled={capturingSpaceId === `generic-${i}`}
+                                onClick={async () => {
+                                  setCapturingSpaceId(`generic-${i}`);
+                                  try {
+                                    const spRes = await window.fmc.captureMuseSpace({ pinToSidebar: false });
+                                    if (spRes.ok && spRes.space) {
+                                      const fresh = await window.fmc.listSpaces();
+                                      setSpaces(fresh);
+                                      setPreviewSpace(spRes.space);
+                                      return;
+                                    }
+                                    const mdRes = await window.fmc.captureMuseMd({ pinToSidebar: false });
+                                    if (mdRes.ok && mdRes.doc && typeof mdRes.content === 'string') {
+                                      const fresh = await window.fmc.listMdDocs();
+                                      setMdDocs(fresh);
+                                      setReadingMdDoc({ doc: mdRes.doc, content: mdRes.content });
+                                      return;
+                                    }
+                                    flashSpaceTip('暂未在后台识别到可展开的卡片内容，可稍后重试');
+                                  } finally {
+                                    setCapturingSpaceId(null);
+                                  }
+                                }}
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1 text-[11.5px] font-medium text-[#3f3f46] transition-colors hover:bg-[#f4f4f5] hover:text-[#111827] disabled:opacity-60"
                               >
-                                <Globe className="h-3.5 w-3.5 text-[#52525b]" />
-                                包含网页交互预览/卡片 · 切至网页视图操作
+                                {capturingSpaceId === `generic-${i}` ? (
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#52525b]" />
+                                ) : (
+                                  <Sparkles className="h-3.5 w-3.5 text-[#52525b]" />
+                                )}
+                                {capturingSpaceId === `generic-${i}`
+                                  ? '正在后台解析卡片...'
+                                  : '直接打开互动卡片'}
                               </button>
                             </div>
                           )
@@ -2514,57 +2634,51 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                   )}
                 </div>
 
-                {/* 3. 生成文件与空间 (Unified Spaces + Podcasts + MD Docs + Research Notes List) */}
+                {/* 3. 常驻分类档案区：交互空间 / 播客音频 / Markdown 文档 / 云端调研笔记 */}
                 {(() => {
-                  type UnifiedArtifact =
-                    | { kind: 'space'; id: string; title: string; createdAt: string; space: PublishedSpaceItem }
-                    | { kind: 'podcast'; id: string; title: string; createdAt: string; podcast: PublishedPodcastItem }
-                    | { kind: 'md'; id: string; title: string; createdAt: string; doc: PublishedMdDocItem }
-                    | { kind: 'note'; id: string; title: string; createdAt: string; path?: string; summary: string };
-                  const allArtifacts: UnifiedArtifact[] = [
-                    ...spaces.map((sp) => ({
-                      kind: 'space' as const,
-                      id: `sp:${sp.id}`,
-                      title: sp.title,
-                      createdAt: sp.createdAt,
-                      space: sp
-                    })),
-                    ...podcasts.map((pod) => ({
-                      kind: 'podcast' as const,
-                      id: `pod:${pod.id}`,
-                      title: pod.title,
-                      createdAt: pod.createdAt,
-                      podcast: pod
-                    })),
-                    ...mdDocs.map((d) => ({
-                      kind: 'md' as const,
-                      id: `md:${d.id}`,
-                      title: d.title,
-                      createdAt: d.createdAt,
-                      doc: d
-                    })),
-                    ...researchNotes.map((n) => ({
-                      kind: 'note' as const,
-                      id: `nt:${n.id}`,
-                      title: n.title,
-                      createdAt: n.createdAt,
-                      path: n.savedFilePath,
-                      summary: n.summary
-                    }))
-                  ].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-
-                  const visibleArtifacts = showAllFiles ? allArtifacts : allArtifacts.slice(0, 4);
+                  const pinnedSpaces = spaces.filter((s) => s.pinnedToSidebar !== false);
+                  const pinnedPodcasts = podcasts.filter((p) => p.pinnedToSidebar !== false);
+                  const pinnedMdDocs = mdDocs.filter((d) => d.pinnedToSidebar !== false);
+                  const openResearchNote = async (noteId: string) => {
+                    const res = await window.fmc.readResearchNote(noteId);
+                    if (res.ok && res.note && typeof res.content === 'string') {
+                      setReadingMdDoc({
+                        doc: {
+                          id: `research:${res.note.id}`,
+                          title: res.note.title,
+                          summary: res.note.summary,
+                          excerpt: res.note.summary,
+                          mdPath: res.note.savedFilePath || '',
+                          source: 'research',
+                          createdAt: res.note.createdAt
+                        },
+                        content: res.content
+                      });
+                    } else {
+                      flashMdTip(res.message || '暂无法读取该调研笔记');
+                    }
+                  };
 
                   return (
-                    <div className="p-3.5">
-                      <div className="mb-2 flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <span className="text-[11.5px] font-medium text-[#71717a]">生成空间与文件</span>
-                          <span className="rounded-full bg-[#f4f4f5] px-1.5 py-0.2 font-mono text-[10.5px] font-medium text-[#71717a]">
-                            {allArtifacts.length}
-                          </span>
+                    <div className="divide-y divide-[#f1f1f3]">
+                      {(spaceTip || mdTip) && (
+                        <div className="px-3.5 pt-2.5">
+                          <div className="rounded-lg bg-[#f4f4f5] px-2.5 py-1.5 text-[10.5px] text-[#27272a]">
+                            {spaceTip || mdTip}
+                          </div>
                         </div>
-                        <div className="flex items-center gap-0.5">
+                      )}
+
+                      {/* 3a. 交互空间 */}
+                      <div className="p-3.5">
+                        <div className="mb-1.5 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <Layers className="h-3.5 w-3.5 text-indigo-600" />
+                            <span className="text-[11.5px] font-medium text-[#52525b]">交互空间</span>
+                            <span className="rounded-full bg-[#f4f4f5] px-1.5 py-0.2 font-mono text-[10px] font-medium text-[#71717a]">
+                              {pinnedSpaces.length}
+                            </span>
+                          </div>
                           <button
                             type="button"
                             onClick={async () => {
@@ -2576,17 +2690,80 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                           >
                             +HTML
                           </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              const res = await window.fmc.importMdDoc();
-                              if (res.message) flashMdTip(res.message);
-                            }}
-                            className="rounded px-1.5 py-0.5 text-[10px] font-medium text-[#71717a] hover:bg-[#f4f4f5] hover:text-[#111827]"
-                            title="导入本地 Markdown 文档"
-                          >
-                            +MD
-                          </button>
+                        </div>
+                        {pinnedSpaces.length === 0 ? (
+                          <div className="py-0.5 text-[11px] text-[#a1a1aa]">
+                            打开空间后点「加入右侧常驻」即可固定于此
+                          </div>
+                        ) : (
+                          <div className="space-y-1">
+                            {pinnedSpaces.map((sp) => (
+                              <div
+                                key={sp.id}
+                                className="group flex items-center gap-2 rounded-lg px-1.5 py-1.5 transition-colors hover:bg-[#f4f4f5]"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewSpace(sp)}
+                                  className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                                  title={sp.title}
+                                >
+                                  <Layers className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+                                  <span className="truncate text-[12px] font-medium text-[#111827]">
+                                    {sp.title}
+                                  </span>
+                                </button>
+                                <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openSendArtifactToCli({ kind: 'space', id: sp.id, title: sp.title })
+                                    }
+                                    className="rounded p-1 text-[#71717a] hover:bg-white hover:text-[#111827]"
+                                    title="传给本地 CLI"
+                                  >
+                                    <Terminal className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const list = await window.fmc.setSpacePinned(sp.id, false);
+                                      setSpaces(list);
+                                      flashSpaceTip('已取消常驻（仍可在聊天内直接打开）');
+                                    }}
+                                    className="rounded p-1 text-[#71717a] hover:bg-white hover:text-[#111827]"
+                                    title="取消常驻（保留聊天缓存）"
+                                  >
+                                    <PinOff className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const list = await window.fmc.deleteSpace(sp.id);
+                                      setSpaces(list);
+                                    }}
+                                    className="rounded p-1 text-[#a1a1aa] hover:bg-white hover:text-red-600"
+                                    title="彻底删除"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 3b. 播客音频 */}
+                      <div className="p-3.5">
+                        <div className="mb-1.5 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <Headphones className="h-3.5 w-3.5 text-violet-600" />
+                            <span className="text-[11.5px] font-medium text-[#52525b]">播客音频</span>
+                            <span className="rounded-full bg-[#f4f4f5] px-1.5 py-0.2 font-mono text-[10px] font-medium text-[#71717a]">
+                              {pinnedPodcasts.length}
+                            </span>
+                          </div>
                           <button
                             type="button"
                             onClick={async () => {
@@ -2599,86 +2776,38 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                             +播客
                           </button>
                         </div>
-                      </div>
-
-                      {(spaceTip || mdTip) && (
-                        <div className="mb-2 rounded-lg bg-[#f4f4f5] px-2.5 py-1.5 text-[10.5px] text-[#27272a]">
-                          {spaceTip || mdTip}
-                        </div>
-                      )}
-
-                      {allArtifacts.length === 0 ? (
-                        <div className="py-1 text-[11px] text-[#a1a1aa]">
-                          Muse 生成的交互空间、播客音频、MD 文档与调研报告会自动收录于此
-                        </div>
-                      ) : (
-                        <div className="space-y-1">
-                          {visibleArtifacts.map((art) => (
-                            <div
-                              key={art.id}
-                              className="group flex items-center gap-2 rounded-lg px-1.5 py-1.5 transition-colors hover:bg-[#f4f4f5]"
-                            >
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  if (art.kind === 'space') {
-                                    setPreviewSpace(art.space);
-                                  } else if (art.kind === 'podcast') {
-                                    setPlayingPodcastModal(art.podcast);
-                                  } else if (art.kind === 'md') {
-                                    const r = await window.fmc.readMdDoc(art.doc.id);
-                                    if (r.ok && r.doc && typeof r.content === 'string') {
-                                      setReadingMdDoc({ doc: r.doc, content: r.content });
-                                    }
-                                  } else if (art.path) {
-                                    void window.fmc.openPath(art.path);
-                                  }
-                                }}
-                                className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                                title={art.title}
+                        {pinnedPodcasts.length === 0 ? (
+                          <div className="py-0.5 text-[11px] text-[#a1a1aa]">
+                            播客卡片点击「常驻右侧」后即可随时回听
+                          </div>
+                        ) : (
+                          <div className="space-y-1">
+                            {pinnedPodcasts.map((pod) => (
+                              <div
+                                key={pod.id}
+                                className="group flex items-center gap-2 rounded-lg px-1.5 py-1.5 transition-colors hover:bg-[#f4f4f5]"
                               >
-                                {art.kind === 'space' ? (
-                                  <Layers className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
-                                ) : art.kind === 'podcast' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setPlayingPodcastModal(pod)}
+                                  className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                                  title={pod.title}
+                                >
                                   <Headphones className="h-3.5 w-3.5 shrink-0 text-violet-600" />
-                                ) : art.kind === 'md' ? (
-                                  <FileText className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                                ) : (
-                                  <BookMarked className="h-3.5 w-3.5 shrink-0 text-sky-600" />
-                                )}
-                                <span className="truncate text-[12px] font-medium text-[#111827]">
-                                  {art.title}
-                                </span>
-                                {art.kind === 'podcast' && art.podcast.durationText && (
-                                  <span className="shrink-0 font-mono text-[10px] text-[#8a8f98]">
-                                    {art.podcast.durationText}
+                                  <span className="truncate text-[12px] font-medium text-[#111827]">
+                                    {pod.title}
                                   </span>
-                                )}
-                              </button>
-
-                              {/* Compact hover actions: Send to CLI / Download / Delete */}
-                              <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
-                                {(art.kind === 'space' || art.kind === 'md') && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      openSendArtifactToCli({
-                                        kind: art.kind,
-                                        id: art.kind === 'space' ? art.space.id : art.doc.id,
-                                        title: art.title
-                                      })
-                                    }
-                                    className="rounded p-1 text-[#71717a] hover:bg-white hover:text-[#111827]"
-                                    title="传给本地 CLI 读取并执行（自动拷贝进项目 .musedeck/context/）"
-                                  >
-                                    <Terminal className="h-3 w-3" />
-                                  </button>
-                                )}
-                                {art.kind === 'podcast' && (
+                                  {pod.durationText && (
+                                    <span className="shrink-0 font-mono text-[10px] text-[#8a8f98]">
+                                      {pod.durationText}
+                                    </span>
+                                  )}
+                                </button>
+                                <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
                                   <button
                                     type="button"
                                     onClick={async () => {
-                                      const r = await window.fmc.savePodcastToDisk(art.podcast.id);
+                                      const r = await window.fmc.savePodcastToDisk(pod.id);
                                       if (r.message) flashSpaceTip(r.message);
                                     }}
                                     className="rounded p-1 text-[#71717a] hover:bg-white hover:text-[#111827]"
@@ -2686,43 +2815,174 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                                   >
                                     <Download className="h-3 w-3" />
                                   </button>
-                                )}
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const list = await window.fmc.setPodcastPinned(pod.id, false);
+                                      setPodcasts(list);
+                                      flashSpaceTip('已取消常驻（仍可在聊天内直接播放）');
+                                    }}
+                                    className="rounded p-1 text-[#71717a] hover:bg-white hover:text-[#111827]"
+                                    title="取消常驻（保留聊天缓存）"
+                                  >
+                                    <PinOff className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const list = await window.fmc.deletePodcast(pod.id);
+                                      setPodcasts(list);
+                                    }}
+                                    className="rounded p-1 text-[#a1a1aa] hover:bg-white hover:text-red-600"
+                                    title="彻底删除"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 3c. Markdown 文档 */}
+                      <div className="p-3.5">
+                        <div className="mb-1.5 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <FileText className="h-3.5 w-3.5 text-emerald-600" />
+                            <span className="text-[11.5px] font-medium text-[#52525b]">Markdown 文档</span>
+                            <span className="rounded-full bg-[#f4f4f5] px-1.5 py-0.2 font-mono text-[10px] font-medium text-[#71717a]">
+                              {pinnedMdDocs.length}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await window.fmc.importMdDoc();
+                              if (res.message) flashMdTip(res.message);
+                            }}
+                            className="rounded px-1.5 py-0.5 text-[10px] font-medium text-[#71717a] hover:bg-[#f4f4f5] hover:text-[#111827]"
+                            title="导入本地 Markdown 文档"
+                          >
+                            +MD
+                          </button>
+                        </div>
+                        {pinnedMdDocs.length === 0 ? (
+                          <div className="py-0.5 text-[11px] text-[#a1a1aa]">
+                            打开 MD 文档后点「加入右侧常驻」即可固定于此
+                          </div>
+                        ) : (
+                          <div className="space-y-1">
+                            {pinnedMdDocs.map((doc) => (
+                              <div
+                                key={doc.id}
+                                className="group flex items-center gap-2 rounded-lg px-1.5 py-1.5 transition-colors hover:bg-[#f4f4f5]"
+                              >
                                 <button
                                   type="button"
                                   onClick={async () => {
-                                    if (art.kind === 'space') {
-                                      const list = await window.fmc.deleteSpace(art.space.id);
-                                      setSpaces(list);
-                                    } else if (art.kind === 'podcast') {
-                                      const list = await window.fmc.deletePodcast(art.podcast.id);
-                                      setPodcasts(list);
-                                    } else if (art.kind === 'md') {
-                                      const list = await window.fmc.deleteMdDoc(art.doc.id);
-                                      setMdDocs(list);
-                                    } else {
-                                      void window.fmc.deleteResearchNote(art.id.slice(3));
+                                    const r = await window.fmc.readMdDoc(doc.id);
+                                    if (r.ok && r.doc && typeof r.content === 'string') {
+                                      setReadingMdDoc({ doc: r.doc, content: r.content });
                                     }
                                   }}
-                                  className="rounded p-1 text-[#a1a1aa] hover:bg-white hover:text-red-600"
-                                  title="移除"
+                                  className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                                  title={doc.title}
                                 >
-                                  <Trash2 className="h-3 w-3" />
+                                  <FileText className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                                  <span className="truncate text-[12px] font-medium text-[#111827]">
+                                    {doc.title}
+                                  </span>
                                 </button>
+                                <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openSendArtifactToCli({ kind: 'md', id: doc.id, title: doc.title })
+                                    }
+                                    className="rounded p-1 text-[#71717a] hover:bg-white hover:text-[#111827]"
+                                    title="传给本地 CLI"
+                                  >
+                                    <Terminal className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const list = await window.fmc.setMdDocPinned(doc.id, false);
+                                      setMdDocs(list);
+                                      flashMdTip('已取消常驻（仍可在聊天内直接打开）');
+                                    }}
+                                    className="rounded p-1 text-[#71717a] hover:bg-white hover:text-[#111827]"
+                                    title="取消常驻（保留聊天缓存）"
+                                  >
+                                    <PinOff className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const list = await window.fmc.deleteMdDoc(doc.id);
+                                      setMdDocs(list);
+                                    }}
+                                    className="rounded p-1 text-[#a1a1aa] hover:bg-white hover:text-red-600"
+                                    title="彻底删除"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                </div>
                               </div>
-                            </div>
-                          ))}
+                            ))}
+                          </div>
+                        )}
+                      </div>
 
-                          {allArtifacts.length > 4 && (
-                            <button
-                              type="button"
-                              onClick={() => setShowAllFiles((v) => !v)}
-                              className="mt-1 px-1.5 py-0.5 text-[11.5px] font-medium text-[#71717a] hover:text-[#111827]"
-                            >
-                              {showAllFiles ? '收起列表' : '查看全部'}
-                            </button>
-                          )}
+                      {/* 3d. 云端调研笔记 */}
+                      <div className="p-3.5">
+                        <div className="mb-1.5 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <BookMarked className="h-3.5 w-3.5 text-sky-600" />
+                            <span className="text-[11.5px] font-medium text-[#52525b]">云端调研笔记</span>
+                            <span className="rounded-full bg-[#f4f4f5] px-1.5 py-0.2 font-mono text-[10px] font-medium text-[#71717a]">
+                              {researchNotes.length}
+                            </span>
+                          </div>
                         </div>
-                      )}
+                        {researchNotes.length === 0 ? (
+                          <div className="py-0.5 text-[11px] text-[#a1a1aa]">
+                            Muse 深度调研沉淀的笔记将自动归档于此，点击直接阅读
+                          </div>
+                        ) : (
+                          <div className="space-y-1">
+                            {researchNotes.map((note) => (
+                              <div
+                                key={note.id}
+                                className="group flex items-center gap-2 rounded-lg px-1.5 py-1.5 transition-colors hover:bg-[#f4f4f5]"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => void openResearchNote(note.id)}
+                                  className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                                  title={note.title}
+                                >
+                                  <BookMarked className="h-3.5 w-3.5 shrink-0 text-sky-600" />
+                                  <span className="truncate text-[12px] font-medium text-[#111827]">
+                                    {note.title}
+                                  </span>
+                                </button>
+                                <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                                  <button
+                                    type="button"
+                                    onClick={() => void window.fmc.deleteResearchNote(note.id)}
+                                    className="rounded p-1 text-[#a1a1aa] hover:bg-white hover:text-red-600"
+                                    title="移除笔记"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   );
                 })()}
@@ -2983,6 +3243,33 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                 <span className="text-[13.5px] font-semibold text-[#111827]">Muse 播客播放器</span>
               </div>
               <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const nextPin = playingPodcastModal.pinnedToSidebar === false;
+                    const list = await window.fmc.setPodcastPinned(playingPodcastModal.id, nextPin);
+                    setPodcasts(list);
+                    setPlayingPodcastModal({ ...playingPodcastModal, pinnedToSidebar: nextPin });
+                    flashSpaceTip(nextPin ? '已加入右侧播客栏常驻' : '已从右侧播客栏移除');
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                    playingPodcastModal.pinnedToSidebar !== false
+                      ? 'bg-violet-100 text-violet-700 hover:bg-violet-200/70'
+                      : 'bg-[#18181b] text-white hover:bg-[#27272a]'
+                  }`}
+                >
+                  {playingPodcastModal.pinnedToSidebar !== false ? (
+                    <>
+                      <PinOff className="h-3 w-3" />
+                      已常驻右侧
+                    </>
+                  ) : (
+                    <>
+                      <Pin className="h-3 w-3" />
+                      加入右侧常驻
+                    </>
+                  )}
+                </button>
                 {playingPodcastModal.publicUrl && (
                   <button
                     type="button"
@@ -3059,21 +3346,55 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                     {mdTip}
                   </span>
                 )}
-                <button
-                  type="button"
-                  onClick={() =>
-                    openSendArtifactToCli({
-                      kind: 'md',
-                      id: readingMdDoc.doc.id,
-                      title: readingMdDoc.doc.title
-                    })
-                  }
-                  className="inline-flex items-center gap-1 rounded-lg border border-[#e4e4e7] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[#111827] hover:bg-[#f4f4f5]"
-                  title="将该 .md 文档同步到项目 .musedeck/context/ 并派给指定 CLI"
-                >
-                  <Terminal className="h-3 w-3" />
-                  传给 CLI
-                </button>
+                {!readingMdDoc.doc.id.startsWith('research:') && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const nextPin = readingMdDoc.doc.pinnedToSidebar === false;
+                        const list = await window.fmc.setMdDocPinned(readingMdDoc.doc.id, nextPin);
+                        setMdDocs(list);
+                        setReadingMdDoc({
+                          ...readingMdDoc,
+                          doc: { ...readingMdDoc.doc, pinnedToSidebar: nextPin }
+                        });
+                        flashMdTip(nextPin ? '已加入右侧文档常驻' : '已取消右侧常驻');
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                        readingMdDoc.doc.pinnedToSidebar !== false
+                          ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                          : 'bg-[#18181b] text-white hover:bg-[#27272a]'
+                      }`}
+                    >
+                      {readingMdDoc.doc.pinnedToSidebar !== false ? (
+                        <>
+                          <PinOff className="h-3 w-3" />
+                          已常驻右侧
+                        </>
+                      ) : (
+                        <>
+                          <Pin className="h-3 w-3" />
+                          加入右侧常驻
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openSendArtifactToCli({
+                          kind: 'md',
+                          id: readingMdDoc.doc.id,
+                          title: readingMdDoc.doc.title
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg border border-[#e4e4e7] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[#111827] hover:bg-[#f4f4f5]"
+                      title="将该 .md 文档同步到项目 .musedeck/context/ 并派给指定 CLI"
+                    >
+                      <Terminal className="h-3 w-3" />
+                      传给 CLI
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={async () => {
@@ -3085,14 +3406,16 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                   <Copy className="h-3 w-3" />
                   复制全文
                 </button>
-                <button
-                  type="button"
-                  onClick={() => void window.fmc.openPath(readingMdDoc.doc.mdPath)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[#e4e4e7] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[#52525b] hover:bg-[#f4f4f5]"
-                >
-                  <ExternalLink className="h-3 w-3" />
-                  本地打开
-                </button>
+                {readingMdDoc.doc.mdPath && (
+                  <button
+                    type="button"
+                    onClick={() => void window.fmc.openPath(readingMdDoc.doc.mdPath)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#e4e4e7] bg-white px-2.5 py-1 text-[11.5px] font-medium text-[#52525b] hover:bg-[#f4f4f5]"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                    本地打开
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setReadingMdDoc(null)}
@@ -3136,6 +3459,33 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                     {spaceTip}
                   </span>
                 )}
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const nextPin = previewSpace.pinnedToSidebar === false;
+                    const list = await window.fmc.setSpacePinned(previewSpace.id, nextPin);
+                    setSpaces(list);
+                    setPreviewSpace({ ...previewSpace, pinnedToSidebar: nextPin });
+                    flashSpaceTip(nextPin ? '已加入右侧交互空间常驻' : '已取消右侧常驻');
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
+                    previewSpace.pinnedToSidebar !== false
+                      ? 'border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+                      : 'bg-[#18181b] text-white hover:bg-[#27272a]'
+                  }`}
+                >
+                  {previewSpace.pinnedToSidebar !== false ? (
+                    <>
+                      <PinOff className="h-3 w-3" />
+                      已常驻右侧
+                    </>
+                  ) : (
+                    <>
+                      <Pin className="h-3 w-3" />
+                      加入右侧常驻
+                    </>
+                  )}
+                </button>
                 <button
                   type="button"
                   onClick={() =>

@@ -24,6 +24,8 @@ import {
   LogOut,
   MessageSquare,
   Mic,
+  Pin,
+  PinOff,
   Plus,
   PlusCircle,
   QrCode,
@@ -355,6 +357,7 @@ export const MobileApp: React.FC = () => {
   const [sending, setSending] = useState(false);
   const [refreshingQuotas, setRefreshingQuotas] = useState(false);
   const [capturingSpace, setCapturingSpace] = useState(false);
+  const [capturingMd, setCapturingMd] = useState(false);
   const [activeSpace, setActiveSpace] = useState<MobileSpaceItem | null>(null);
   const [activeDoc, setActiveDoc] = useState<{
     doc: PublishedMdDocItem;
@@ -388,7 +391,7 @@ export const MobileApp: React.FC = () => {
 
   const resolveUrl = useCallback((relPath: string): string => {
     if (!relPath) return '';
-    if (/^https?:\/\//i.test(relPath)) return relPath;
+    if (/^(https?:|data:|blob:)/i.test(relPath)) return relPath;
     const base = serverBaseRef.current;
     if (!base) return relPath;
     return `${base}${relPath.startsWith('/') ? relPath : `/${relPath}`}`;
@@ -1697,14 +1700,18 @@ export const MobileApp: React.FC = () => {
 
                 const options = !isUser && idx === latestMuseIdx ? extractLetterOptions(displayText) : [];
                 const matchedSpace = m.spaceCard
-                  ? data.spaces.find((s) =>
-                      s.title.includes(m.spaceCard!.title.slice(0, 8))
-                    ) || data.spaces[0]
+                  ? data.spaces.find((s) => {
+                      const a = (s.title || '').trim().toLowerCase();
+                      const b = (m.spaceCard!.title || '').trim().toLowerCase();
+                      return a === b || (b.length >= 6 && (a.includes(b.slice(0, 10)) || b.includes(a.slice(0, 10))));
+                    }) || null
                   : null;
                 const matchedDoc = m.mdCard
-                  ? data.mdDocs.find((d) =>
-                      d.title.includes(m.mdCard!.title.slice(0, 8))
-                    ) || data.mdDocs[0]
+                  ? data.mdDocs.find((d) => {
+                      const a = (d.title || '').trim().toLowerCase();
+                      const b = (m.mdCard!.title || '').trim().toLowerCase();
+                      return a === b || (b.length >= 6 && (a.includes(b.slice(0, 10)) || b.includes(a.slice(0, 10))));
+                    }) || null
                   : null;
                 const podcastsList = data.podcasts || [];
                 const matchedPodcast = m.podcastCard
@@ -1785,23 +1792,55 @@ export const MobileApp: React.FC = () => {
                       {m.spaceCard && (
                         <button
                           type="button"
-                          onClick={() => {
-                            if (matchedSpace) setActiveSpace(matchedSpace);
-                            else setTab('spaces');
+                          onClick={async () => {
+                            if (matchedSpace) {
+                              setActiveSpace(matchedSpace);
+                              return;
+                            }
+                            showToast('正在从电脑端自动捕获交互空间...');
+                            try {
+                              const res = await apiFetch<{
+                                ok?: boolean;
+                                message?: string;
+                                mobileSpace?: MobileSpaceItem | null;
+                                spaces?: MobileSpaceItem[];
+                              }>('/api/mobile/spaces/capture', {
+                                method: 'POST',
+                                body: JSON.stringify({
+                                  domId: m.spaceCard!.id,
+                                  title: m.spaceCard!.title,
+                                  pinToSidebar: false
+                                })
+                              });
+                              if (Array.isArray(res.spaces)) {
+                                setData((prev) => {
+                                  const next = { ...prev, spaces: res.spaces! };
+                                  persistCache(next);
+                                  return next;
+                                });
+                              }
+                              if (res.ok && res.mobileSpace) {
+                                setActiveSpace(res.mobileSpace);
+                              } else {
+                                showToast(res.message || '暂未捕获到该空间，请先在电脑端打开一次');
+                              }
+                            } catch {
+                              showToast('捕获空间失败，请检查网络连接');
+                            }
                           }}
-                          className="mt-2.5 flex w-full items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2.5 text-left active:bg-indigo-100"
+                          className="mt-2.5 flex w-full items-center justify-between gap-2 rounded-[6px] border border-[#E5E5E5] bg-[#F7F7F7] px-3 py-2.5 text-left active:bg-[#ECECEC]"
                         >
                           <div className="min-w-0">
-                            <div className="flex items-center gap-1 text-[11px] font-semibold text-indigo-700">
+                            <div className="flex items-center gap-1 text-[11px] font-semibold text-[#576B95]">
                               <Sparkles className="h-3.5 w-3.5" />
                               交互式 HTML 空间
                             </div>
-                            <div className="truncate text-[13px] font-semibold text-[#111827]">
-                              {m.spaceCard.title}
+                            <div className="truncate text-[13.5px] font-semibold text-[#191919]">
+                              {matchedSpace?.title || m.spaceCard.title}
                             </div>
                           </div>
-                          <span className="shrink-0 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11.5px] font-medium text-white">
-                            全屏打开
+                          <span className="shrink-0 rounded-[5px] bg-[#07C160] px-2.5 py-1 text-[11.5px] font-medium text-white">
+                            {matchedSpace ? '全屏打开' : '捕获打开'}
                           </span>
                         </button>
                       )}
@@ -1810,26 +1849,68 @@ export const MobileApp: React.FC = () => {
                       {m.mdCard && (
                         <button
                           type="button"
-                          onClick={() => {
-                            if (matchedDoc) void handleOpenDoc(matchedDoc);
-                            else {
-                              setTab('docs');
-                              setDocsSubTab('md');
+                          onClick={async () => {
+                            if (matchedDoc) {
+                              void handleOpenDoc(matchedDoc);
+                              return;
+                            }
+                            const placeholderDoc: PublishedMdDocItem = {
+                              id: `capturing-${m.mdCard!.id}`,
+                              title: m.mdCard!.title,
+                              summary: '',
+                              excerpt: '',
+                              mdPath: '',
+                              source: 'muse_capture',
+                              createdAt: new Date().toISOString()
+                            };
+                            setActiveDoc({ doc: placeholderDoc, content: '', loading: true });
+                            try {
+                              const res = await apiFetch<{
+                                ok?: boolean;
+                                message?: string;
+                                doc?: PublishedMdDocItem;
+                                content?: string;
+                                mdDocs?: PublishedMdDocItem[];
+                              }>('/api/mobile/mddocs/capture', {
+                                method: 'POST',
+                                body: JSON.stringify({
+                                  domId: m.mdCard!.id,
+                                  title: m.mdCard!.title,
+                                  pinToSidebar: false
+                                })
+                              });
+                              if (Array.isArray(res.mdDocs)) {
+                                setData((prev) => {
+                                  const next = { ...prev, mdDocs: res.mdDocs! };
+                                  persistCache(next);
+                                  return next;
+                                });
+                              }
+                              if (res.ok && res.doc && typeof res.content === 'string') {
+                                setActiveDoc({ doc: res.doc, content: res.content, loading: false });
+                                showToast(res.message || '已收录并打开文档');
+                              } else {
+                                setActiveDoc(null);
+                                showToast(res.message || '暂未捕获到该 MD 正文，请稍后重试');
+                              }
+                            } catch {
+                              setActiveDoc(null);
+                              showToast('捕获文档失败，请检查网络连接');
                             }
                           }}
-                          className="mt-2.5 flex w-full items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2.5 text-left active:bg-emerald-100"
+                          className="mt-2.5 flex w-full items-center justify-between gap-2 rounded-[6px] border border-[#E5E5E5] bg-[#F7F7F7] px-3 py-2.5 text-left active:bg-[#ECECEC]"
                         >
                           <div className="min-w-0">
-                            <div className="flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                            <div className="flex items-center gap-1 text-[11px] font-semibold text-[#07C160]">
                               <FileText className="h-3.5 w-3.5" />
                               Markdown 文档
                             </div>
-                            <div className="truncate text-[13px] font-semibold text-[#111827]">
-                              {m.mdCard.title}
+                            <div className="truncate text-[13.5px] font-semibold text-[#191919]">
+                              {matchedDoc?.title || m.mdCard.title}
                             </div>
                           </div>
-                          <span className="shrink-0 rounded-lg bg-emerald-700 px-2.5 py-1 text-[11.5px] font-medium text-white">
-                            阅读
+                          <span className="shrink-0 rounded-[5px] bg-[#07C160] px-2.5 py-1 text-[11.5px] font-medium text-white">
+                            {matchedDoc ? '阅读' : '收录阅读'}
                           </span>
                         </button>
                       )}
@@ -1842,8 +1923,47 @@ export const MobileApp: React.FC = () => {
                             title={matchedPodcast?.title || m.podcastCard.title}
                             subtitle={matchedPodcast?.subtitle || m.podcastCard.subtitle || '播客'}
                             durationText={matchedPodcast?.durationText || m.podcastCard.durationText}
-                            coverUrl={matchedPodcast?.coverUrl || m.podcastCard.coverUrl}
-                            audioUrl={matchedPodcast?.relativeUrl || m.podcastCard.audioUrl}
+                            coverUrl={
+                              matchedPodcast?.coverUrl
+                                ? resolveUrl(matchedPodcast.coverUrl)
+                                : m.podcastCard.coverUrl
+                                  ? resolveUrl(m.podcastCard.coverUrl)
+                                  : undefined
+                            }
+                            audioUrl={
+                              matchedPodcast?.relativeUrl
+                                ? resolveUrl(matchedPodcast.relativeUrl)
+                                : m.podcastCard.audioUrl
+                                  ? resolveUrl(m.podcastCard.audioUrl)
+                                  : undefined
+                            }
+                            pinnedToSidebar={matchedPodcast?.pinnedToSidebar}
+                            onTogglePin={
+                              matchedPodcast
+                                ? async () => {
+                                    const nextPin = matchedPodcast.pinnedToSidebar === false;
+                                    const res = await apiFetch<{
+                                      ok?: boolean;
+                                      podcasts?: MobilePodcastItem[];
+                                    }>('/api/mobile/artifacts/pin', {
+                                      method: 'POST',
+                                      body: JSON.stringify({
+                                        kind: 'podcast',
+                                        id: matchedPodcast.id,
+                                        pinned: nextPin
+                                      })
+                                    });
+                                    if (Array.isArray(res.podcasts)) {
+                                      setData((prev) => {
+                                        const next = { ...prev, podcasts: res.podcasts! };
+                                        persistCache(next);
+                                        return next;
+                                      });
+                                    }
+                                    showToast(nextPin ? '已加入电脑右侧常驻' : '已取消右侧常驻');
+                                  }
+                                : undefined
+                            }
                             onCaptureAudio={async () => {
                               try {
                                 const json = await apiFetch<{
@@ -1857,7 +1977,8 @@ export const MobileApp: React.FC = () => {
                                     domId: m.podcastCard!.id,
                                     title: m.podcastCard!.title,
                                     coverUrl: m.podcastCard!.coverUrl,
-                                    durationText: m.podcastCard!.durationText
+                                    durationText: m.podcastCard!.durationText,
+                                    pinToSidebar: false
                                   })
                                 });
                                 if (Array.isArray(json.podcasts)) {
@@ -1870,9 +1991,13 @@ export const MobileApp: React.FC = () => {
                                 if (json.ok && json.podcast?.id && json.podcast?.key) {
                                   return {
                                     ok: true,
-                                    audioUrl: `/p/${encodeURIComponent(json.podcast.id)}?k=${encodeURIComponent(json.podcast.key)}`,
+                                    audioUrl: resolveUrl(
+                                      `/p/${encodeURIComponent(json.podcast.id)}?k=${encodeURIComponent(json.podcast.key)}`
+                                    ),
                                     coverUrl: json.podcast.coverPath
-                                      ? `/p/${encodeURIComponent(json.podcast.id)}/cover?k=${encodeURIComponent(json.podcast.key)}`
+                                      ? resolveUrl(
+                                          `/p/${encodeURIComponent(json.podcast.id)}/cover?k=${encodeURIComponent(json.podcast.key)}`
+                                        )
                                       : undefined,
                                     message: json.message
                                   };
@@ -2407,43 +2532,92 @@ export const MobileApp: React.FC = () => {
                 )}
               </div>
             ) : docsSubTab === 'md' ? (
-              data.mdDocs.length === 0 ? (
-                <div className="mt-8 rounded-2xl border border-dashed border-[#d4d4d8] bg-white p-6 text-center">
-                  <FileText className="mx-auto h-7 w-7 text-[#a1a1aa]" />
-                  <div className="mt-2 text-[13.5px] font-semibold text-[#111827]">
-                    暂无收录的 Markdown 文档
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[14px] font-semibold text-[#111827]">Markdown 文档</div>
+                    <div className="text-[11px] text-[#71717a]">聊天中直接点开即可静默同步并随时精读</div>
                   </div>
-                  <p className="mt-1 text-[12px] text-[#71717a]">
-                    Muse 输出的调研报告、精读提炼或导出的 .md 文件都会自动收录在这里随时精读。
-                  </p>
+                  <button
+                    type="button"
+                    disabled={capturingMd}
+                    onClick={async () => {
+                      setCapturingMd(true);
+                      try {
+                        const json = await apiFetch<{
+                          ok?: boolean;
+                          message?: string;
+                          doc?: PublishedMdDocItem;
+                          content?: string;
+                          mdDocs?: PublishedMdDocItem[];
+                        }>('/api/mobile/mddocs/capture', {
+                          method: 'POST',
+                          body: JSON.stringify({ pinToSidebar: true })
+                        });
+                        if (Array.isArray(json.mdDocs)) {
+                          setData((prev) => {
+                            const next = { ...prev, mdDocs: json.mdDocs! };
+                            persistCache(next);
+                            return next;
+                          });
+                        }
+                        if (json.ok && json.doc && typeof json.content === 'string') {
+                          setActiveDoc({ doc: json.doc, content: json.content, loading: false });
+                        }
+                        if (json.message) showToast(json.message);
+                      } finally {
+                        setCapturingMd(false);
+                      }
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-[6px] bg-[#07C160] px-3 py-1.5 text-[12px] font-medium text-white active:bg-[#06AD56] disabled:opacity-50"
+                  >
+                    {capturingMd ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <FileText className="h-3.5 w-3.5" />
+                    )}
+                    捕获最新 MD
+                  </button>
                 </div>
-              ) : (
-                <div className="space-y-2.5">
-                  {data.mdDocs.map((doc) => (
-                    <button
-                      key={doc.id}
-                      type="button"
-                      onClick={() => void handleOpenDoc(doc)}
-                      className="block w-full rounded-2xl border border-[#eaecef] bg-white p-3.5 text-left active:bg-[#fafafa]"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="text-[14px] font-semibold text-[#111827]">{doc.title}</div>
-                        <span className="shrink-0 rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-700">
-                          MD
-                        </span>
-                      </div>
-                      {doc.excerpt && (
-                        <p className="mt-1 line-clamp-2 text-[12px] leading-relaxed text-[#71717a]">
-                          {doc.excerpt}
-                        </p>
-                      )}
-                      <div className="mt-2 text-[10.5px] text-[#a1a1aa]">
-                        {new Date(doc.createdAt).toLocaleString('zh-CN')}
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              )
+
+                {data.mdDocs.length === 0 ? (
+                  <div className="mt-6 rounded-2xl border border-dashed border-[#d4d4d8] bg-white p-6 text-center">
+                    <FileText className="mx-auto h-7 w-7 text-[#a1a1aa]" />
+                    <div className="mt-2 text-[13.5px] font-semibold text-[#111827]">
+                      暂无收录的 Markdown 文档
+                    </div>
+                    <p className="mt-1 text-[12px] text-[#71717a]">
+                      在 Muse 聊天里直接点击任意 MD 卡片即可静默打开，也可以点右上角「捕获最新 MD」。
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {data.mdDocs.map((doc) => (
+                      <button
+                        key={doc.id}
+                        type="button"
+                        onClick={() => void handleOpenDoc(doc)}
+                        className="block w-full rounded-2xl border border-[#eaecef] bg-white p-3.5 text-left active:bg-[#fafafa]"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="text-[14px] font-semibold text-[#111827]">{doc.title}</div>
+                          <span className="shrink-0 rounded bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-700">
+                            MD
+                          </span>
+                        </div>
+                        {doc.excerpt && (
+                          <p className="mt-1 line-clamp-2 text-[12px] leading-relaxed text-[#71717a]">
+                            {doc.excerpt}
+                          </p>
+                        )}
+                        <div className="mt-2 text-[10.5px] text-[#a1a1aa]">
+                          {new Date(doc.createdAt).toLocaleString('zh-CN')}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             ) : (
               <div className="space-y-3">
                 <div className="flex gap-2">
@@ -2980,6 +3154,46 @@ export const MobileApp: React.FC = () => {
             <div className="min-w-0 flex-1 truncate text-center text-[15px] font-semibold text-[#191919]">
               {activeSpace.title}
             </div>
+            <button
+              type="button"
+              onClick={async () => {
+                const nextPin = activeSpace.pinnedToSidebar === false;
+                const res = await apiFetch<{ ok?: boolean; spaces?: MobileSpaceItem[] }>(
+                  '/api/mobile/artifacts/pin',
+                  {
+                    method: 'POST',
+                    body: JSON.stringify({ kind: 'space', id: activeSpace.id, pinned: nextPin })
+                  }
+                );
+                if (Array.isArray(res.spaces)) {
+                  setData((prev) => {
+                    const next = { ...prev, spaces: res.spaces! };
+                    persistCache(next);
+                    return next;
+                  });
+                }
+                setActiveSpace({ ...activeSpace, pinnedToSidebar: nextPin });
+                showToast(nextPin ? '已加入电脑右侧常驻' : '已取消右侧常驻');
+              }}
+              className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-[6px] px-2 text-[11.5px] font-medium ${
+                activeSpace.pinnedToSidebar !== false
+                  ? 'bg-[#07C160]/12 text-[#07C160]'
+                  : 'bg-[#191919] text-white'
+              }`}
+              title={activeSpace.pinnedToSidebar !== false ? '已常驻电脑右侧栏' : '加入电脑右侧栏常驻'}
+            >
+              {activeSpace.pinnedToSidebar !== false ? (
+                <>
+                  <PinOff className="h-3.5 w-3.5" />
+                  已常驻
+                </>
+              ) : (
+                <>
+                  <Pin className="h-3.5 w-3.5" />
+                  常驻
+                </>
+              )}
+            </button>
             <a
               href={resolveUrl(activeSpace.relativeUrl)}
               target="_blank"
@@ -3016,6 +3230,51 @@ export const MobileApp: React.FC = () => {
             <div className="min-w-0 flex-1 truncate text-center text-[15px] font-semibold text-[#191919]">
               {activeDoc.doc.title}
             </div>
+            {!activeDoc.loading && !activeDoc.doc.id.startsWith('capturing-') && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const nextPin = activeDoc.doc.pinnedToSidebar === false;
+                  const res = await apiFetch<{ ok?: boolean; mdDocs?: PublishedMdDocItem[] }>(
+                    '/api/mobile/artifacts/pin',
+                    {
+                      method: 'POST',
+                      body: JSON.stringify({ kind: 'md', id: activeDoc.doc.id, pinned: nextPin })
+                    }
+                  );
+                  if (Array.isArray(res.mdDocs)) {
+                    setData((prev) => {
+                      const next = { ...prev, mdDocs: res.mdDocs! };
+                      persistCache(next);
+                      return next;
+                    });
+                  }
+                  setActiveDoc({
+                    ...activeDoc,
+                    doc: { ...activeDoc.doc, pinnedToSidebar: nextPin }
+                  });
+                  showToast(nextPin ? '已加入电脑右侧常驻' : '已取消右侧常驻');
+                }}
+                className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-[6px] px-2 text-[11.5px] font-medium ${
+                  activeDoc.doc.pinnedToSidebar !== false
+                    ? 'bg-[#07C160]/12 text-[#07C160]'
+                    : 'bg-[#191919] text-white'
+                }`}
+                title={activeDoc.doc.pinnedToSidebar !== false ? '已常驻电脑右侧栏' : '加入电脑右侧栏常驻'}
+              >
+                {activeDoc.doc.pinnedToSidebar !== false ? (
+                  <>
+                    <PinOff className="h-3.5 w-3.5" />
+                    已常驻
+                  </>
+                ) : (
+                  <>
+                    <Pin className="h-3.5 w-3.5" />
+                    常驻
+                  </>
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {

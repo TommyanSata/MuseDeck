@@ -105,6 +105,7 @@ contextBridge.exposeInMainWorld('fmc', {
   clearProactiveUnread: () => ipcRenderer.invoke('muse:clearProactiveUnread'),
   mutateOpenQuestion: (payload: Record<string, unknown>) =>
     ipcRenderer.invoke('questions:mutate', payload),
+  readResearchNote: (id: string) => ipcRenderer.invoke('research:read', id),
   deleteResearchNote: (id: string) => ipcRenderer.invoke('research:delete', id),
   getMuseExtensionStatus: () => ipcRenderer.invoke('browser:getExtensionStatus'),
   launchMuseExtensionHost: (openStore?: boolean) =>
@@ -143,7 +144,10 @@ contextBridge.exposeInMainWorld('fmc', {
 
   // Interactive HTML Spaces (hosted via public tunnel + static PDF archive)
   listSpaces: () => ipcRenderer.invoke('spaces:list'),
-  captureMuseSpace: () => ipcRenderer.invoke('spaces:captureFromMuse'),
+  captureMuseSpace: (opts?: { domId?: string; title?: string; pinToSidebar?: boolean }) =>
+    ipcRenderer.invoke('spaces:captureFromMuse', opts),
+  setSpacePinned: (spaceId: string, pinned: boolean) =>
+    ipcRenderer.invoke('spaces:setPinned', spaceId, pinned),
   importHtmlSpace: () => ipcRenderer.invoke('spaces:importHtml'),
   deleteSpace: (spaceId: string) => ipcRenderer.invoke('spaces:delete', spaceId),
   openMuseSpaceCard: (domId: string) => ipcRenderer.invoke('spaces:openCardInMuse', domId),
@@ -151,6 +155,10 @@ contextBridge.exposeInMainWorld('fmc', {
   // Generated Markdown Documents (.md)
   listMdDocs: () => ipcRenderer.invoke('mddocs:list'),
   readMdDoc: (docId: string) => ipcRenderer.invoke('mddocs:read', docId),
+  captureMuseMd: (opts?: { domId?: string; title?: string; pinToSidebar?: boolean }) =>
+    ipcRenderer.invoke('mddocs:captureFromMuse', opts),
+  setMdDocPinned: (docId: string, pinned: boolean) =>
+    ipcRenderer.invoke('mddocs:setPinned', docId, pinned),
   importMdDoc: () => ipcRenderer.invoke('mddocs:import'),
   deleteMdDoc: (docId: string) => ipcRenderer.invoke('mddocs:delete', docId),
   openMuseMdCard: (domId: string) => ipcRenderer.invoke('mddocs:openCardInMuse', domId),
@@ -162,7 +170,10 @@ contextBridge.exposeInMainWorld('fmc', {
     title?: string;
     coverUrl?: string;
     durationText?: string;
+    pinToSidebar?: boolean;
   }) => ipcRenderer.invoke('podcasts:captureFromMuse', opts),
+  setPodcastPinned: (podcastId: string, pinned: boolean) =>
+    ipcRenderer.invoke('podcasts:setPinned', podcastId, pinned),
   importAudioPodcast: () => ipcRenderer.invoke('podcasts:importAudio'),
   deletePodcast: (podcastId: string) => ipcRenderer.invoke('podcasts:delete', podcastId),
   openMusePodcastCard: (domId: string) => ipcRenderer.invoke('podcasts:openCardInMuse', domId),

@@ -38,13 +38,24 @@ export interface MobileBridgeHooks {
     hasPendingPermission: boolean;
   };
   getMuseActivity?: () => unknown;
-  captureSpaceFromMuse: () => Promise<{ ok: boolean; space?: unknown; message: string }>;
+  captureSpaceFromMuse: (opts?: {
+    domId?: string;
+    title?: string;
+    pinToSidebar?: boolean;
+  }) => Promise<{ ok: boolean; space?: unknown; message: string }>;
+  captureMdFromMuse?: (opts?: {
+    domId?: string;
+    title?: string;
+    pinToSidebar?: boolean;
+  }) => Promise<{ ok: boolean; doc?: unknown; content?: string; message: string }>;
   capturePodcastFromMuse?: (opts?: {
     domId?: string;
     title?: string;
     coverUrl?: string;
     durationText?: string;
+    pinToSidebar?: boolean;
   }) => Promise<{ ok: boolean; podcast?: unknown; message: string }>;
+  setArtifactPinned?: (kind: 'space' | 'md' | 'podcast', id: string, pinned: boolean) => boolean;
   clickMuseAction?: (actionId: string) => Promise<{ ok: boolean; message: string }>;
   approveProject: (forceDefault?: boolean) => Promise<unknown>;
   approvePlan: (choice?: 'A' | 'B' | 'C') => Promise<unknown>;
@@ -605,6 +616,7 @@ export class MobileHub {
       title: sp.title,
       summary: sp.summary || '',
       projectId: sp.projectId || '',
+      pinnedToSidebar: sp.pinnedToSidebar,
       createdAt: sp.createdAt,
       relativeUrl: `/s/${encodeURIComponent(sp.id)}?k=${encodeURIComponent(sp.key)}`,
       previewUrl: sp.previewPngPath
@@ -625,6 +637,7 @@ export class MobileHub {
       durationSec: pod.durationSec,
       mimeType: pod.mimeType,
       projectId: pod.projectId || '',
+      pinnedToSidebar: pod.pinnedToSidebar,
       createdAt: pod.createdAt,
       relativeUrl: `/p/${encodeURIComponent(pod.id)}?k=${encodeURIComponent(pod.key)}`,
       coverUrl: pod.coverPath
@@ -1189,14 +1202,43 @@ self.addEventListener('fetch', (event) => {
       return true;
     }
 
-    // 10. Remotely Capture Latest Space from Muse WebView
-    if (req.method === 'POST' && pathname === '/api/mobile/spaces/capture') {
-      const result = this.hooks
-        ? await this.hooks.captureSpaceFromMuse()
-        : { ok: false, message: '桌面端空间捕获未就绪' };
+    // 9.5 Remotely Capture Markdown Doc from Muse WebView (on-demand instant reading on Mobile!)
+    if (req.method === 'POST' && pathname === '/api/mobile/mddocs/capture') {
+      const body = await this.readJsonBody(req);
+      const result = this.hooks?.captureMdFromMuse
+        ? await this.hooks.captureMdFromMuse({
+            domId: typeof body.domId === 'string' ? body.domId : undefined,
+            title: typeof body.title === 'string' ? body.title : undefined,
+            pinToSidebar: typeof body.pinToSidebar === 'boolean' ? body.pinToSidebar : undefined
+          })
+        : { ok: false, message: '桌面端 MD 捕获未就绪' };
       this.sendMobileJson(req, res, 200, {
         ...result,
-        spaces: this.serializeSpacesForMobile()
+        mdDocs: this.mdDocs ? this.mdDocs.listDocs() : []
+      });
+      return true;
+    }
+
+    // 10. Remotely Capture Specific or Latest Space from Muse WebView
+    if (req.method === 'POST' && pathname === '/api/mobile/spaces/capture') {
+      const body = await this.readJsonBody(req);
+      const result = this.hooks
+        ? await this.hooks.captureSpaceFromMuse({
+            domId: typeof body.domId === 'string' ? body.domId : undefined,
+            title: typeof body.title === 'string' ? body.title : undefined,
+            pinToSidebar: typeof body.pinToSidebar === 'boolean' ? body.pinToSidebar : undefined
+          })
+        : { ok: false, message: '桌面端空间捕获未就绪' };
+      const allSpaces = this.serializeSpacesForMobile();
+      const capturedId =
+        result.space && typeof result.space === 'object'
+          ? String((result.space as { id?: string }).id || '')
+          : '';
+      const matchedMobileSpace = capturedId ? allSpaces.find((s) => s.id === capturedId) : allSpaces[0];
+      this.sendMobileJson(req, res, 200, {
+        ...result,
+        mobileSpace: matchedMobileSpace || null,
+        spaces: allSpaces
       });
       return true;
     }
@@ -1209,11 +1251,28 @@ self.addEventListener('fetch', (event) => {
             domId: typeof body.domId === 'string' ? body.domId : undefined,
             title: typeof body.title === 'string' ? body.title : undefined,
             coverUrl: typeof body.coverUrl === 'string' ? body.coverUrl : undefined,
-            durationText: typeof body.durationText === 'string' ? body.durationText : undefined
+            durationText: typeof body.durationText === 'string' ? body.durationText : undefined,
+            pinToSidebar: typeof body.pinToSidebar === 'boolean' ? body.pinToSidebar : undefined
           })
         : { ok: false, message: '桌面端播客捕获未就绪' };
       this.sendMobileJson(req, res, 200, {
         ...result,
+        podcasts: this.serializePodcastsForMobile()
+      });
+      return true;
+    }
+
+    // 10.55 Pin / Unpin an Artifact on Desktop Right Sidebar
+    if (req.method === 'POST' && pathname === '/api/mobile/artifacts/pin') {
+      const body = await this.readJsonBody(req);
+      const kind = body.kind === 'space' || body.kind === 'md' || body.kind === 'podcast' ? body.kind : '';
+      const id = String(body.id || '').trim();
+      const pinned = Boolean(body.pinned);
+      const ok = kind && id && this.hooks?.setArtifactPinned ? this.hooks.setArtifactPinned(kind, id, pinned) : false;
+      this.sendMobileJson(req, res, 200, {
+        ok,
+        spaces: this.serializeSpacesForMobile(),
+        mdDocs: this.mdDocs ? this.mdDocs.listDocs() : [],
         podcasts: this.serializePodcastsForMobile()
       });
       return true;
