@@ -31,6 +31,13 @@ export interface WhatsNewInfo {
 }
 
 export const BUILTIN_RELEASE_HIGHLIGHTS: Record<string, { title: string; highlights: string[] }> = {
+  '1.3.1': {
+    title: '全新 MuseDeck 品牌默认图标（全平台同步焕新） · 包含 v1.3.0 全部可靠性与新 UI 升级',
+    highlights: [
+      '⚠️ 从 v1.2.x 升级前必读：请先完全退出 MuseDeck（含系统托盘）并备份整个 fmc-data 目录！首次启动 v1.3.x 会将项目历史迁入 messages.sqlite，不可直接降级与旧版共用同一目录',
+      '全新 MuseDeck 品牌默认图标：全平台同步替换为纯图形蓝紫指挥家 M 徽章图标（去除底部文字、1024×1024 高清主图与 6 档多分辨率 Windows ICO），覆盖 Windows/macOS/Linux 桌面安装包与托盘、桌面端左上角徽章、Android/iOS 启动图标及手机端 PWA'
+    ]
+  },
   '1.3.0': {
     title: '可靠性与 SQLite 历史库全面升级 · Git 安全回退与远程权限护栏 · 全端深浅色新 UI',
     highlights: [

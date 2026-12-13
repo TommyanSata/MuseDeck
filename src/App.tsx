@@ -1,4 +1,5 @@
 import { PanelLeft, Settings2 } from 'lucide-react';
+import appIconUrl from './assets/app-icon.png';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Building2,
@@ -808,9 +809,11 @@ export const App: React.FC = () => {
               className="flex items-center gap-2 rounded-xl px-1.5 py-1 text-[14.5px] font-bold tracking-tight text-[#0f172a] transition-colors hover:bg-[#e8ecf2]"
               title="切换 Muse 形象展示 / 精简模式"
             >
-              <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-gradient-to-br from-[#1e293b] to-[#09090b] text-amber-300 shadow-2xs ring-1 ring-black/10">
-                <Sparkles className="h-3.5 w-3.5" />
-              </span>
+              <img
+                src={appIconUrl}
+                alt="MuseDeck"
+                className="h-6 w-6 shrink-0 rounded-lg object-cover shadow-2xs"
+              />
               <span>MuseDeck</span>
               <ChevronDown
                 className={`h-3.5 w-3.5 text-[#64748b] transition-transform ${
