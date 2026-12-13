@@ -1,3 +1,4 @@
+const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
@@ -81,16 +82,45 @@ if (fs.existsSync(iosDir)) {
     console.log('[patch-capacitor-native] Patched iOS Info.plist');
   }
 
-  const iosIconDest = path.join(
-    iosDir,
-    'App',
-    'App',
-    'Assets.xcassets',
-    'AppIcon.appiconset',
-    'AppIcon-512@2x.png'
-  );
-  if (fs.existsSync(iconSrc) && fs.existsSync(path.dirname(iosIconDest))) {
-    fs.copyFileSync(iconSrc, iosIconDest);
-    console.log('[patch-capacitor-native] Applied MuseDeck iOS AppIcon');
+  const appIconDir = path.join(iosDir, 'App', 'App', 'Assets.xcassets', 'AppIcon.appiconset');
+  const iosIconDest = path.join(appIconDir, 'AppIcon-512@2x.png');
+  if (fs.existsSync(iconSrc) && fs.existsSync(appIconDir)) {
+    let resized = false;
+    if (process.platform === 'darwin') {
+      try {
+        execFileSync('sips', ['-z', '1024', '1024', '-s', 'format', 'png', iconSrc, '--out', iosIconDest], {
+          stdio: 'inherit'
+        });
+        resized = true;
+      } catch (err) {
+        console.warn('[patch-capacitor-native] sips resize failed, falling back to copy:', err.message);
+      }
+    }
+    if (!resized) {
+      fs.copyFileSync(iconSrc, iosIconDest);
+    }
+    fs.writeFileSync(
+      path.join(appIconDir, 'Contents.json'),
+      JSON.stringify(
+        {
+          images: [
+            {
+              filename: 'AppIcon-512@2x.png',
+              idiom: 'universal',
+              platform: 'ios',
+              size: '1024x1024'
+            }
+          ],
+          info: {
+            author: 'xcode',
+            version: 1
+          }
+        },
+        null,
+        2
+      ),
+      'utf-8'
+    );
+    console.log('[patch-capacitor-native] Applied 1024x1024 MuseDeck iOS AppIcon + Contents.json');
   }
 }
