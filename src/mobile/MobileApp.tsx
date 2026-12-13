@@ -15,6 +15,7 @@ import {
   HelpCircle,
   KeyRound,
   Layers,
+  Lightbulb,
   Loader2,
   LogOut,
   MessageSquare,
@@ -22,81 +23,71 @@ import {
   Plus,
   RefreshCw,
   Shield,
+  ShieldCheck,
+  Sliders,
   Smartphone,
   Sparkles,
   Square,
   StopCircle,
   Terminal,
+  Users,
   Wifi,
   X
 } from 'lucide-react';
 import {
-  AggregatedMessage,
   MuseActivityTrace,
   MuseChatMessage,
   OpenQuestionItem,
-  PermissionLevel,
+  OrgDecisionMode,
   PublishedMdDocItem,
+  SystemHealthStatus,
   WorkflowRunState
 } from '../types';
+import { parseInlineAndMultilineOptions } from '../components/OrgAvatar';
 import { PodcastPlayerCard } from '../components/PodcastPlayerCard';
-
-type MobileTab = 'chat' | 'spaces' | 'docs' | 'console';
-
-interface MobileSpaceItem {
-  id: string;
-  key: string;
-  title: string;
-  summary?: string;
-  projectId?: string;
-  createdAt: string;
-  relativeUrl: string;
-  previewUrl?: string;
-}
-
-interface MobilePodcastItem {
-  id: string;
-  key: string;
-  title: string;
-  subtitle?: string;
-  summary?: string;
-  durationText?: string;
-  durationSec?: number;
-  mimeType?: string;
-  projectId?: string;
-  createdAt: string;
-  relativeUrl: string;
-  coverUrl?: string;
-}
-
-interface MobileBootstrapData {
-  deviceName?: string;
-  messages: MuseChatMessage[];
-  hasPendingPermission: boolean;
-  museLive: { isBusy: boolean; statusText: string; hasPendingPermission: boolean };
-  activity?: MuseActivityTrace | null;
-  workflow: WorkflowRunState | null;
-  permissionLevel: PermissionLevel;
-  spaces: MobileSpaceItem[];
-  mdDocs: PublishedMdDocItem[];
-  podcasts?: MobilePodcastItem[];
-  projects: Array<{ id: string; name: string; description?: string; repoPath?: string; updatedAt: string }>;
-  openQuestions: OpenQuestionItem[];
-  recentCliMessages: AggregatedMessage[];
-  enabledClis: Array<{ id: string; defaultModel: string; reasoningEffort?: string }>;
-  activePresetName: string;
-  endpoints: {
-    lanUrl: string;
-    publicUrl: string;
-    desktopHost: string;
-  };
-}
+import { MobileOrgView } from './MobileOrgView';
+import { MobileRosterCard } from './MobileRosterCard';
+import {
+  MobileBootstrapData,
+  MobileOrgPatch,
+  MobilePodcastItem,
+  MobileSpaceItem,
+  MobileTab
+} from './types';
 
 const STORAGE_TOKEN_KEY = 'musedeck:mobile:token';
 const STORAGE_DEVICE_KEY = 'musedeck:mobile:device';
 const STORAGE_CACHE_KEY = 'musedeck:mobile:cache:v1';
 const STORAGE_DRAFT_KEY = 'musedeck:mobile:draft';
 const STORAGE_ENDPOINTS_KEY = 'musedeck:mobile:endpoints';
+const STORAGE_SERVER_BASE_KEY = 'musedeck:mobile:serverBase';
+
+function detectIsNativeShell(): boolean {
+  const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+  if (cap?.isNativePlatform?.()) return true;
+  if (window.location.protocol === 'capacitor:' || window.location.protocol === 'file:') return true;
+  if (
+    (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') &&
+    !window.location.pathname.startsWith('/m') &&
+    window.location.port !== '5173' &&
+    window.location.port !== '18787'
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function normalizeServerBase(raw: string): string {
+  const s = (raw || '').trim();
+  if (!s) return '';
+  try {
+    const withProto = /^https?:\/\//i.test(s) ? s : `https://${s}`;
+    const u = new URL(withProto);
+    return `${u.protocol}//${u.host}`;
+  } catch {
+    return s.replace(/\/+$/, '');
+  }
+}
 
 function isLanHostname(hostname: string): boolean {
   return (
@@ -127,23 +118,11 @@ function cleanUserText(raw: string): string {
 }
 
 function extractLetterOptions(text: string): Array<{ letter: string; label: string }> {
-  const lines = (text || '').split(/\r?\n/);
-  const found: Array<{ letter: string; label: string }> = [];
-  const seen = new Set<string>();
-  for (const raw of lines) {
-    const m = raw.trim().match(/^(?:\*\*)?([A-D])(?:\*\*)?\s*[.、:：)\]]\s*(.+)$/);
-    if (m) {
-      const letter = m[1].toUpperCase();
-      if (!seen.has(letter)) {
-        seen.add(letter);
-        found.push({
-          letter,
-          label: m[2].replace(/\*\*/g, '').trim().slice(0, 72)
-        });
-      }
-    }
+  const qs = parseInlineAndMultilineOptions(text);
+  if (qs.length > 0 && qs[0].options.length >= 2) {
+    return qs[0].options.map((o) => ({ letter: o.key, label: o.label.slice(0, 72) }));
   }
-  return found.length >= 2 ? found : [];
+  return [];
 }
 
 function formatInlineMd(text: string): React.ReactNode[] {
@@ -301,6 +280,12 @@ function formatTimeShort(iso?: string): string {
 }
 
 export const MobileApp: React.FC = () => {
+  const isNativeShell = useMemo(() => detectIsNativeShell(), []);
+  const [serverBase, setServerBase] = useState<string>(() => {
+    const saved = localStorage.getItem(STORAGE_SERVER_BASE_KEY) || '';
+    return saved ? normalizeServerBase(saved) : '';
+  });
+  const [serverInput, setServerInput] = useState<string>(() => localStorage.getItem(STORAGE_SERVER_BASE_KEY) || '');
   const [token, setToken] = useState<string>(() => localStorage.getItem(STORAGE_TOKEN_KEY) || '');
   const [deviceName, setDeviceName] = useState<string>(
     () => localStorage.getItem(STORAGE_DEVICE_KEY) || ''
@@ -310,7 +295,9 @@ export const MobileApp: React.FC = () => {
   const [pinInput, setPinInput] = useState('');
   const [deviceNickname, setDeviceNickname] = useState('');
 
-  const [tab, setTab] = useState<MobileTab>('chat');
+  const [tab, setTab] = useState<MobileTab>('groups');
+  const [selectedGroupId, setSelectedGroupId] = useState('');
+  const [proposingGroup, setProposingGroup] = useState(false);
   const [docsSubTab, setDocsSubTab] = useState<'md' | 'podcasts' | 'questions'>('md');
   const [capturingPodcast, setCapturingPodcast] = useState(false);
   const [connState, setConnState] = useState<'connecting' | 'online' | 'reconnecting'>('connecting');
@@ -338,6 +325,16 @@ export const MobileApp: React.FC = () => {
       recentCliMessages: [],
       enabledClis: [],
       activePresetName: 'Muse 智能决策组',
+      orgGroups: [],
+      orgMembers: [],
+      orgDepartments: [],
+      orgMessages: [],
+      orgSharedFiles: [],
+      pendingMuseProposal: null,
+      orgDecisionMode: 'smart',
+      autonomousThinkingEnabled: true,
+      availableClis: [],
+      systemHealth: null,
       endpoints: { lanUrl: '', publicUrl: '', desktopHost: '' }
     };
   });
@@ -365,8 +362,25 @@ export const MobileApp: React.FC = () => {
   const chatEndRef = useRef<HTMLDivElement | null>(null);
   const tokenRef = useRef(token);
   tokenRef.current = token;
+  const serverBaseRef = useRef(serverBase);
+  serverBaseRef.current = serverBase;
 
-  const isLanNow = useMemo(() => isLanHostname(window.location.hostname), []);
+  const resolveUrl = useCallback((relPath: string): string => {
+    if (!relPath) return '';
+    if (/^https?:\/\//i.test(relPath)) return relPath;
+    const base = serverBaseRef.current;
+    if (!base) return relPath;
+    return `${base}${relPath.startsWith('/') ? relPath : `/${relPath}`}`;
+  }, []);
+
+  const isLanNow = useMemo(() => {
+    try {
+      const host = serverBase ? new URL(serverBase).hostname : window.location.hostname;
+      return isLanHostname(host);
+    } catch {
+      return isLanHostname(window.location.hostname);
+    }
+  }, [serverBase]);
   const isStandalonePwa = useMemo(() => {
     const nav = window.navigator as Navigator & { standalone?: boolean };
     return (
@@ -394,6 +408,33 @@ export const MobileApp: React.FC = () => {
     }
   }, []);
 
+  const applyOrgPatch = useCallback(
+    (patch: MobileOrgPatch) => {
+      setData((prev) => {
+        const next: MobileBootstrapData = {
+          ...prev,
+          ...(patch.orgGroups !== undefined ? { orgGroups: patch.orgGroups } : {}),
+          ...(patch.orgMembers !== undefined ? { orgMembers: patch.orgMembers } : {}),
+          ...(patch.orgDepartments !== undefined ? { orgDepartments: patch.orgDepartments } : {}),
+          ...(patch.orgMessages !== undefined ? { orgMessages: patch.orgMessages } : {}),
+          ...(patch.orgSharedFiles !== undefined ? { orgSharedFiles: patch.orgSharedFiles } : {}),
+          ...(patch.pendingMuseProposal !== undefined ? { pendingMuseProposal: patch.pendingMuseProposal } : {}),
+          ...(patch.orgDecisionMode !== undefined ? { orgDecisionMode: patch.orgDecisionMode } : {}),
+          ...(patch.autonomousThinkingEnabled !== undefined
+            ? { autonomousThinkingEnabled: patch.autonomousThinkingEnabled }
+            : {}),
+          ...(patch.availableClis !== undefined ? { availableClis: patch.availableClis } : {}),
+          ...(patch.museAvatarUrl !== undefined ? { museAvatarUrl: patch.museAvatarUrl } : {}),
+          ...(patch.museAvatarKind !== undefined ? { museAvatarKind: patch.museAvatarKind } : {}),
+          ...(patch.systemHealth !== undefined ? { systemHealth: patch.systemHealth } : {})
+        };
+        persistCache(next);
+        return next;
+      });
+    },
+    [persistCache]
+  );
+
   const apiFetch = useCallback(
     async <T,>(url: string, init?: RequestInit): Promise<T & { ok?: boolean; unauthorized?: boolean; error?: string }> => {
       const headers: Record<string, string> = {
@@ -403,9 +444,11 @@ export const MobileApp: React.FC = () => {
       if (tokenRef.current) {
         headers['Authorization'] = `Bearer ${tokenRef.current}`;
       }
-      const resp = await fetch(url, {
+      const targetUrl = resolveUrl(url);
+      const isCrossOrigin = Boolean(serverBaseRef.current);
+      const resp = await fetch(targetUrl, {
         ...init,
-        credentials: 'same-origin',
+        credentials: isCrossOrigin ? 'omit' : 'same-origin',
         headers
       });
       const json = (await resp.json().catch(() => ({ ok: false, error: `HTTP ${resp.status}` }))) as T & {
@@ -419,7 +462,7 @@ export const MobileApp: React.FC = () => {
       }
       return json;
     },
-    []
+    [resolveUrl]
   );
 
   const loadBootstrap = useCallback(
@@ -540,7 +583,7 @@ export const MobileApp: React.FC = () => {
     const connectSse = () => {
       if (closed || !tokenRef.current) return;
       setConnState((c) => (c === 'online' ? 'online' : 'connecting'));
-      es = new EventSource(`/api/mobile/stream?mtoken=${encodeURIComponent(tokenRef.current)}`);
+      es = new EventSource(resolveUrl(`/api/mobile/stream?mtoken=${encodeURIComponent(tokenRef.current)}`));
 
       es.addEventListener('connected', () => {
         setConnState('online');
@@ -683,11 +726,46 @@ export const MobileApp: React.FC = () => {
               permissionLevel: patch.permissionLevel || prev.permissionLevel,
               openQuestions: patch.openQuestions || prev.openQuestions,
               projects: patch.projects || prev.projects,
-              recentCliMessages: patch.recentCliMessages || prev.recentCliMessages
+              recentCliMessages: patch.recentCliMessages || prev.recentCliMessages,
+              ...(patch.orgGroups !== undefined ? { orgGroups: patch.orgGroups } : {}),
+              ...(patch.orgMembers !== undefined ? { orgMembers: patch.orgMembers } : {}),
+              ...(patch.orgDepartments !== undefined ? { orgDepartments: patch.orgDepartments } : {}),
+              ...(patch.orgMessages !== undefined ? { orgMessages: patch.orgMessages } : {}),
+              ...(patch.orgSharedFiles !== undefined ? { orgSharedFiles: patch.orgSharedFiles } : {}),
+              ...(patch.pendingMuseProposal !== undefined ? { pendingMuseProposal: patch.pendingMuseProposal } : {}),
+              ...(patch.orgDecisionMode !== undefined ? { orgDecisionMode: patch.orgDecisionMode } : {}),
+              ...(patch.autonomousThinkingEnabled !== undefined
+                ? { autonomousThinkingEnabled: patch.autonomousThinkingEnabled }
+                : {}),
+              ...(patch.systemHealth !== undefined ? { systemHealth: patch.systemHealth } : {})
             };
             persistCache(next);
             return next;
           });
+        } catch {
+          // ignore
+        }
+      });
+
+      es.addEventListener('cliChunk', (ev) => {
+        try {
+          const chunk = JSON.parse((ev as MessageEvent).data) as { messageId?: string; delta?: string };
+          if (!chunk?.messageId || !chunk?.delta) return;
+          setData((prev) => ({
+            ...prev,
+            recentCliMessages: (prev.recentCliMessages || []).map((m) =>
+              m.id === chunk.messageId ? { ...m, content: (m.content || '') + chunk.delta } : m
+            )
+          }));
+        } catch {
+          // ignore
+        }
+      });
+
+      es.addEventListener('health', (ev) => {
+        try {
+          const h = JSON.parse((ev as MessageEvent).data) as SystemHealthStatus;
+          setData((prev) => ({ ...prev, systemHealth: h }));
         } catch {
           // ignore
         }
@@ -718,7 +796,7 @@ export const MobileApp: React.FC = () => {
       if (retryTimer) window.clearTimeout(retryTimer);
       es?.close();
     };
-  }, [token, loadBootstrap, persistCache, showToast]);
+  }, [token, serverBase, resolveUrl, loadBootstrap, persistCache, showToast]);
 
   useEffect(() => {
     try {
@@ -736,19 +814,46 @@ export const MobileApp: React.FC = () => {
 
   const handlePinPair = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanPin = pinInput.trim();
-    if (cleanPin.length < 4) {
+    let effectiveBase = serverBase;
+    let cleanPin = pinInput.trim();
+    let extractedCode = '';
+
+    // Allow pasting full QR pair URL (e.g. https://fmc-hub.xxx.ts.net/m/#pair=xxxx) in either field!
+    const maybeUrl = serverInput.trim() || (cleanPin.startsWith('http') ? cleanPin : '');
+    if (maybeUrl) {
+      try {
+        const parsed = new URL(/^https?:\/\//i.test(maybeUrl) ? maybeUrl : `https://${maybeUrl}`);
+        effectiveBase = `${parsed.protocol}//${parsed.host}`;
+        const hashParams = new URLSearchParams((parsed.hash || '').replace(/^#/, ''));
+        const hashCode = hashParams.get('pair');
+        if (hashCode) extractedCode = hashCode;
+      } catch {
+        effectiveBase = normalizeServerBase(maybeUrl);
+      }
+    }
+
+    if (isNativeShell && !effectiveBase) {
+      setPairError('请先填写电脑端 MuseDeck 公网域名（如 https://fmc-hub.xxx.ts.net）或局域网地址');
+      return;
+    }
+    if (!extractedCode && cleanPin.length < 4) {
       setPairError('请输入电脑端显示的 6 位临时码，或你设置的自定义固定配对码');
       return;
     }
+
     setPairingBusy(true);
     setPairError('');
     try {
-      const resp = await fetch('/api/mobile/pair', {
+      const targetPairUrl = effectiveBase ? `${effectiveBase}/api/mobile/pair` : '/api/mobile/pair';
+      const resp = await fetch(targetPairUrl, {
         method: 'POST',
-        credentials: 'same-origin',
+        credentials: effectiveBase ? 'omit' : 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin: cleanPin, deviceName: deviceNickname.trim() || undefined })
+        body: JSON.stringify(
+          extractedCode
+            ? { code: extractedCode, deviceName: deviceNickname.trim() || undefined }
+            : { pin: cleanPin, deviceName: deviceNickname.trim() || undefined }
+        )
       });
       const res = (await resp.json()) as {
         ok?: boolean;
@@ -757,6 +862,11 @@ export const MobileApp: React.FC = () => {
         error?: string;
       };
       if (res.ok && res.token) {
+        if (effectiveBase) {
+          localStorage.setItem(STORAGE_SERVER_BASE_KEY, effectiveBase);
+          serverBaseRef.current = effectiveBase;
+          setServerBase(effectiveBase);
+        }
         localStorage.setItem(STORAGE_TOKEN_KEY, res.token);
         if (res.deviceName) {
           localStorage.setItem(STORAGE_DEVICE_KEY, res.deviceName);
@@ -770,7 +880,7 @@ export const MobileApp: React.FC = () => {
         setPairError(res.error || '配对码无效或已过期');
       }
     } catch {
-      setPairError('连接失败，请确认电脑端 MuseDeck 正在运行');
+      setPairError('连接失败，请确认电脑端地址正确且 MuseDeck 正在运行');
     } finally {
       setPairingBusy(false);
     }
@@ -964,6 +1074,14 @@ export const MobileApp: React.FC = () => {
   const handleSwitchEndpoint = (targetBase: string) => {
     if (!targetBase || !token) return;
     const clean = targetBase.replace(/\/+$/, '');
+    if (isNativeShell || serverBase) {
+      localStorage.setItem(STORAGE_SERVER_BASE_KEY, clean);
+      serverBaseRef.current = clean;
+      setServerBase(clean);
+      setServerInput(clean);
+      showToast(isLanHostname(new URL(clean).hostname) ? '已无缝切换至局域网直连' : '已无缝切换至公网 HTTPS 通道');
+      return;
+    }
     window.location.href = `${clean}/m/#resume=${encodeURIComponent(token)}`;
   };
 
@@ -983,25 +1101,63 @@ export const MobileApp: React.FC = () => {
     [data.recentCliMessages]
   );
 
+  const busyOrgMembersCount = useMemo(
+    () => (data.orgMembers || []).filter((m) => m.kind === 'cli' && m.status === 'busy').length,
+    [data.orgMembers]
+  );
+
+  const handleLaunchGroupProposal = async (promptText: string) => {
+    const clean = promptText.trim();
+    if (!clean || proposingGroup) return;
+    setProposingGroup(true);
+    try {
+      const res = await apiFetch<MobileOrgPatch>('/api/mobile/org/propose', {
+        method: 'POST',
+        body: JSON.stringify({ taskPrompt: clean })
+      });
+      if (res.ok) {
+        applyOrgPatch(res);
+        setDraft('');
+        showToast('已生成建群与成员确认卡');
+      } else {
+        showToast(res.error || '生成组队建议失败');
+      }
+    } finally {
+      setProposingGroup(false);
+    }
+  };
+
+  const handleToggleAutonomous = async () => {
+    const nextVal = data.autonomousThinkingEnabled === false;
+    const res = await apiFetch<{ enabled?: boolean }>('/api/mobile/muse/autonomous', {
+      method: 'POST',
+      body: JSON.stringify({ enabled: nextVal })
+    });
+    if (res.ok) {
+      applyOrgPatch({ autonomousThinkingEnabled: nextVal });
+      showToast(nextVal ? '已开启 Muse 自主思考' : '已暂停 Muse 自主思考');
+    }
+  };
+
   // ================= UNPAIRED SCREEN =================
   if (!token) {
     return (
-      <div className="flex min-h-[100dvh] flex-col items-center justify-center bg-[#fafafa] px-5 py-8">
-        <div className="w-full max-w-sm rounded-3xl border border-[#eaecef] bg-white p-6 shadow-sm">
+      <div className="flex min-h-[100dvh] flex-col items-center justify-center bg-[#f8f9fb] px-5 py-8">
+        <div className="w-full max-w-sm rounded-3xl border border-[#dfe3ec] bg-white p-6 shadow-popover">
           <div className="flex items-center gap-3">
             <img
               src="/m/icon.png"
               alt="MuseDeck"
-              className="h-11 w-11 rounded-2xl border border-[#eaecef] bg-[#18181b] object-cover"
+              className="h-11 w-11 rounded-2xl border border-[#e5e7ee] bg-[#0f172a] object-cover shadow-2xs"
               onError={(e) => {
                 (e.currentTarget as HTMLImageElement).style.display = 'none';
               }}
             />
             <div>
-              <h1 className="text-[18px] font-bold tracking-tight text-[#111827]">
+              <h1 className="text-[18px] font-bold tracking-tight text-[#0f172a]">
                 MuseDeck 随身工作台
               </h1>
-              <p className="text-[12px] text-[#71717a]">免 VPN 直连你的电脑端 · 全屏交互空间</p>
+              <p className="text-[12px] text-[#64748b]">免 VPN 直连电脑端 · 群聊协作与全屏空间</p>
             </div>
           </div>
 
@@ -1018,6 +1174,21 @@ export const MobileApp: React.FC = () => {
                   最简单方式：直接用手机相机扫描电脑端 <strong>MuseDeck → 手机直连</strong> 的二维码即可免输入秒连；也可以在下方手动输入 6 位配对码。
                 </div>
               </div>
+
+              {isNativeShell && (
+                <div>
+                  <label className="mb-1.5 block text-[12px] font-medium text-[#3f3f46]">
+                    电脑端 MuseDeck 地址（公网域名 / 局域网 IP / 完整配对链接）
+                  </label>
+                  <input
+                    type="url"
+                    value={serverInput}
+                    onChange={(e) => setServerInput(e.target.value)}
+                    placeholder="https://fmc-hub.xxxx.ts.net 或 http://192.168.1.5:18787"
+                    className="w-full rounded-xl border border-[#e4e4e7] bg-white px-3.5 py-2.5 font-mono text-[12.5px] text-[#0f172a] outline-none focus:border-[#0f172a]"
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="mb-1.5 block text-[12px] font-medium text-[#3f3f46]">
@@ -1055,8 +1226,8 @@ export const MobileApp: React.FC = () => {
 
               <button
                 type="submit"
-                disabled={pinInput.trim().length < 4}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#18181b] py-3 text-[14px] font-semibold text-white active:scale-[0.99] disabled:opacity-40"
+                disabled={pinInput.trim().length < 4 && !serverInput.includes('#pair=')}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0f172a] py-3 text-[14px] font-semibold text-white active:scale-[0.99] disabled:opacity-40"
               >
                 <KeyRound className="h-4 w-4" />
                 验证并连接电脑端
@@ -1078,36 +1249,36 @@ export const MobileApp: React.FC = () => {
   })();
 
   return (
-    <div className="flex h-[100dvh] flex-col overflow-hidden bg-[#fafafa] text-[#111827]">
+    <div className="flex h-[100dvh] w-full max-w-[100vw] flex-col overflow-hidden bg-[#f8f9fb] text-[#0f172a]">
       {/* Toast Notification */}
       {toast && (
-        <div className="pointer-events-none fixed left-1/2 top-14 z-50 -translate-x-1/2 rounded-full bg-[#18181b]/95 px-4 py-2 text-[12.5px] font-medium text-white shadow-lg">
+        <div className="pointer-events-none fixed left-1/2 top-14 z-50 -translate-x-1/2 rounded-full bg-[#0f172a]/95 px-4 py-2 text-[12.5px] font-medium text-white shadow-popover">
           {toast}
         </div>
       )}
 
       {/* Top Safe-Area Header */}
       <header
-        className="flex shrink-0 items-center justify-between border-b border-[#eaecef] bg-white/95 px-4 pb-2.5 backdrop-blur-md"
+        className="flex shrink-0 items-center justify-between border-b border-[#e5e7ee] bg-white/95 px-4 pb-2.5 backdrop-blur-md"
         style={{ paddingTop: 'max(10px, env(safe-area-inset-top))' }}
       >
         <div className="flex items-center gap-2.5">
           <img
             src="/m/icon.png"
             alt="Muse"
-            className="h-8 w-8 rounded-xl border border-[#eaecef] bg-[#18181b] object-cover"
+            className="h-8 w-8 rounded-xl border border-[#e5e7ee] bg-[#0f172a] object-cover shadow-2xs"
             onError={(e) => {
               (e.currentTarget as HTMLImageElement).style.display = 'none';
             }}
           />
           <div>
-            <div className="flex items-center gap-1.5 text-[15px] font-semibold leading-tight text-[#111827]">
+            <div className="flex items-center gap-1.5 text-[15px] font-bold tracking-[-0.01em] leading-tight text-[#0f172a]">
               <span>MuseDeck</span>
               <span
-                className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+                className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
                   connState === 'online'
-                    ? 'bg-emerald-50 text-emerald-700'
-                    : 'bg-amber-50 text-amber-700'
+                    ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/70'
+                    : 'bg-amber-50 text-amber-700 ring-1 ring-amber-200/70'
                 }`}
               >
                 <span
@@ -1118,12 +1289,14 @@ export const MobileApp: React.FC = () => {
                 {connState === 'online' ? (isLanNow ? '局域网' : '公网实时') : '重连中'}
               </span>
             </div>
-            <div className="text-[11px] text-[#71717a]">
+            <div className="text-[11px] text-[#64748b]">
               {data.museLive.isBusy
                 ? data.museLive.statusText || 'Muse 正在深度思考中...'
-                : data.endpoints.desktopHost
-                  ? `${data.endpoints.desktopHost} · ${data.activePresetName}`
-                  : data.activePresetName}
+                : busyOrgMembersCount > 0
+                  ? `${busyOrgMembersCount} 位 CLI 员工正在执行任务`
+                  : data.endpoints.desktopHost
+                    ? `${data.endpoints.desktopHost} · ${data.activePresetName}`
+                    : data.activePresetName}
             </div>
           </div>
         </div>
@@ -1133,7 +1306,7 @@ export const MobileApp: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowPwaGuide(true)}
-              className="rounded-lg border border-[#e4e4e7] bg-[#fafafa] px-2 py-1 text-[11px] font-medium text-[#3f3f46] active:bg-[#f4f4f5]"
+              className="rounded-xl border border-[#e2e5ec] bg-[#f8f9fb] px-2.5 py-1 text-[11px] font-semibold text-[#334155] active:bg-[#eef0f5]"
             >
               加桌面
             </button>
@@ -1141,13 +1314,34 @@ export const MobileApp: React.FC = () => {
           <button
             type="button"
             onClick={() => void loadBootstrap(true)}
-            className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#e4e4e7] bg-white text-[#52525b] active:bg-[#f4f4f5]"
+            className="flex h-8 w-8 items-center justify-center rounded-xl border border-[#e2e5ec] bg-white text-[#475569] shadow-2xs active:bg-[#f1f5f9]"
             aria-label="刷新同步"
           >
             <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />
           </button>
         </div>
       </header>
+
+      {/* ================= TAB 0: ORG GROUPS & DEPARTMENTS & DMs ================= */}
+      {tab === 'groups' && (
+        <MobileOrgView
+          orgGroups={data.orgGroups || []}
+          orgMembers={data.orgMembers || []}
+          orgDepartments={data.orgDepartments || []}
+          orgMessages={data.orgMessages || []}
+          orgSharedFiles={data.orgSharedFiles || []}
+          orgDecisionMode={data.orgDecisionMode || 'smart'}
+          recentCliMessages={data.recentCliMessages || []}
+          availableClis={data.availableClis || []}
+          museAvatarUrl={data.museAvatarUrl}
+          museAvatarKind={data.museAvatarKind}
+          selectedGroupId={selectedGroupId}
+          onSelectGroupId={setSelectedGroupId}
+          apiFetch={apiFetch}
+          onOrgPatch={applyOrgPatch}
+          showToast={showToast}
+        />
+      )}
 
       {/* ================= TAB 1: CHAT ================= */}
       {tab === 'chat' && (
@@ -1241,10 +1435,10 @@ export const MobileApp: React.FC = () => {
                     className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
                   >
                     <div
-                      className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 shadow-[0_1px_2px_rgba(0,0,0,0.04)] ${
+                      className={`max-w-[88%] rounded-2xl px-3.5 py-2.5 shadow-bubble ${
                         isUser
-                          ? 'rounded-br-md bg-[#18181b] text-white'
-                          : 'rounded-bl-md border border-[#eaecef] bg-white text-[#111827]'
+                          ? 'rounded-br-sm bg-gradient-to-br from-[#0f172a] to-[#1e293b] text-white'
+                          : 'rounded-bl-sm border border-[#e5e7ee] bg-white text-[#0f172a]'
                       }`}
                     >
                       {displayText && <MobileRichText text={displayText} dark={isUser} />}
@@ -1620,11 +1814,50 @@ export const MobileApp: React.FC = () => {
                 </div>
               );
             })()}
+            {data.pendingMuseProposal && (
+              <MobileRosterCard
+                proposal={data.pendingMuseProposal}
+                orgGroups={data.orgGroups || []}
+                orgMembers={data.orgMembers || []}
+                orgDepartments={data.orgDepartments || []}
+                availableClis={data.availableClis || []}
+                apiFetch={apiFetch}
+                onOrgPatch={applyOrgPatch}
+                onConfirmed={(grp) => {
+                  setSelectedGroupId(grp.id);
+                  setTab('groups');
+                }}
+                showToast={showToast}
+              />
+            )}
             <div ref={chatEndRef} />
           </div>
 
           {/* Sticky Composer */}
-          <div className="shrink-0 border-t border-[#eaecef] bg-white px-3 py-2">
+          <div className="shrink-0 border-t border-[#e5e7ee] bg-white/95 px-3 py-2 backdrop-blur-md">
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => void handleToggleAutonomous()}
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                  data.autonomousThinkingEnabled !== false
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                    : 'border-[#e2e5ec] bg-[#f8f9fb] text-[#64748b]'
+                }`}
+              >
+                <Lightbulb className="h-3 w-3" />
+                <span>自主思考：{data.autonomousThinkingEnabled !== false ? '开' : '关'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={!draft.trim() || proposingGroup}
+                onClick={() => void handleLaunchGroupProposal(draft)}
+                className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50/80 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 active:bg-indigo-100 disabled:opacity-40"
+              >
+                {proposingGroup ? <Loader2 className="h-3 w-3 animate-spin" /> : <Users className="h-3 w-3" />}
+                建群组队
+              </button>
+            </div>
             {listeningVoice && (
               <div className="mb-1.5 flex items-center justify-between rounded-xl bg-red-50 px-3 py-1.5 text-[11.5px] text-red-700">
                 <span className="inline-flex items-center gap-1.5 font-medium">
@@ -1652,7 +1885,7 @@ export const MobileApp: React.FC = () => {
                   }
                 }}
                 placeholder="给 Muse 总管发指令（免 VPN 直连电脑）..."
-                className="max-h-28 min-h-[40px] flex-1 resize-none rounded-2xl border border-[#e4e4e7] bg-[#fafafa] px-3.5 py-2.5 text-[14.5px] leading-snug text-[#111827] outline-none focus:border-[#18181b] focus:bg-white"
+                className="max-h-28 min-h-[40px] flex-1 resize-none rounded-2xl border border-[#dfe3ec] bg-[#fafbfc] px-3.5 py-2.5 text-[14.5px] leading-snug text-[#0f172a] shadow-composer outline-none focus:border-[#0f172a] focus:bg-white"
               />
               <button
                 type="button"
@@ -1660,7 +1893,7 @@ export const MobileApp: React.FC = () => {
                 className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border active:scale-95 ${
                   listeningVoice
                     ? 'border-red-500 bg-red-600 text-white'
-                    : 'border-[#e4e4e7] bg-[#fafafa] text-[#52525b]'
+                    : 'border-[#e2e5ec] bg-white text-[#475569] shadow-2xs'
                 }`}
                 aria-label="语音输入"
               >
@@ -1670,7 +1903,7 @@ export const MobileApp: React.FC = () => {
                 type="button"
                 disabled={!draft.trim() || sending}
                 onClick={() => void handleSend()}
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#18181b] text-white active:scale-95 disabled:opacity-35"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-[#0f172a] text-white shadow-2xs active:scale-95 disabled:opacity-35"
                 aria-label="发送"
               >
                 {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-5 w-5" />}
@@ -1722,7 +1955,7 @@ export const MobileApp: React.FC = () => {
                 >
                   {sp.previewUrl && (
                     <img
-                      src={sp.previewUrl}
+                      src={resolveUrl(sp.previewUrl)}
                       alt={sp.title}
                       loading="lazy"
                       className="h-36 w-full border-b border-[#f1f1f3] object-cover object-top bg-[#fafafa]"
@@ -1848,8 +2081,8 @@ export const MobileApp: React.FC = () => {
                         title={pod.title}
                         subtitle={pod.subtitle || '播客'}
                         durationText={pod.durationText}
-                        coverUrl={pod.coverUrl}
-                        audioUrl={pod.relativeUrl}
+                        coverUrl={pod.coverUrl ? resolveUrl(pod.coverUrl) : undefined}
+                        audioUrl={resolveUrl(pod.relativeUrl)}
                       />
                     ))}
                   </div>
@@ -1991,7 +2224,7 @@ export const MobileApp: React.FC = () => {
 
             <div className="mt-2.5 space-y-1.5 text-[12px] text-[#52525b]">
               <div>
-                当前访问：<span className="font-mono text-[#111827]">{window.location.origin}</span>
+                当前访问：<span className="font-mono text-[#111827]">{serverBase || window.location.origin}</span>
               </div>
             </div>
 
@@ -2029,8 +2262,88 @@ export const MobileApp: React.FC = () => {
             </div>
           </section>
 
+          {/* Host Keep-Awake & System Health + Org Decision Mode */}
+          {data.systemHealth && (
+            <section className="rounded-2xl border border-[#e5e7ee] bg-white p-4 shadow-card">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-[14px] font-semibold text-[#0f172a]">
+                  <ShieldCheck className={`h-4 w-4 ${data.systemHealth.keepAwakeActive ? 'text-emerald-600' : 'text-[#94a3b8]'}`} />
+                  电脑端健康与防休眠
+                </div>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
+                    data.systemHealth.keepAwakeActive
+                      ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/80'
+                      : 'bg-[#f1f5f9] text-[#64748b]'
+                  }`}
+                >
+                  {data.systemHealth.keepAwakeActive ? '防休眠守护中' : '常规省电'}
+                </span>
+              </div>
+              <div className="mt-2.5 grid grid-cols-3 gap-2 text-center">
+                <div className="rounded-xl border border-[#eef0f4] bg-[#f8f9fb] p-2">
+                  <div className="font-mono text-[13px] font-bold text-[#0f172a] tabular-nums">
+                    {Math.round(data.systemHealth.freeMemMb / 1024 * 10) / 10} GB
+                  </div>
+                  <div className="text-[10.5px] text-[#64748b]">可用内存</div>
+                </div>
+                <div className="rounded-xl border border-[#eef0f4] bg-[#f8f9fb] p-2">
+                  <div className="font-mono text-[13px] font-bold text-[#0f172a] tabular-nums">
+                    {data.systemHealth.freeDiskGb ?? '—'} GB
+                  </div>
+                  <div className="text-[10.5px] text-[#64748b]">剩余磁盘</div>
+                </div>
+                <div className="rounded-xl border border-[#eef0f4] bg-[#f8f9fb] p-2">
+                  <div className="font-mono text-[13px] font-bold text-[#0f172a] tabular-nums">
+                    {data.systemHealth.activeTasks}
+                  </div>
+                  <div className="text-[10.5px] text-[#64748b]">运行任务</div>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* Team Decision Mode Switcher */}
+          <section className="rounded-2xl border border-[#e5e7ee] bg-white p-4 shadow-card">
+            <div className="flex items-center gap-2 text-[14px] font-semibold text-[#0f172a]">
+              <Sliders className="h-4 w-4 text-[#0f172a]" />
+              建群与成员选型策略
+            </div>
+            <div className="mt-2.5 grid grid-cols-3 gap-2">
+              {(
+                [
+                  { id: 'smart', label: '智能决策' },
+                  { id: 'habit', label: '用户习惯' },
+                  { id: 'custom', label: '自主决策' }
+                ] as Array<{ id: OrgDecisionMode; label: string }>
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={async () => {
+                    const res = await apiFetch<MobileOrgPatch>('/api/mobile/org/decision-mode', {
+                      method: 'POST',
+                      body: JSON.stringify({ mode: m.id })
+                    });
+                    if (res.ok) {
+                      applyOrgPatch(res);
+                      showToast(`已切换为：${m.label}`);
+                    }
+                  }}
+                  className={`rounded-xl border py-2 text-[12px] font-semibold transition-all ${
+                    (data.orgDecisionMode || 'smart') === m.id
+                      ? 'border-[#0f172a] bg-[#0f172a] text-white shadow-2xs'
+                      : 'border-[#e2e5ec] bg-[#f8f9fb] text-[#475569]'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          </section>
+
           {/* Local CLI Permission & Fleet */}
-          <section className="rounded-2xl border border-[#eaecef] bg-white p-4">
+          <section className="rounded-2xl border border-[#e5e7ee] bg-white p-4 shadow-card">
             <div className="flex items-center gap-2 text-[14px] font-semibold text-[#111827]">
               <Shield className="h-4 w-4 text-[#18181b]" />
               本地 CLI 执行权限
@@ -2176,17 +2489,24 @@ export const MobileApp: React.FC = () => {
         </div>
       )}
 
-      {/* ================= BOTTOM TAB BAR ================= */}
+      {/* ================= BOTTOM TAB BAR (5 Flagship v1.1 Tabs) ================= */}
       <nav
-        className="grid shrink-0 grid-cols-4 border-t border-[#eaecef] bg-white/95 backdrop-blur-md"
+        className="grid shrink-0 grid-cols-5 border-t border-[#e5e7ee] bg-white/95 backdrop-blur-md"
         style={{ paddingBottom: 'max(6px, env(safe-area-inset-bottom))' }}
       >
         {(
           [
-            { id: 'chat', label: '对话', icon: MessageSquare, badge: 0 },
-            { id: 'spaces', label: '空间', icon: Sparkles, badge: data.spaces.length },
-            { id: 'docs', label: '文档', icon: FileText, badge: data.mdDocs.length + openQuestionsCount },
-            { id: 'console', label: '控制台', icon: Terminal, badge: runningTasksCount }
+            { id: 'groups', label: '群聊', icon: Users, badge: busyOrgMembersCount, badgeCls: 'bg-red-500' },
+            { id: 'chat', label: 'Muse', icon: MessageSquare, badge: data.pendingMuseProposal ? 1 : 0, badgeCls: 'bg-indigo-600' },
+            { id: 'spaces', label: '空间', icon: Sparkles, badge: data.spaces.length, badgeCls: 'bg-[#0f172a]' },
+            {
+              id: 'docs',
+              label: '文档',
+              icon: FileText,
+              badge: data.mdDocs.length + (data.podcasts || []).length + openQuestionsCount,
+              badgeCls: 'bg-[#0f172a]'
+            },
+            { id: 'console', label: '控制台', icon: Terminal, badge: runningTasksCount, badgeCls: 'bg-amber-500' }
           ] as const
         ).map((it) => {
           const Icon = it.icon;
@@ -2197,22 +2517,23 @@ export const MobileApp: React.FC = () => {
               type="button"
               onClick={() => setTab(it.id)}
               className={`relative flex flex-col items-center justify-center gap-0.5 pt-2 pb-1 transition-colors ${
-                active ? 'text-[#111827]' : 'text-[#a1a1aa]'
+                active ? 'text-[#0f172a]' : 'text-[#94a3b8]'
               }`}
             >
+              {active && (
+                <span className="absolute top-0 left-1/2 h-[2.5px] w-7 -translate-x-1/2 rounded-b-full bg-[#0f172a]" />
+              )}
               <div className="relative">
                 <Icon className="h-5 w-5" />
-                {it.badge > 0 && it.id !== 'chat' && (
+                {it.badge > 0 && (
                   <span
-                    className={`absolute -right-2.5 -top-1 rounded-full px-1 text-[9.5px] font-bold leading-tight text-white ${
-                      it.id === 'console' ? 'bg-amber-500' : 'bg-[#18181b]'
-                    }`}
+                    className={`absolute -right-2.5 -top-1 rounded-full px-1 text-[9.5px] font-bold leading-tight text-white tabular-nums ${it.badgeCls}`}
                   >
                     {it.badge > 99 ? '99' : it.badge}
                   </span>
                 )}
               </div>
-              <span className={`text-[10.5px] ${active ? 'font-semibold' : 'font-medium'}`}>
+              <span className={`text-[10.5px] ${active ? 'font-bold' : 'font-medium'}`}>
                 {it.label}
               </span>
             </button>
@@ -2238,7 +2559,7 @@ export const MobileApp: React.FC = () => {
               {activeSpace.title}
             </div>
             <a
-              href={activeSpace.relativeUrl}
+              href={resolveUrl(activeSpace.relativeUrl)}
               target="_blank"
               rel="noopener noreferrer"
               className="flex h-8 w-8 items-center justify-center rounded-lg border border-[#e4e4e7] text-[#52525b]"
@@ -2248,7 +2569,7 @@ export const MobileApp: React.FC = () => {
             </a>
           </div>
           <iframe
-            src={activeSpace.relativeUrl}
+            src={resolveUrl(activeSpace.relativeUrl)}
             title={activeSpace.title}
             className="min-h-0 w-full flex-1 border-0 bg-white"
             sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"

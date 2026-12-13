@@ -238,6 +238,14 @@ export class TunnelManager {
       return st;
     }
 
+    if (!isWin) {
+      try {
+        fs.chmodSync(binPath, 0o755);
+      } catch {
+        // ignore if read-only mount
+      }
+    }
+
     const stateDir = path.join(app.getPath('userData'), 'fmc-data', 'tsnet-state');
     fs.mkdirSync(stateDir, { recursive: true });
 

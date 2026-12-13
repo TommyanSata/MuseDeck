@@ -411,7 +411,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <h2 className="text-[13.5px] font-semibold tracking-[-0.01em] text-[#0f172a]">软件设置</h2>
         </div>
         <span className="rounded-full border border-[#e2e5ec] bg-[#f8f9fb] px-2.5 py-0.5 font-mono text-[11px] font-medium text-[#64748b]">
-          MuseDeck v1.1.0
+          MuseDeck v1.2.0
         </span>
       </header>
 
@@ -1219,7 +1219,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <div className="flex items-center gap-2 font-medium text-[#111827]">
                       <span>软件版本与在线更新</span>
                       <span className="rounded-md bg-[#f4f4f5] px-2 py-0.5 font-mono text-[11px] text-[#52525b]">
-                        v1.1.0
+                        v1.2.0
                       </span>
                     </div>
                     <div className="mt-0.5 text-[11.5px] text-[#71717a]">

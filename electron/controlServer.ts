@@ -387,6 +387,7 @@ export class ControlServer {
     this.podcasts = podcasts;
     this.onPodcastPublished = onPodcastPublished;
     this.mobileHub = new MobileHub(store, workflow, spaces, mdDocs, podcasts);
+    this.mobileHub.setGuestShare(this.guestShare);
   }
 
   private groupOrg?: GroupOrgManager;
@@ -395,10 +396,12 @@ export class ControlServer {
 
   setGroupOrg(org: GroupOrgManager): void {
     this.groupOrg = org;
+    this.mobileHub.setGroupOrg(org);
   }
 
   setCheckpoints(cp: CheckpointManager): void {
     this.checkpoints = cp;
+    this.mobileHub.setCheckpoints(cp);
   }
 
   setMobileHooks(hooks: MobileBridgeHooks): void {

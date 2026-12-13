@@ -230,6 +230,23 @@ export async function locateCommand(cmd: string): Promise<string> {
     for (const p of candidates) {
       if (p && fs.existsSync(p)) return p;
     }
+  } else {
+    // macOS GUI apps launched from Finder/Dock do not inherit ~/.zshrc PATH; probe common Unix/Homebrew locations!
+    const home = os.homedir();
+    const unixCandidates = [
+      `/opt/homebrew/bin/${cmd}`,
+      `/usr/local/bin/${cmd}`,
+      path.join(home, '.local', 'bin', cmd),
+      path.join(home, '.npm-global', 'bin', cmd),
+      path.join(home, '.volta', 'bin', cmd),
+      path.join(home, '.nvm', 'current', 'bin', cmd),
+      path.join(home, '.bun', 'bin', cmd),
+      path.join(home, '.antigravity', 'bin', cmd),
+      `/usr/bin/${cmd}`
+    ];
+    for (const p of unixCandidates) {
+      if (p && fs.existsSync(p)) return p;
+    }
   }
   return '';
 }
@@ -397,6 +414,9 @@ export function runCliPackageCommand(
         ? def.psUpdateCommand
         : undefined;
 
+  if (!isWin && def.id === 'antigravity' && action === 'install') {
+    cmdStr = 'curl -fsSL https://antigravity.google/cli/install.sh | bash';
+  }
   if (!isWin && def.id === 'muse-code' && (action === 'install' || action === 'update')) {
     cmdStr =
       action === 'update'

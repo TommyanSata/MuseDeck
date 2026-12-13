@@ -7,8 +7,22 @@ import zlib from 'zlib';
 import { app } from 'electron';
 import QRCode from 'qrcode';
 import { URL } from 'url';
+import { CheckpointManager } from './checkpointManager';
+import { CLI_REGISTRY } from './cliScanner';
+import { GroupOrgManager } from './groupOrgManager';
+import { GuestShareManager } from './guestShareManager';
+import { SystemHealthStatus } from './keepAwake';
 import { MdDocManager, PodcastManager, PublishedPodcast, PublishedSpace, SpaceManager } from './spaceManager';
-import { FmcState, FmcStore, MobilePairedDevice, PermissionLevel } from './store';
+import {
+  FmcState,
+  FmcStore,
+  MobilePairedDevice,
+  OrgDecisionMode,
+  OrgDepartmentLeadMode,
+  OrgProposedMember,
+  PermissionLevel,
+  ReasoningEffort
+} from './store';
 import { WorkflowManager } from './workflowManager';
 
 export interface MobileBridgeHooks {
@@ -40,6 +54,8 @@ export interface MobileBridgeHooks {
   addWorkflowBudget: (extraTokens?: number) => Promise<unknown>;
   cancelTask: (taskId: string) => boolean;
   setPermissionLevel: (level: PermissionLevel) => FmcState;
+  setAutonomousThinking?: (enabled: boolean) => Promise<{ ok: boolean; enabled: boolean }>;
+  getSystemHealth?: () => SystemHealthStatus | null;
   mutateOpenQuestion: (payload: Record<string, unknown>) => Promise<FmcState>;
   getTunnelUrl: () => string;
   onStateChanged: () => void;
@@ -198,6 +214,9 @@ export class MobileHub {
   private spaces?: SpaceManager;
   private mdDocs?: MdDocManager;
   private podcasts?: PodcastManager;
+  private groupOrg?: GroupOrgManager;
+  private checkpoints?: CheckpointManager;
+  private guestShare?: GuestShareManager;
   private hooks?: MobileBridgeHooks;
   private tickets: PairingTicket[] = [];
   private sseClients = new Map<string, SseClient>();
@@ -232,6 +251,55 @@ export class MobileHub {
 
   setHooks(hooks: MobileBridgeHooks): void {
     this.hooks = hooks;
+  }
+
+  setGroupOrg(org: GroupOrgManager): void {
+    this.groupOrg = org;
+  }
+
+  setCheckpoints(cp: CheckpointManager): void {
+    this.checkpoints = cp;
+  }
+
+  setGuestShare(gs: GuestShareManager): void {
+    this.guestShare = gs;
+  }
+
+  private buildOrgPayload(st: FmcState): Record<string, unknown> {
+    const customClis = (st.customAcpAgents || []).map((a) => ({
+      id: a.id,
+      name: `${a.name} (ACP)`,
+      defaultModel: st.cliConfigs?.[a.id]?.defaultModel || 'acp-default',
+      models: ['acp-default'],
+      enabled: Boolean(st.cliConfigs?.[a.id]?.enabled)
+    }));
+    const builtinClis = CLI_REGISTRY.map((c) => {
+      const cfg = st.cliConfigs?.[c.id];
+      const mergedModels = Array.from(
+        new Set([cfg?.defaultModel || '', ...(cfg?.allowedModels || []), ...c.models].filter(Boolean))
+      );
+      return {
+        id: c.id,
+        name: c.name,
+        defaultModel: cfg?.defaultModel || c.models[0] || '',
+        models: mergedModels,
+        enabled: Boolean(cfg?.enabled)
+      };
+    });
+    return {
+      orgGroups: st.orgGroups || [],
+      orgMembers: st.orgMembers || [],
+      orgDepartments: st.orgDepartments || [],
+      orgMessages: (st.orgMessages || []).slice(-180),
+      orgSharedFiles: (st.orgSharedFiles || []).slice(0, 80),
+      pendingMuseProposal: st.pendingMuseProposal || null,
+      orgDecisionMode: st.orgDecisionMode || 'smart',
+      autonomousThinkingEnabled: st.workflow?.autonomousThinkingEnabled !== false,
+      availableClis: [...builtinClis, ...customClis],
+      museAvatarUrl: st.muse?.avatarUrl || '',
+      museAvatarKind: st.muse?.avatarKind || 'image',
+      systemHealth: this.hooks?.getSystemHealth?.() || null
+    };
   }
 
   stop(): void {
@@ -516,6 +584,7 @@ export class MobileHub {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Headers': 'Content-Type, Authorization',
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Private-Network': 'true',
       ...extraHeaders
     });
   }
@@ -583,13 +652,13 @@ export class MobileHub {
       const manifest = {
         name: 'MuseDeck 随身工作台',
         short_name: 'MuseDeck',
-        description: '直连你的本地 MuseDeck 桌面总控台 · 免 VPN 聊天、交互空间、MD 文档与 CLI 监控',
+        description: '直连你的本地 MuseDeck 桌面总控台 · 群聊组织协作、交互空间、播客、代码 Diff 与 CLI 监控',
         start_url: '/m/',
         scope: '/m/',
         display: 'standalone',
-        orientation: 'portrait',
-        background_color: '#ffffff',
-        theme_color: '#18181b',
+        orientation: 'any',
+        background_color: '#f8f9fb',
+        theme_color: '#0f172a',
         icons: [
           { src: '/m/icon.png', sizes: '192x192', type: 'image/png', purpose: 'any maskable' },
           { src: '/m/icon.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' }
@@ -893,7 +962,8 @@ self.addEventListener('fetch', (event) => {
         'Cache-Control': 'no-cache, no-transform',
         Connection: 'keep-alive',
         'X-Accel-Buffering': 'no',
-        'Access-Control-Allow-Origin': '*'
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Private-Network': 'true'
       });
       const cid = `sse-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
       this.sseClients.set(cid, { id: cid, deviceId: auth.deviceId, res });
@@ -980,6 +1050,7 @@ self.addEventListener('fetch', (event) => {
         recentCliMessages,
         enabledClis,
         activePresetName: activePreset?.name || 'Muse 智能决策组',
+        ...this.buildOrgPayload(st),
         endpoints: {
           lanUrl,
           publicUrl,
@@ -1160,6 +1231,411 @@ self.addEventListener('fetch', (event) => {
         ok: true,
         openQuestions: (next || this.store.getState()).openQuestions || []
       });
+      return true;
+    }
+
+    // 12. Muse Autonomous Thinking Switch
+    if (req.method === 'POST' && pathname === '/api/mobile/muse/autonomous') {
+      const body = await this.readJsonBody(req);
+      const enabled = Boolean(body.enabled);
+      const resToggle = this.hooks?.setAutonomousThinking
+        ? await this.hooks.setAutonomousThinking(enabled)
+        : (() => {
+            this.store.update((s) => {
+              if (s.workflow) s.workflow.autonomousThinkingEnabled = enabled;
+            });
+            this.hooks?.onStateChanged();
+            return { ok: true, enabled };
+          })();
+      this.sendMobileJson(req, res, 200, resToggle);
+      return true;
+    }
+
+    // ================= 13. v1.1 ORG GROUPS / DEPARTMENTS / MEMBERS / DIFF / GUEST SHARE =================
+    if (pathname.startsWith('/api/mobile/org/')) {
+      if (!this.groupOrg) {
+        this.sendMobileJson(req, res, 503, { ok: false, error: '组织群聊服务尚未就绪' });
+        return true;
+      }
+      try {
+        // Propose team (Steps 1 & 2)
+        if (req.method === 'POST' && pathname === '/api/mobile/org/propose') {
+          const body = await this.readJsonBody(req);
+          const taskPrompt = String(body.taskPrompt || '').trim();
+          if (!taskPrompt) {
+            this.sendMobileJson(req, res, 400, { ok: false, error: '请输入任务内容' });
+            return true;
+          }
+          const result = await this.groupOrg.proposeTeam({
+            taskPrompt,
+            sourceGroupId: typeof body.sourceGroupId === 'string' ? body.sourceGroupId : undefined,
+            groupAction:
+              body.groupAction === 'create_new' || body.groupAction === 'use_existing'
+                ? body.groupAction
+                : undefined,
+            targetGroupName: typeof body.targetGroupName === 'string' ? body.targetGroupName : undefined,
+            targetGroupId: typeof body.targetGroupId === 'string' ? body.targetGroupId : undefined
+          });
+          this.sendMobileJson(req, res, 200, {
+            ok: true,
+            proposal: result.proposal,
+            groupMessage: result.groupMessage,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+
+        // Confirm Step 1 & 2 Roster Proposal
+        if (req.method === 'POST' && pathname === '/api/mobile/org/confirm-roster') {
+          const body = await this.readJsonBody(req);
+          const members = Array.isArray(body.members) ? (body.members as OrgProposedMember[]) : [];
+          if (members.length === 0) {
+            this.sendMobileJson(req, res, 400, { ok: false, error: '请至少保留一名团队成员' });
+            return true;
+          }
+          const result = await this.groupOrg.confirmRoster({
+            proposalId: String(body.proposalId || `oprop-${Date.now()}`),
+            sourceGroupId: typeof body.sourceGroupId === 'string' ? body.sourceGroupId : undefined,
+            messageId: typeof body.messageId === 'string' ? body.messageId : undefined,
+            groupAction:
+              body.groupAction === 'use_existing' ? 'use_existing' : 'create_new',
+            targetGroupName: String(body.targetGroupName || '新项目群').trim(),
+            targetGroupId: typeof body.targetGroupId === 'string' ? body.targetGroupId : undefined,
+            repoPath: typeof body.repoPath === 'string' ? body.repoPath : undefined,
+            members
+          });
+          this.sendMobileJson(req, res, 200, {
+            ok: true,
+            group: result.group,
+            members: result.members,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+
+        if (req.method === 'POST' && pathname === '/api/mobile/org/cancel-proposal') {
+          this.groupOrg.cancelPendingMuseProposal();
+          this.sendMobileJson(req, res, 200, {
+            ok: true,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+
+        if (req.method === 'POST' && pathname === '/api/mobile/org/groups/create') {
+          const body = await this.readJsonBody(req);
+          const name = String(body.name || '').trim();
+          if (!name) {
+            this.sendMobileJson(req, res, 400, { ok: false, error: '请输入项目群名称' });
+            return true;
+          }
+          const group = this.groupOrg.createProjectGroup({
+            name,
+            description: typeof body.description === 'string' ? body.description : '',
+            repoPath: typeof body.repoPath === 'string' ? body.repoPath : undefined,
+            memberIds: Array.isArray(body.memberIds) ? (body.memberIds as string[]) : undefined
+          });
+          this.sendMobileJson(req, res, 200, {
+            ok: true,
+            group,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+
+        if (req.method === 'POST' && pathname === '/api/mobile/org/groups/update') {
+          const body = await this.readJsonBody(req);
+          const groupId = String(body.groupId || '').trim();
+          if (!groupId) {
+            this.sendMobileJson(req, res, 400, { ok: false, error: '缺少 groupId' });
+            return true;
+          }
+          const group = this.groupOrg.updateGroup(groupId, {
+            name: typeof body.name === 'string' ? body.name : undefined,
+            description: typeof body.description === 'string' ? body.description : undefined,
+            repoPath: typeof body.repoPath === 'string' ? body.repoPath : undefined
+          });
+          this.sendMobileJson(req, res, group ? 200 : 404, {
+            ok: Boolean(group),
+            group,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+
+        if (req.method === 'POST' && pathname === '/api/mobile/org/groups/delete') {
+          const body = await this.readJsonBody(req);
+          const groupId = String(body.groupId || '').trim();
+          if (!groupId) {
+            this.sendMobileJson(req, res, 400, { ok: false, error: '缺少 groupId' });
+            return true;
+          }
+          this.groupOrg.deleteGroup(groupId);
+          this.sendMobileJson(req, res, 200, {
+            ok: true,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+
+        if (req.method === 'POST' && pathname === '/api/mobile/org/groups/message') {
+          const body = await this.readJsonBody(req);
+          const groupId = String(body.groupId || '').trim();
+          const content = String(body.content || '').trim();
+          if (!groupId || !content) {
+            this.sendMobileJson(req, res, 400, { ok: false, error: '群聊 ID 和消息内容不能为空' });
+            return true;
+          }
+          const result = await this.groupOrg.sendGroupMessage({
+            groupId,
+            content,
+            replyToMessageId: typeof body.replyToMessageId === 'string' ? body.replyToMessageId : undefined,
+            sharedFileIds: Array.isArray(body.sharedFileIds) ? (body.sharedFileIds as string[]) : undefined
+          });
+          this.sendMobileJson(req, res, 200, {
+            ok: true,
+            message: result.message,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+
+        if (req.method === 'POST' && pathname === '/api/mobile/org/groups/add-member') {
+          const body = await this.readJsonBody(req);
+          const groupId = String(body.groupId || '').trim();
+          if (!groupId) {
+            this.sendMobileJson(req, res, 400, { ok: false, error: '缺少 groupId' });
+            return true;
+          }
+          const result = this.groupOrg.addMemberToGroup(groupId, {
+            memberId: typeof body.memberId === 'string' ? body.memberId : undefined,
+            cliId: typeof body.cliId === 'string' ? body.cliId : undefined,
+            nickname: typeof body.nickname === 'string' ? body.nickname : undefined,
+            model: typeof body.model === 'string' ? body.model : undefined,
+            reasoningEffort: typeof body.reasoningEffort === 'string' ? (body.reasoningEffort as ReasoningEffort) : undefined,
+            persona: typeof body.persona === 'string' ? body.persona : undefined,
+            makeDepartmentLead: Boolean(body.makeDepartmentLead)
+          });
+          this.sendMobileJson(req, res, 200, {
+            ok: true,
+            group: result.group,
+            member: result.member,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+
+        if (req.method === 'POST' && pathname === '/api/mobile/org/groups/remove-member') {
+          const body = await this.readJsonBody(req);
+          const groupId = String(body.groupId || '').trim();
+          const memberId = String(body.memberId || '').trim();
+          if (!groupId || !memberId) {
+            this.sendMobileJson(req, res, 400, { ok: false, error: '缺少 groupId 或 memberId' });
+            return true;
+          }
+          const group = this.groupOrg.removeMemberFromGroup(groupId, memberId);
+          this.sendMobileJson(req, res, 200, {
+            ok: true,
+            group,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+
+        if (req.method === 'POST' && pathname === '/api/mobile/org/members/process-message') {
+          const body = await this.readJsonBody(req);
+          const memberId = String(body.memberId || '').trim();
+          const content = String(body.content || '').trim();
+          if (!memberId || !content) {
+            this.sendMobileJson(req, res, 400, { ok: false, error: '成员与消息不能为空' });
+            return true;
+          }
+          const result = await this.groupOrg.sendMemberProcessMessage({
+            memberId,
+            projectId: typeof body.projectId === 'string' ? body.projectId : undefined,
+            groupId: typeof body.groupId === 'string' ? body.groupId : undefined,
+            content
+          });
+          this.sendMobileJson(req, res, 200, {
+            ok: true,
+            task: result.task,
+            dmGroup: result.dmGroup,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+
+        if (req.method === 'POST' && pathname === '/api/mobile/org/members/update') {
+          const body = await this.readJsonBody(req);
+          const memberId = String(body.memberId || '').trim();
+          if (!memberId) {
+            this.sendMobileJson(req, res, 400, { ok: false, error: '缺少 memberId' });
+            return true;
+          }
+          const updated = this.groupOrg.updateMember(memberId, {
+            nickname: typeof body.nickname === 'string' ? body.nickname : undefined,
+            cliId: typeof body.cliId === 'string' ? body.cliId : undefined,
+            model: typeof body.model === 'string' ? body.model : undefined,
+            reasoningEffort:
+              typeof body.reasoningEffort === 'string'
+                ? (body.reasoningEffort as ReasoningEffort)
+                : undefined,
+            persona: typeof body.persona === 'string' ? body.persona : undefined
+          });
+          this.sendMobileJson(req, res, 200, {
+            ok: Boolean(updated),
+            member: updated,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+
+        if (req.method === 'POST' && pathname === '/api/mobile/org/members/open-dm') {
+          const body = await this.readJsonBody(req);
+          const memberId = String(body.memberId || '').trim();
+          if (!memberId) {
+            this.sendMobileJson(req, res, 400, { ok: false, error: '缺少 memberId' });
+            return true;
+          }
+          const group = this.groupOrg.openMemberDm(memberId);
+          this.sendMobileJson(req, res, 200, {
+            ok: true,
+            group,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+
+        if (req.method === 'GET' && pathname.startsWith('/api/mobile/org/files/')) {
+          const fileId = decodeURIComponent(pathname.slice('/api/mobile/org/files/'.length));
+          const result = this.groupOrg.readSharedFile(fileId);
+          this.sendMobileJson(req, res, result.ok ? 200 : 404, result);
+          return true;
+        }
+
+        if (req.method === 'POST' && pathname === '/api/mobile/org/departments/create') {
+          const body = await this.readJsonBody(req);
+          const name = String(body.name || '').trim();
+          if (!name) {
+            this.sendMobileJson(req, res, 400, { ok: false, error: '请输入部门名称' });
+            return true;
+          }
+          const leadMode: OrgDepartmentLeadMode =
+            body.leadMode === 'muse_direct' ? 'muse_direct' : 'cli_lead';
+          const employees = Array.isArray(body.employees)
+            ? (body.employees as Array<{
+                nickname: string;
+                cliId: string;
+                model: string;
+                persona: string;
+                reasoningEffort?: ReasoningEffort;
+              }>)
+            : [];
+          const result = this.groupOrg.createDepartment({
+            name,
+            description: typeof body.description === 'string' ? body.description : '',
+            leadMode,
+            leadCliId: typeof body.leadCliId === 'string' ? body.leadCliId : undefined,
+            leadModel: typeof body.leadModel === 'string' ? body.leadModel : undefined,
+            leadNickname: typeof body.leadNickname === 'string' ? body.leadNickname : undefined,
+            employees
+          });
+          this.sendMobileJson(req, res, 200, {
+            ok: true,
+            department: result.department,
+            group: result.group,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+
+        if (req.method === 'POST' && pathname === '/api/mobile/org/departments/delete') {
+          const body = await this.readJsonBody(req);
+          const deptId = String(body.deptId || '').trim();
+          if (deptId) this.groupOrg.deleteDepartment(deptId);
+          this.sendMobileJson(req, res, 200, {
+            ok: true,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+
+        if (req.method === 'POST' && pathname === '/api/mobile/org/decision-mode') {
+          const body = await this.readJsonBody(req);
+          const raw = String(body.mode || 'smart');
+          const mode: OrgDecisionMode =
+            raw === 'habit' ? 'habit' : raw === 'custom' ? 'custom' : 'smart';
+          this.groupOrg.setDecisionMode(mode);
+          this.sendMobileJson(req, res, 200, {
+            ok: true,
+            orgDecisionMode: mode,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+
+        if (req.method === 'POST' && pathname === '/api/mobile/org/guest-share') {
+          if (!this.guestShare) {
+            this.sendMobileJson(req, res, 503, { ok: false, error: '只读访客分享未就绪' });
+            return true;
+          }
+          const body = await this.readJsonBody(req);
+          const groupId = String(body.groupId || '').trim();
+          const rec = this.guestShare.createLink(this.store, groupId);
+          const st = this.store.getState();
+          const base = (this.hooks?.getTunnelUrl() || st.controlApi.tunnelUrl || '')
+            .trim()
+            .replace(/\/+$/, '');
+          const shareUrl = base ? `${base}/g/${rec.token}` : `/g/${rec.token}`;
+          this.sendMobileJson(req, res, 200, {
+            ok: true,
+            ...rec,
+            url: shareUrl
+          });
+          return true;
+        }
+      } catch (err) {
+        this.sendMobileJson(req, res, 400, {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err)
+        });
+        return true;
+      }
+    }
+
+    // 14. Git Turn Checkpoints & Diff Review for Mobile Member Sheet
+    if (pathname === '/api/mobile/checkpoints' && req.method === 'GET') {
+      const projectId = parsed.searchParams.get('projectId') || undefined;
+      const agentId = parsed.searchParams.get('agentId') || undefined;
+      const list = this.checkpoints ? this.checkpoints.listCheckpoints({ projectId, agentId }) : [];
+      this.sendMobileJson(req, res, 200, { ok: true, checkpoints: list });
+      return true;
+    }
+
+    if (pathname === '/api/mobile/checkpoints/diff' && req.method === 'GET') {
+      if (!this.checkpoints) {
+        this.sendMobileJson(req, res, 200, { ok: false, files: [], summary: '', error: '快照服务未就绪' });
+        return true;
+      }
+      const rawMode = parsed.searchParams.get('mode') || 'uncommitted';
+      const mode: 'turn' | 'uncommitted' | 'branch' =
+        rawMode === 'turn' ? 'turn' : rawMode === 'branch' ? 'branch' : 'uncommitted';
+      const cwd = parsed.searchParams.get('cwd') || undefined;
+      const taskId = parsed.searchParams.get('taskId') || undefined;
+      const diff = await this.checkpoints.getDiff({ cwd, mode, taskId });
+      this.sendMobileJson(req, res, 200, diff);
+      return true;
+    }
+
+    if (pathname === '/api/mobile/checkpoints/revert' && req.method === 'POST') {
+      if (!this.checkpoints) {
+        this.sendMobileJson(req, res, 503, { ok: false, message: '快照服务未就绪' });
+        return true;
+      }
+      const body = await this.readJsonBody(req);
+      const taskId = String(body.taskId || '').trim();
+      const resRev = await this.checkpoints.revertCheckpoint(taskId);
+      this.sendMobileJson(req, res, 200, resRev);
       return true;
     }
 

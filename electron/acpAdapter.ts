@@ -208,7 +208,7 @@ export function runAcpPrompt(params: AcpRunParams): Promise<AcpRunResult> {
       try {
         await callRpc('initialize', {
           protocolVersion: 1,
-          clientInfo: { name: 'MuseDeck', version: '1.1.0' },
+          clientInfo: { name: 'MuseDeck', version: '1.2.0' },
           clientCapabilities: {
             fs: { readTextFile: true, writeTextFile: false }
           }

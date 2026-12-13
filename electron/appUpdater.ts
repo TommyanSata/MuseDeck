@@ -1,7 +1,7 @@
 import { spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
-import { app, net } from 'electron';
+import { app, net, shell } from 'electron';
 
 const GITHUB_REPO = 'TommyanSata/MuseDeck';
 const GITHUB_API_LATEST = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
@@ -31,6 +31,16 @@ export interface WhatsNewInfo {
 }
 
 export const BUILTIN_RELEASE_HIGHLIGHTS: Record<string, { title: string; highlights: string[] }> = {
+  '1.2.0': {
+    title: '全平台桌面端与移动端正式发布 · 手机/平板群聊组织协作完整版 · 微信/QQ 风格群信息页',
+    highlights: [
+      '全平台桌面端安装包：同步支持 Windows x64 (.exe)、macOS Apple Silicon & Intel (.dmg)、Linux x64 (.AppImage & .deb)，内嵌各架构原生编译的 Go Tailscale 443 隧道组件，自动更新按系统智能匹配对应安装包',
+      '全平台移动端交付：新增 Android 原生安装包 (.apk) 与 iOS 工程/免签包 (.ipa)，并全面升级 /m PWA（支持手机单栏与 iPad/平板双栏自适应），支持独立 App 填写电脑端地址/粘贴配对链接一键直连与局域网/公网无缝热切换',
+      '移动端群聊与组织协作完全体：同步桌面端三段非重合导航（项目群/公司大群、部门群、私聊）、步骤 1&2 建群与成员确认卡、@成员派单、实时 150ms 流式输出、成员分析过程与 Git Diff 行内批注回退、以及主机防休眠/健康状态卡',
+      '微信 / QQ 风格群聊交互：彻底修复手机端横向撑爆并优化顶部成员滑动条，右上角新增经典「••• 聊天信息」页（5 列成员头像宫格、+/- 拉人移出、修改群名/群公告/工作目录、群共享文件、查找聊天记录与 24h 只读访客外链）',
+      'macOS & Linux 体验精修：Finder/Dock 启动自动探测 Homebrew / ~/.local/bin / nvm 等常用 CLI 路径，支持 macOS Dock 图标唤醒与原生 PNG 托盘图标'
+    ]
+  },
   '1.1.0': {
     title: '旗舰级 UI 视觉焕新 · 隐藏 Git 快照与行内 Diff 批注 · 流式输出与防休眠 · MCP/ACP 生态开放 · Muse Code 官方一键安装',
     highlights: [
@@ -241,6 +251,41 @@ async function proxyAwareFetch(
   }
 }
 
+function defaultDownloadUrlForPlatform(latest: string): string {
+  const base = `https://github.com/${GITHUB_REPO}/releases/download/v${latest}`;
+  if (process.platform === 'darwin') {
+    const archTag = process.arch === 'arm64' ? 'arm64' : 'x64';
+    return `${base}/MuseDeck-${latest}-${archTag}.dmg`;
+  }
+  if (process.platform === 'linux') {
+    const archTag = process.arch === 'arm64' ? 'arm64' : 'x86_64';
+    return `${base}/MuseDeck-${latest}-${archTag}.AppImage`;
+  }
+  return `${base}/MuseDeck-Setup-${latest}.exe`;
+}
+
+function pickPlatformDownloadAsset(
+  assets: Array<{ name?: string; browser_download_url?: string }>,
+  latest: string
+): string {
+  if (process.platform === 'darwin') {
+    const archKey = process.arch === 'arm64' ? 'arm64' : 'x64';
+    const exact = assets.find((a) => {
+      const n = (a.name || '').toLowerCase();
+      return n.endsWith('.dmg') && n.includes(archKey);
+    });
+    const anyDmg = assets.find((a) => (a.name || '').toLowerCase().endsWith('.dmg'));
+    return (exact || anyDmg)?.browser_download_url || defaultDownloadUrlForPlatform(latest);
+  }
+  if (process.platform === 'linux') {
+    const appImg = assets.find((a) => (a.name || '').toLowerCase().endsWith('.appimage'));
+    const deb = assets.find((a) => (a.name || '').toLowerCase().endsWith('.deb'));
+    return (appImg || deb)?.browser_download_url || defaultDownloadUrlForPlatform(latest);
+  }
+  const exe = assets.find((a) => (a.name || '').toLowerCase().endsWith('.exe'));
+  return exe?.browser_download_url || defaultDownloadUrlForPlatform(latest);
+}
+
 export async function checkAppUpdate(currentVersion: string): Promise<AppUpdateCheckResult> {
   const cur = cleanVer(currentVersion);
   const nowIso = new Date().toISOString();
@@ -267,12 +312,7 @@ export async function checkAppUpdate(currentVersion: string): Promise<AppUpdateC
       const latest = cleanVer(data.tag_name || '');
       if (latest) {
         const hasUpdate = compareSemver(latest, cur) > 0;
-        const exeAsset = (data.assets || []).find((a) =>
-          (a.name || '').toLowerCase().endsWith('.exe')
-        );
-        const downloadUrl =
-          exeAsset?.browser_download_url ||
-          `https://github.com/${GITHUB_REPO}/releases/download/v${latest}/MuseDeck-Setup-${latest}.exe`;
+        const downloadUrl = pickPlatformDownloadAsset(data.assets || [], latest);
         const highlights = parseReleaseHighlights(data.body || '', latest);
         if (hasUpdate) {
           saveCachedReleaseNotes(latest, data.name || `MuseDeck v${latest}`, highlights);
@@ -346,7 +386,7 @@ export async function checkAppUpdate(currentVersion: string): Promise<AppUpdateC
           hasUpdate,
           releaseTitle,
           highlights,
-          downloadUrl: `https://github.com/${GITHUB_REPO}/releases/download/v${latest}/MuseDeck-Setup-${latest}.exe`,
+          downloadUrl: defaultDownloadUrlForPlatform(latest),
           htmlUrl: `https://github.com/${GITHUB_REPO}/releases/tag/v${latest}`,
           checkedAt: nowIso
         };
@@ -441,7 +481,14 @@ export async function downloadAndInstallUpdate(params: {
   }
   const dir = path.join(app.getPath('temp'), 'MuseDeck-Updates');
   fs.mkdirSync(dir, { recursive: true });
-  const destPath = path.join(dir, `MuseDeck-Setup-${ver}.exe`);
+  const extFromUrl = (() => {
+    const cleanPath = params.downloadUrl.split('?')[0].toLowerCase();
+    if (cleanPath.endsWith('.dmg')) return '.dmg';
+    if (cleanPath.endsWith('.appimage')) return '.AppImage';
+    if (cleanPath.endsWith('.deb')) return '.deb';
+    return '.exe';
+  })();
+  const destPath = path.join(dir, `MuseDeck-Update-${ver}${extFromUrl}`);
 
   try {
     // Use Electron net.fetch so installer download ALSO honors Windows System Proxy & follows GitHub CDN redirects!
@@ -510,18 +557,34 @@ export async function downloadAndInstallUpdate(params: {
       throw new Error('下载的安装包体积异常，请改用浏览器前往 GitHub 下载');
     }
 
-    const child = spawn(destPath, [], {
-      detached: true,
-      stdio: 'ignore',
-      windowsHide: false
-    });
-    child.unref();
+    if (process.platform === 'win32') {
+      const child = spawn(destPath, [], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: false
+      });
+      child.unref();
+      setTimeout(() => {
+        params.onBeforeQuitAndInstall();
+      }, 650);
+      return { ok: true, message: '安装包下载完成，正在拉起更新向导...' };
+    }
 
-    setTimeout(() => {
-      params.onBeforeQuitAndInstall();
-    }, 650);
-
-    return { ok: true, message: '安装包下载完成，正在拉起更新向导...' };
+    if (extFromUrl === '.AppImage') {
+      try {
+        fs.chmodSync(destPath, 0o755);
+      } catch {
+        // ignore
+      }
+    }
+    await shell.openPath(destPath);
+    return {
+      ok: true,
+      message:
+        process.platform === 'darwin'
+          ? '新版本 DMG 已下载并打开，请拖入「应用程序」文件夹完成覆盖升级'
+          : `新版本安装包已下载至 ${destPath}`
+    };
   } catch (err) {
     return {
       ok: false,

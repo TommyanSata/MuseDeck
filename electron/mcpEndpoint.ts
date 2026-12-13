@@ -143,7 +143,7 @@ export async function handleMcpRequest(
       },
       serverInfo: {
         name: 'MuseDeck MCP Control Plane',
-        version: '1.1.0'
+        version: '1.2.0'
       }
     });
     return;

@@ -1,7 +1,12 @@
 node_modules/
 dist/
 dist-electron/
+dist-mobile/
+android/
+ios/
+ios-build/
 release/
+release-mobile/
 bin/
 avatars/
 *.log

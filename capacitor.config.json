@@ -1,0 +1,15 @@
+{
+  "appId": "com.musedeck.mobile",
+  "appName": "MuseDeck",
+  "webDir": "dist-mobile",
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true
+  },
+  "ios": {
+    "contentInset": "never"
+  }
+}

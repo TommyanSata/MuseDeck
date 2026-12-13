@@ -1,0 +1,264 @@
+name: MuseDeck Multi-Platform Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional existing GitHub Release tag to attach artifacts to (leave empty for CI artifact-only build)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Windows (x64 .exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/tsnet-funnel/go.mod
+          cache-dependency-path: sidecar/tsnet-funnel/go.sum
+
+      - name: Build Go tsnet sidecar (Windows x64)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path bin | Out-Null
+          Push-Location sidecar/tsnet-funnel
+          $env:GOOS = 'windows'
+          $env:GOARCH = 'amd64'
+          $env:CGO_ENABLED = '0'
+          go build -ldflags="-s -w" -o ../../bin/fmc-tsnet.exe .
+          Pop-Location
+          Get-Item bin/fmc-tsnet.exe
+
+      - name: Install dependencies & package Windows installer
+        shell: pwsh
+        run: |
+          npm ci
+          npm run dist:win
+          Get-ChildItem release/*.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: musedeck-windows
+          path: release/MuseDeck-Setup-*.exe
+          if-no-files-found: error
+
+  build-macos:
+    name: macOS (${{ matrix.arch }} .dmg)
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            goarch: arm64
+          - arch: x64
+            goarch: amd64
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/tsnet-funnel/go.mod
+          cache-dependency-path: sidecar/tsnet-funnel/go.sum
+
+      - name: Build Go tsnet sidecar (macOS ${{ matrix.arch }})
+        run: |
+          mkdir -p bin
+          rm -f bin/fmc-tsnet.exe bin/fmc-tsnet
+          (cd sidecar/tsnet-funnel && GOOS=darwin GOARCH=${{ matrix.goarch }} CGO_ENABLED=0 go build -ldflags="-s -w" -o ../../bin/fmc-tsnet .)
+          chmod +x bin/fmc-tsnet
+          ls -lh bin/fmc-tsnet
+
+      - name: Install dependencies & package macOS DMG
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npm ci
+          npm run dist:mac:${{ matrix.arch }}
+          ls -lh release/*.dmg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: musedeck-macos-${{ matrix.arch }}
+          path: release/MuseDeck-*.dmg
+          if-no-files-found: error
+
+  build-linux:
+    name: Linux (x64 .AppImage & .deb)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: sidecar/tsnet-funnel/go.mod
+          cache-dependency-path: sidecar/tsnet-funnel/go.sum
+
+      - name: Build Go tsnet sidecar (Linux x64)
+        run: |
+          mkdir -p bin
+          rm -f bin/fmc-tsnet.exe bin/fmc-tsnet
+          (cd sidecar/tsnet-funnel && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-s -w" -o ../../bin/fmc-tsnet .)
+          chmod +x bin/fmc-tsnet
+          ls -lh bin/fmc-tsnet
+
+      - name: Install dependencies & package Linux AppImage + deb
+        run: |
+          npm ci
+          npm run dist:linux
+          ls -lh release/*.AppImage release/*.deb
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: musedeck-linux
+          path: |
+            release/MuseDeck-*.AppImage
+            release/MuseDeck-*.deb
+          if-no-files-found: error
+
+  build-android:
+    name: Android (.apk)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Build Mobile Web Bundle & Capacitor Android APK
+        run: |
+          npm ci
+          npm run build:mobile:cap
+          npx cap add android
+          node scripts/patch-capacitor-native.cjs
+          npx cap sync android
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          cd ..
+          VERSION=$(node -p "require('./package.json').version")
+          mkdir -p release-mobile
+          cp android/app/build/outputs/apk/debug/app-debug.apk "release-mobile/MuseDeck-${VERSION}-Android.apk"
+          ls -lh release-mobile/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: musedeck-android
+          path: release-mobile/MuseDeck-*-Android.apk
+          if-no-files-found: error
+
+  build-ios:
+    name: iOS (unsigned .ipa)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Build Mobile Web Bundle & Capacitor iOS Unsigned IPA
+        run: |
+          npm ci
+          npm run build:mobile:cap
+          npx cap add ios
+          node scripts/patch-capacitor-native.cjs
+          npx cap sync ios
+          if [ -d "ios/App/App.xcworkspace" ]; then
+            xcodebuild -workspace ios/App/App.xcworkspace \
+              -scheme App \
+              -configuration Release \
+              -sdk iphoneos \
+              -derivedDataPath ios-build \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              build
+          else
+            xcodebuild -project ios/App/App.xcodeproj \
+              -scheme App \
+              -configuration Release \
+              -sdk iphoneos \
+              -derivedDataPath ios-build \
+              CODE_SIGNING_ALLOWED=NO \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGN_IDENTITY="" \
+              build
+          fi
+          VERSION=$(node -p "require('./package.json').version")
+          mkdir -p release-mobile Payload
+          cp -R ios-build/Build/Products/Release-iphoneos/App.app Payload/MuseDeck.app
+          zip -qry "release-mobile/MuseDeck-${VERSION}-iOS-unsigned.ipa" Payload
+          rm -rf Payload
+          ls -lh release-mobile/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: musedeck-ios
+          path: release-mobile/MuseDeck-*-iOS-unsigned.ipa
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish Multi-Platform GitHub Release
+    needs: [build-windows, build-macos, build-linux, build-android, build-ios]
+    if: always() && (startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all platform build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: all-artifacts
+          merge-multiple: true
+
+      - name: List collected artifacts
+        run: ls -lh all-artifacts/
+
+      - name: Publish or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ -n "${{ inputs.release_tag }}" ]; then
+            TAG="${{ inputs.release_tag }}"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" all-artifacts/* --clobber
+          else
+            gh release create "$TAG" all-artifacts/* \
+              --title "MuseDeck ${TAG} (全平台桌面端 + 移动端)" \
+              --generate-notes
+          fi

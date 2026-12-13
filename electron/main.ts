@@ -501,6 +501,38 @@ function sanitizeMessagesForMobile(messages: MuseRichMessage[]): MuseRichMessage
   }));
 }
 
+const mobilePendingChunks = new Map<string, { messageId: string; taskId?: string; delta: string }>();
+let mobileChunkFlushTimer: NodeJS.Timeout | null = null;
+
+function queueMobileCliChunk(payload: { messageId?: string; taskId?: string; delta?: string }): void {
+  if (!controlServer?.mobileHub || controlServer.mobileHub.getOnlineClientCount() === 0) return;
+  if (!payload?.messageId || !payload?.delta) return;
+  const existing = mobilePendingChunks.get(payload.messageId);
+  if (existing) {
+    existing.delta += payload.delta;
+  } else {
+    mobilePendingChunks.set(payload.messageId, {
+      messageId: payload.messageId,
+      taskId: payload.taskId,
+      delta: payload.delta
+    });
+  }
+  if (!mobileChunkFlushTimer) {
+    mobileChunkFlushTimer = setTimeout(() => {
+      mobileChunkFlushTimer = null;
+      const hub = controlServer?.mobileHub;
+      if (!hub || hub.getOnlineClientCount() === 0) {
+        mobilePendingChunks.clear();
+        return;
+      }
+      for (const item of mobilePendingChunks.values()) {
+        hub.pushEvent('cliChunk', item);
+      }
+      mobilePendingChunks.clear();
+    }, 150);
+  }
+}
+
 function pushSanitizedMobileStateSoon(): void {
   if (!controlServer?.mobileHub || controlServer.mobileHub.getOnlineClientCount() === 0) return;
   if (mobileStatePushTimer) return;
@@ -522,7 +554,16 @@ function pushSanitizedMobileStateSoon(): void {
         repoPath: p.repoPath,
         updatedAt: p.updatedAt
       })),
-      recentCliMessages
+      recentCliMessages,
+      orgGroups: st.orgGroups || [],
+      orgMembers: st.orgMembers || [],
+      orgDepartments: st.orgDepartments || [],
+      orgMessages: (st.orgMessages || []).slice(-180),
+      orgSharedFiles: (st.orgSharedFiles || []).slice(0, 80),
+      pendingMuseProposal: st.pendingMuseProposal || null,
+      orgDecisionMode: st.orgDecisionMode || 'smart',
+      autonomousThinkingEnabled: st.workflow?.autonomousThinkingEnabled !== false,
+      systemHealth: keepAwake?.pollHealth() || null
     });
   }, 350);
 }
@@ -597,6 +638,10 @@ function broadcast(channel: string, payload: unknown): void {
     hub.pushEvent('proactive', payload);
   } else if (channel === 'muse:activity') {
     hub.pushEvent('activity', payload);
+  } else if (channel === 'cli:chunk' && payload && typeof payload === 'object') {
+    queueMobileCliChunk(payload as { messageId?: string; taskId?: string; delta?: string });
+  } else if (channel === 'system:health') {
+    hub.pushEvent('health', payload);
   } else if (channel === 'state:changed') {
     pushSanitizedMobileStateSoon();
   }
@@ -891,12 +936,20 @@ function getCustomIconPaths(): { pngPath: string; icoPath: string } {
 }
 
 function resolveDefaultAppIconPath(): string {
-  const candidates = [
-    path.join(process.resourcesPath, 'build', 'icon.ico'),
-    path.join(process.resourcesPath, 'build', 'icon.png'),
-    path.join(app.getAppPath(), 'build', 'icon.ico'),
-    path.join(app.getAppPath(), 'build', 'icon.png')
-  ];
+  const candidates =
+    process.platform === 'win32'
+      ? [
+          path.join(process.resourcesPath, 'build', 'icon.ico'),
+          path.join(process.resourcesPath, 'build', 'icon.png'),
+          path.join(app.getAppPath(), 'build', 'icon.ico'),
+          path.join(app.getAppPath(), 'build', 'icon.png')
+        ]
+      : [
+          path.join(process.resourcesPath, 'build', 'icon.png'),
+          path.join(app.getAppPath(), 'build', 'icon.png'),
+          path.join(process.resourcesPath, 'build', 'icon.ico'),
+          path.join(app.getAppPath(), 'build', 'icon.ico')
+        ];
   return candidates.find((p) => fs.existsSync(p)) || '';
 }
 
@@ -5556,6 +5609,15 @@ app.whenReady().then(async () => {
       broadcast('state:changed', st);
       return st;
     },
+    setAutonomousThinking: async (enabled) => {
+      const st = store.update((s) => {
+        if (!s.workflow) return;
+        s.workflow.autonomousThinkingEnabled = enabled;
+      });
+      broadcast('state:changed', st);
+      return { ok: true, enabled };
+    },
+    getSystemHealth: () => keepAwake?.pollHealth() || null,
     mutateOpenQuestion: async (payload) => {
       if (mutateOpenQuestionBridge) return mutateOpenQuestionBridge(payload);
       return store.getState();
@@ -5665,6 +5727,10 @@ app.on('before-quit', () => {
   localBrowser?.destroyAll();
   tunnel?.stop();
   controlServer?.stop();
+});
+
+app.on('activate', () => {
+  showMainWindow();
 });
 
 app.on('window-all-closed', () => {

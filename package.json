@@ -1,6 +1,6 @@
 {
   "name": "fmc-feishu-muse-commander",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "MuseDeck - Multi-CLI AI Orchestration & Muse Desktop Workbench",
   "author": "MuseDeck",
   "main": "dist-electron/main.js",
@@ -11,7 +11,11 @@
     "build:electron": "tsc -p tsconfig.electron.json",
     "build:web": "vite build",
     "build": "npm run build:web && npm run build:electron",
+    "build:mobile:cap": "npm run build:web && node scripts/prepare-capacitor-web.cjs",
     "dist:win": "npm run build && electron-builder --win nsis --x64",
+    "dist:mac:arm64": "npm run build && electron-builder --mac dmg --arm64",
+    "dist:mac:x64": "npm run build && electron-builder --mac dmg --x64",
+    "dist:linux": "npm run build && electron-builder --linux AppImage deb --x64",
     "start": "npm run build && electron .",
     "dev": "npm run build:electron && concurrently -k \"npm run dev:vite\" \"wait-on http://127.0.0.1:5173 && cross-env FMC_DEV_URL=http://127.0.0.1:5173 electron .\""
   },
@@ -34,6 +38,7 @@
         "to": "bin",
         "filter": [
           "fmc-tsnet.exe",
+          "fmc-tsnet",
           "direct_v6_proxy.py"
         ]
       },
@@ -57,6 +62,43 @@
         }
       ]
     },
+    "mac": {
+      "icon": "build/icon.png",
+      "category": "public.app-category.developer-tools",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "identity": null,
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "MuseDeck-${version}-${arch}.${ext}"
+    },
+    "linux": {
+      "icon": "build/icon.png",
+      "category": "Development",
+      "maintainer": "MuseDeck <support@musedeck.local>",
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "MuseDeck-${version}-${arch}.${ext}"
+    },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
@@ -75,6 +117,10 @@
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/cli": "^7.6.11",
+    "@capacitor/core": "^7.6.11",
+    "@capacitor/ios": "^7.6.11",
     "@types/node": "^22.10.0",
     "@types/qrcode": "^1.5.6",
     "@types/react": "^18.3.12",

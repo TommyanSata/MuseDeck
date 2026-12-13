@@ -1500,6 +1500,53 @@ export class GroupOrgManager {
     return group;
   }
 
+  updateGroup(
+    groupId: string,
+    patch: { name?: string; description?: string; repoPath?: string }
+  ): OrgChatGroup | null {
+    const existing = this.getGroup(groupId);
+    if (!existing) return null;
+    const now = new Date().toISOString();
+    let updated: OrgChatGroup | null = null;
+    this.store.update((s) => {
+      const g = (s.orgGroups || []).find((x) => x.id === groupId);
+      if (!g) return;
+      if (patch.name !== undefined && g.projectId !== 'proj-default' && g.kind !== 'member_dm') {
+        const cleanName = patch.name.trim();
+        if (cleanName) g.name = cleanName;
+      }
+      if (patch.description !== undefined) {
+        g.description = patch.description.trim();
+      }
+      if (patch.repoPath !== undefined) {
+        g.repoPath = patch.repoPath.trim();
+      }
+      g.updatedAt = now;
+      if (g.projectId) {
+        const p = (s.projects || []).find((x) => x.id === g.projectId);
+        if (p) {
+          if (patch.name !== undefined && g.projectId !== 'proj-default' && patch.name.trim()) {
+            p.name = patch.name.trim();
+          }
+          if (patch.description !== undefined) p.description = patch.description.trim();
+          if (patch.repoPath !== undefined && patch.repoPath.trim()) p.repoPath = patch.repoPath.trim();
+          p.updatedAt = now;
+        }
+      }
+      if (g.departmentId) {
+        const d = (s.orgDepartments || []).find((x) => x.id === g.departmentId);
+        if (d) {
+          if (patch.name !== undefined && patch.name.trim()) d.name = patch.name.trim().replace(/群$/, '');
+          if (patch.description !== undefined) d.description = patch.description.trim();
+          d.updatedAt = now;
+        }
+      }
+      updated = { ...g };
+    });
+    if (updated) this.onStateChanged();
+    return updated;
+  }
+
   deleteGroup(groupId: string): void {
     if (groupId === 'ogrp-proj-default') return;
     const target = this.getGroup(groupId);
