@@ -31,6 +31,15 @@ export interface WhatsNewInfo {
 }
 
 export const BUILTIN_RELEASE_HIGHLIGHTS: Record<string, { title: string; highlights: string[] }> = {
+  '1.2.1': {
+    title: '移动端真机深度适配 · 扫码一键直连 · 侧滑返回与安卓返回键防误退 · 状态栏与键盘安全区精修',
+    highlights: [
+      '移动端原生扫码一键直连：配对页顶部新增「扫码一键直连电脑端」主按钮（及控制台「扫码切换电脑」），内置后置实时相机扫码（硬件 BarcodeDetector + 通用 jsQR 双引擎 + 手电筒 + 镜头切换 + 相册/截图识码兜底），扫电脑端二维码即可免输入地址与配对码秒连',
+      '全栈多级返回导航与安卓返回键适配：接入 @capacitor/app 原生返回键监听，修复安卓实体/手势返回键直接退回桌面的问题，逐级关闭弹窗 → 群信息子页 → 群信息 → 成员详情 → 群聊 → 首页列表，根页面双击返回键（2 秒内）并提示「再按一次返回键回到桌面」后安全切至后台',
+      '左边缘右滑返回手势 + Web/PWA 返回栈：全端支持左边缘右滑返回上一级（附跟手悬浮返回胶囊，不与横向滑动条冲突），移动端浏览器同步维护 History 栈防误关页面',
+      'Android 10-16 与 iOS 真机体验精修：新增 CAMERA / RECORD_AUDIO / MODIFY_AUDIO_SETTINGS 原生权限、浅色状态栏深色图标、刘海屏/挖孔屏安全区与 IME 软键盘自动顶起输入框，消除页面回弹抖动与图标路径异常'
+    ]
+  },
   '1.2.0': {
     title: '全平台桌面端与移动端正式发布 · Antigravity/Codex 5h/周限额雷达与 Muse 到点自动续跑 · 微信/QQ 风格移动端群聊',
     highlights: [

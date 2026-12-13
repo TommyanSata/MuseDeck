@@ -1,4 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { App as CapApp } from '@capacitor/app';
+import { Capacitor } from '@capacitor/core';
 import {
   AlertCircle,
   ArrowUp,
@@ -21,6 +23,7 @@ import {
   MessageSquare,
   Mic,
   Plus,
+  QrCode,
   RefreshCw,
   Shield,
   ShieldCheck,
@@ -47,7 +50,9 @@ import { parseInlineAndMultilineOptions } from '../components/OrgAvatar';
 import { PodcastPlayerCard } from '../components/PodcastPlayerCard';
 import { QuotaMeterPills } from '../components/QuotaMeterPills';
 import { MobileOrgView } from './MobileOrgView';
+import { MobileQrScannerModal } from './MobileQrScannerModal';
 import { MobileRosterCard } from './MobileRosterCard';
+import { SwipeBackIndicator, useSwipeBack } from './useSwipeBack';
 import {
   MobileBootstrapData,
   MobileOrgPatch,
@@ -358,6 +363,11 @@ export const MobileApp: React.FC = () => {
   const [expandedProtocols, setExpandedProtocols] = useState<Record<number, boolean>>({});
   const [expandedCliIds, setExpandedCliIds] = useState<Record<string, boolean>>({});
   const [showPwaGuide, setShowPwaGuide] = useState(false);
+  const [showQrScanner, setShowQrScanner] = useState(false);
+  const [orgHasSubView, setOrgHasSubView] = useState(false);
+  const orgBackHandlerRef = useRef<(() => boolean) | null>(null);
+  const lastBackPressRef = useRef<number>(0);
+  const historySentinelPushedRef = useRef<boolean>(false);
   const [activityExpanded, setActivityExpanded] = useState(true);
   const [listeningVoice, setListeningVoice] = useState(false);
   const speechRecRef = useRef<{ stop: () => void } | null>(null);
@@ -824,10 +834,123 @@ export const MobileApp: React.FC = () => {
     }
   }, [data.messages.length, tab]);
 
+  const executePair = useCallback(
+    async (opts: { effectiveBase: string; extractedCode?: string; cleanPin?: string }) => {
+      const effectiveBase = (opts.effectiveBase || '').trim().replace(/\/+$/, '');
+      const extractedCode = (opts.extractedCode || '').trim();
+      const cleanPin = (opts.cleanPin || '').trim();
+
+      if (isNativeShell && !effectiveBase) {
+        setPairError('请先扫码，或填写电脑端 MuseDeck 公网域名 / 局域网地址');
+        return;
+      }
+      if (!extractedCode && cleanPin.length < 4) {
+        setPairError('请输入电脑端显示的 6 位临时码，或你设置的自定义固定配对码');
+        return;
+      }
+
+      setPairingBusy(true);
+      setPairError('');
+      try {
+        const targetPairUrl = effectiveBase ? `${effectiveBase}/api/mobile/pair` : '/api/mobile/pair';
+        const resp = await fetch(targetPairUrl, {
+          method: 'POST',
+          credentials: effectiveBase ? 'omit' : 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(
+            extractedCode
+              ? { code: extractedCode, deviceName: deviceNickname.trim() || undefined }
+              : { pin: cleanPin, deviceName: deviceNickname.trim() || undefined }
+          )
+        });
+        const res = (await resp.json()) as {
+          ok?: boolean;
+          token?: string;
+          deviceName?: string;
+          error?: string;
+        };
+        if (res.ok && res.token) {
+          if (effectiveBase) {
+            localStorage.setItem(STORAGE_SERVER_BASE_KEY, effectiveBase);
+            serverBaseRef.current = effectiveBase;
+            setServerBase(effectiveBase);
+            setServerInput(effectiveBase);
+          }
+          localStorage.setItem(STORAGE_TOKEN_KEY, res.token);
+          if (res.deviceName) {
+            localStorage.setItem(STORAGE_DEVICE_KEY, res.deviceName);
+            setDeviceName(res.deviceName);
+          }
+          tokenRef.current = res.token;
+          setToken(res.token);
+          setPinInput('');
+          showToast('扫码/配对成功，欢迎进入 MuseDeck');
+        } else {
+          setPairError(res.error || '配对码无效或已过期');
+        }
+      } catch {
+        setPairError('连接失败，请确认手机与电脑网络连通且电脑端 MuseDeck 正在运行');
+      } finally {
+        setPairingBusy(false);
+      }
+    },
+    [deviceNickname, isNativeShell, showToast]
+  );
+
+  const handleQrDetected = useCallback(
+    async (rawText: string) => {
+      setShowQrScanner(false);
+      const raw = (rawText || '').trim();
+      if (!raw) return;
+
+      // Case 1: Full MuseDeck QR URL (e.g. https://xxx.ts.net/m/#pair=xxxx or http://192.168.1.5:18787/m/?pair=xxxx)
+      if (/^https?:\/\//i.test(raw) || raw.includes('/m/') || raw.includes('#pair=') || raw.includes('pair=')) {
+        try {
+          const parsed = new URL(/^https?:\/\//i.test(raw) ? raw : `https://${raw}`);
+          const base = `${parsed.protocol}//${parsed.host}`;
+          const hashParams = new URLSearchParams((parsed.hash || '').replace(/^#/, ''));
+          const code =
+            hashParams.get('pair') ||
+            parsed.searchParams.get('pair') ||
+            parsed.searchParams.get('code') ||
+            '';
+          const pin = hashParams.get('pin') || parsed.searchParams.get('pin') || '';
+          setServerInput(base);
+          if (code || pin) {
+            await executePair({ effectiveBase: base, extractedCode: code, cleanPin: pin });
+            return;
+          }
+          localStorage.setItem(STORAGE_SERVER_BASE_KEY, base);
+          serverBaseRef.current = base;
+          setServerBase(base);
+          showToast('已识别电脑端地址，请输入 6 位配对码');
+          return;
+        } catch {
+          // fall through to raw pin/base parsing
+        }
+      }
+
+      // Case 2: Raw 4..32 char passcode / PIN
+      if (raw.length >= 4 && raw.length <= 32 && !/\s/.test(raw)) {
+        setPinInput(raw);
+        const knownBase = serverInput.trim() || serverBase;
+        if (!isNativeShell || knownBase) {
+          await executePair({ effectiveBase: knownBase, cleanPin: raw });
+        } else {
+          showToast('已识别配对码，请补充电脑端地址后连接');
+        }
+        return;
+      }
+
+      setPairError('未能识别该二维码，请扫描电脑端 MuseDeck →「手机直连」页面的配对二维码');
+    },
+    [executePair, isNativeShell, serverBase, serverInput, showToast]
+  );
+
   const handlePinPair = async (e: React.FormEvent) => {
     e.preventDefault();
     let effectiveBase = serverBase;
-    let cleanPin = pinInput.trim();
+    const cleanPin = pinInput.trim();
     let extractedCode = '';
 
     // Allow pasting full QR pair URL (e.g. https://fmc-hub.xxx.ts.net/m/#pair=xxxx) in either field!
@@ -837,65 +960,14 @@ export const MobileApp: React.FC = () => {
         const parsed = new URL(/^https?:\/\//i.test(maybeUrl) ? maybeUrl : `https://${maybeUrl}`);
         effectiveBase = `${parsed.protocol}//${parsed.host}`;
         const hashParams = new URLSearchParams((parsed.hash || '').replace(/^#/, ''));
-        const hashCode = hashParams.get('pair');
+        const hashCode = hashParams.get('pair') || parsed.searchParams.get('pair') || '';
         if (hashCode) extractedCode = hashCode;
       } catch {
         effectiveBase = normalizeServerBase(maybeUrl);
       }
     }
 
-    if (isNativeShell && !effectiveBase) {
-      setPairError('请先填写电脑端 MuseDeck 公网域名（如 https://fmc-hub.xxx.ts.net）或局域网地址');
-      return;
-    }
-    if (!extractedCode && cleanPin.length < 4) {
-      setPairError('请输入电脑端显示的 6 位临时码，或你设置的自定义固定配对码');
-      return;
-    }
-
-    setPairingBusy(true);
-    setPairError('');
-    try {
-      const targetPairUrl = effectiveBase ? `${effectiveBase}/api/mobile/pair` : '/api/mobile/pair';
-      const resp = await fetch(targetPairUrl, {
-        method: 'POST',
-        credentials: effectiveBase ? 'omit' : 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(
-          extractedCode
-            ? { code: extractedCode, deviceName: deviceNickname.trim() || undefined }
-            : { pin: cleanPin, deviceName: deviceNickname.trim() || undefined }
-        )
-      });
-      const res = (await resp.json()) as {
-        ok?: boolean;
-        token?: string;
-        deviceName?: string;
-        error?: string;
-      };
-      if (res.ok && res.token) {
-        if (effectiveBase) {
-          localStorage.setItem(STORAGE_SERVER_BASE_KEY, effectiveBase);
-          serverBaseRef.current = effectiveBase;
-          setServerBase(effectiveBase);
-        }
-        localStorage.setItem(STORAGE_TOKEN_KEY, res.token);
-        if (res.deviceName) {
-          localStorage.setItem(STORAGE_DEVICE_KEY, res.deviceName);
-          setDeviceName(res.deviceName);
-        }
-        tokenRef.current = res.token;
-        setToken(res.token);
-        setPinInput('');
-        showToast('配对成功，欢迎进入 MuseDeck');
-      } else {
-        setPairError(res.error || '配对码无效或已过期');
-      }
-    } catch {
-      setPairError('连接失败，请确认电脑端地址正确且 MuseDeck 正在运行');
-    } finally {
-      setPairingBusy(false);
-    }
+    await executePair({ effectiveBase, extractedCode, cleanPin });
   };
 
   const handleToggleMobileVoice = () => {
@@ -1151,14 +1223,125 @@ export const MobileApp: React.FC = () => {
     }
   };
 
+  // ================= UNIFIED BACK STACK (ANDROID BACK + SWIPE-BACK + PWA POPSTATE) =================
+  const handleBackNavigation = useCallback((): boolean => {
+    if (showQrScanner) {
+      setShowQrScanner(false);
+      return true;
+    }
+    if (!token) return false;
+    if (showPwaGuide) {
+      setShowPwaGuide(false);
+      return true;
+    }
+    if (activeSpace) {
+      setActiveSpace(null);
+      return true;
+    }
+    if (activeDoc) {
+      setActiveDoc(null);
+      return true;
+    }
+    if (tab === 'groups' && orgBackHandlerRef.current?.()) {
+      return true;
+    }
+    if (tab !== 'groups') {
+      setTab('groups');
+      return true;
+    }
+    return false;
+  }, [showQrScanner, token, showPwaGuide, activeSpace, activeDoc, tab]);
+
+  const handleBackRef = useRef(handleBackNavigation);
+  handleBackRef.current = handleBackNavigation;
+
+  const canSwipeBack = Boolean(
+    showQrScanner ||
+      (token &&
+        (showPwaGuide ||
+          Boolean(activeSpace) ||
+          Boolean(activeDoc) ||
+          (tab === 'groups' && orgHasSubView) ||
+          tab !== 'groups'))
+  );
+
+  // Left-edge swipe-right back gesture (silky native feel on iOS IPA, Safari PWA, Android)
+  const swipeBackState = useSwipeBack(canSwipeBack, handleBackNavigation);
+
+  // Android native hardware/gesture Back Button interception via @capacitor/app
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let disposed = false;
+    let listenerHandle: { remove: () => Promise<void> } | null = null;
+    void CapApp.addListener('backButton', () => {
+      if (handleBackRef.current()) return;
+      const now = Date.now();
+      if (now - lastBackPressRef.current < 2000) {
+        if (tokenRef.current) {
+          void CapApp.minimizeApp();
+        } else {
+          void CapApp.exitApp();
+        }
+      } else {
+        lastBackPressRef.current = now;
+        showToast('再按一次返回键回到桌面');
+      }
+    }).then((h) => {
+      if (disposed) {
+        void h.remove();
+      } else {
+        listenerHandle = h;
+      }
+    });
+    return () => {
+      disposed = true;
+      if (listenerHandle) void listenerHandle.remove();
+    };
+  }, [showToast]);
+
+  // Mobile Web / PWA Browser Back Button guard via History sentinel
+  useEffect(() => {
+    if (isNativeShell) return;
+    if (canSwipeBack && !historySentinelPushedRef.current) {
+      try {
+        window.history.pushState({ musedeckSub: true }, '');
+        historySentinelPushedRef.current = true;
+      } catch {
+        // ignore history errors
+      }
+    }
+  }, [canSwipeBack, isNativeShell]);
+
+  useEffect(() => {
+    if (isNativeShell) return;
+    const onPopState = () => {
+      historySentinelPushedRef.current = false;
+      handleBackRef.current();
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [isNativeShell]);
+
   // ================= UNPAIRED SCREEN =================
   if (!token) {
     return (
-      <div className="flex min-h-[100dvh] flex-col items-center justify-center bg-[#f8f9fb] px-5 py-8">
+      <div
+        className="flex min-h-[100dvh] flex-col items-center justify-center bg-[#f8f9fb] px-5"
+        style={{
+          paddingTop: 'max(24px, env(safe-area-inset-top))',
+          paddingBottom: 'max(24px, env(safe-area-inset-bottom))'
+        }}
+      >
+        {toast && (
+          <div className="pointer-events-none fixed left-1/2 top-14 z-[85] -translate-x-1/2 rounded-full bg-[#0f172a]/95 px-4 py-2 text-[12.5px] font-medium text-white shadow-popover">
+            {toast}
+          </div>
+        )}
+
         <div className="w-full max-w-sm rounded-3xl border border-[#dfe3ec] bg-white p-6 shadow-popover">
           <div className="flex items-center gap-3">
             <img
-              src="/m/icon.png"
+              src={isNativeShell ? './icon.png' : '/m/icon.png'}
               alt="MuseDeck"
               className="h-11 w-11 rounded-2xl border border-[#e5e7ee] bg-[#0f172a] object-cover shadow-2xs"
               onError={(e) => {
@@ -1179,12 +1362,24 @@ export const MobileApp: React.FC = () => {
               <span>正在验证设备配对凭证...</span>
             </div>
           ) : (
-            <form onSubmit={(e) => void handlePinPair(e)} className="mt-6 space-y-4">
-              <div className="rounded-2xl border border-[#eaecef] bg-[#fafafa] p-3.5 text-[12px] leading-relaxed text-[#52525b]">
-                <div className="font-semibold text-[#111827]">如何连接？</div>
-                <div className="mt-1">
-                  最简单方式：直接用手机相机扫描电脑端 <strong>MuseDeck → 手机直连</strong> 的二维码即可免输入秒连；也可以在下方手动输入 6 位配对码。
-                </div>
+            <form onSubmit={(e) => void handlePinPair(e)} className="mt-5 space-y-4">
+              {/* Primary 1-Tap QR Camera Scan Button */}
+              <button
+                type="button"
+                onClick={() => {
+                  setPairError('');
+                  setShowQrScanner(true);
+                }}
+                className="flex w-full items-center justify-center gap-2.5 rounded-2xl bg-gradient-to-r from-[#0f172a] to-[#1e293b] py-3.5 text-[14.5px] font-semibold text-white shadow-card active:scale-[0.99]"
+              >
+                <QrCode className="h-5 w-5 text-emerald-400" />
+                <span>扫码一键直连电脑端</span>
+              </button>
+
+              <div className="flex items-center gap-2 text-[11px] text-[#94a3b8]">
+                <span className="h-px flex-1 bg-[#e5e7ee]" />
+                <span>或手动填写地址与配对码</span>
+                <span className="h-px flex-1 bg-[#e5e7ee]" />
               </div>
 
               {isNativeShell && (
@@ -1224,7 +1419,7 @@ export const MobileApp: React.FC = () => {
                 <input
                   value={deviceNickname}
                   onChange={(e) => setDeviceNickname(e.target.value)}
-                  placeholder="例如 我的 iPhone / 实验室平板"
+                  placeholder="例如 我的手机 / 实验室平板"
                   className="w-full rounded-xl border border-[#e4e4e7] bg-white px-3.5 py-2.5 text-[13.5px] text-[#111827] outline-none focus:border-[#18181b]"
                 />
               </div>
@@ -1239,14 +1434,21 @@ export const MobileApp: React.FC = () => {
               <button
                 type="submit"
                 disabled={pinInput.trim().length < 4 && !serverInput.includes('#pair=')}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0f172a] py-3 text-[14px] font-semibold text-white active:scale-[0.99] disabled:opacity-40"
+                className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#0f172a] bg-white py-2.5 text-[13.5px] font-semibold text-[#0f172a] active:bg-[#f1f5f9] disabled:opacity-40"
               >
                 <KeyRound className="h-4 w-4" />
-                验证并连接电脑端
+                验证配对码连接
               </button>
             </form>
           )}
         </div>
+
+        <MobileQrScannerModal
+          open={showQrScanner}
+          onClose={() => setShowQrScanner(false)}
+          onDetected={(raw) => void handleQrDetected(raw)}
+        />
+        <SwipeBackIndicator state={swipeBackState} />
       </div>
     );
   }
@@ -1276,7 +1478,7 @@ export const MobileApp: React.FC = () => {
       >
         <div className="flex items-center gap-2.5">
           <img
-            src="/m/icon.png"
+            src={isNativeShell ? './icon.png' : '/m/icon.png'}
             alt="Muse"
             className="h-8 w-8 rounded-xl border border-[#e5e7ee] bg-[#0f172a] object-cover shadow-2xs"
             onError={(e) => {
@@ -1352,6 +1554,8 @@ export const MobileApp: React.FC = () => {
           onSelectGroupId={setSelectedGroupId}
           apiFetch={apiFetch}
           onOrgPatch={applyOrgPatch}
+          backHandlerRef={orgBackHandlerRef}
+          onSubDepthChange={setOrgHasSubView}
           showToast={showToast}
         />
       )}
@@ -2262,7 +2466,15 @@ export const MobileApp: React.FC = () => {
                   外出切公网 HTTPS 通道
                 </button>
               )}
-              {!isStandalonePwa && (
+              <button
+                type="button"
+                onClick={() => setShowQrScanner(true)}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#e4e4e7] bg-[#fafafa] px-3 py-2 text-[12px] font-medium text-[#111827] active:bg-[#eef0f5]"
+              >
+                <QrCode className="h-3.5 w-3.5" />
+                扫码切换电脑
+              </button>
+              {!isStandalonePwa && !isNativeShell && (
                 <button
                   type="button"
                   onClick={() => setShowPwaGuide(true)}
@@ -2766,6 +2978,12 @@ export const MobileApp: React.FC = () => {
           </div>
         </div>
       )}
+      <MobileQrScannerModal
+        open={showQrScanner}
+        onClose={() => setShowQrScanner(false)}
+        onDetected={(raw) => void handleQrDetected(raw)}
+      />
+      <SwipeBackIndicator state={swipeBackState} />
     </div>
   );
 };

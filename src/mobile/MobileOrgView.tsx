@@ -57,6 +57,8 @@ interface MobileOrgViewProps {
   onSelectGroupId: (gid: string) => void;
   apiFetch: MobileApiFetchFn;
   onOrgPatch: (patch: MobileOrgPatch) => void;
+  backHandlerRef?: React.MutableRefObject<(() => boolean) | null>;
+  onSubDepthChange?: (hasSubView: boolean) => void;
   showToast: (msg: string) => void;
 }
 
@@ -85,6 +87,8 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
   onSelectGroupId,
   apiFetch,
   onOrgPatch,
+  backHandlerRef,
+  onSubDepthChange,
   showToast
 }) => {
   const [mobileShowDetail, setMobileShowDetail] = useState(false);
@@ -116,6 +120,69 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
   const [creatingDept, setCreatingDept] = useState(false);
 
   const msgEndRef = useRef<HTMLDivElement | null>(null);
+  const groupInfoBackRef = useRef<(() => boolean) | null>(null);
+
+  const hasSubView = Boolean(
+    readingFile ||
+      inspectMember ||
+      showGroupInfo ||
+      showNewGroup ||
+      showNewDept ||
+      showMentionBar ||
+      mobileShowDetail
+  );
+
+  useEffect(() => {
+    onSubDepthChange?.(hasSubView);
+  }, [hasSubView, onSubDepthChange]);
+
+  useEffect(() => {
+    if (!backHandlerRef) return;
+    backHandlerRef.current = () => {
+      if (readingFile) {
+        setReadingFile(null);
+        return true;
+      }
+      if (inspectMember) {
+        setInspectMember(null);
+        return true;
+      }
+      if (showGroupInfo) {
+        if (groupInfoBackRef.current?.()) return true;
+        setShowGroupInfo(false);
+        return true;
+      }
+      if (showNewGroup) {
+        setShowNewGroup(false);
+        return true;
+      }
+      if (showNewDept) {
+        setShowNewDept(false);
+        return true;
+      }
+      if (showMentionBar) {
+        setShowMentionBar(false);
+        return true;
+      }
+      if (mobileShowDetail) {
+        setMobileShowDetail(false);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      backHandlerRef.current = null;
+    };
+  }, [
+    backHandlerRef,
+    readingFile,
+    inspectMember,
+    showGroupInfo,
+    showNewGroup,
+    showNewDept,
+    showMentionBar,
+    mobileShowDetail
+  ]);
 
   const museConfig: MuseConfig | undefined = useMemo(
     () =>
@@ -821,6 +888,7 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
             onSelectGroupId('ogrp-proj-default');
           }}
           onClose={() => setShowGroupInfo(false)}
+          backHandlerRef={groupInfoBackRef}
           showToast={showToast}
         />
       )}

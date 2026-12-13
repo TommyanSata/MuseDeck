@@ -20,11 +20,14 @@
 
 html,
 body,
-#root {
+#root,
+#mobile-root {
   height: 100%;
   margin: 0;
   padding: 0;
   overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
   background-color: var(--bg-canvas);
   color: var(--text-primary);
   font-family: var(--app-font-family);

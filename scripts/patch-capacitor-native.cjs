@@ -20,14 +20,92 @@ if (fs.existsSync(androidDir)) {
     if (!xml.includes('android:usesCleartextTraffic')) {
       xml = xml.replace('<application', '<application\n        android:usesCleartextTraffic="true"');
     }
-    if (!xml.includes('android.permission.RECORD_AUDIO')) {
+    if (!xml.includes('android:enableOnBackInvokedCallback')) {
       xml = xml.replace(
-        '<uses-permission android:name="android.permission.INTERNET" />',
-        '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.RECORD_AUDIO" />'
+        '<application',
+        '<application\n        android:enableOnBackInvokedCallback="false"'
       );
     }
+    if (!xml.includes('android:windowSoftInputMode')) {
+      xml = xml.replace('<activity', '<activity\n            android:windowSoftInputMode="adjustResize"');
+    }
+    const extraPerms = [
+      '<uses-permission android:name="android.permission.CAMERA" />',
+      '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
+      '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
+      '<uses-feature android:name="android.hardware.camera" android:required="false" />'
+    ];
+    for (const perm of extraPerms) {
+      if (!xml.includes(perm)) {
+        xml = xml.replace(
+          '<uses-permission android:name="android.permission.INTERNET" />',
+          `<uses-permission android:name="android.permission.INTERNET" />\n    ${perm}`
+        );
+      }
+    }
     fs.writeFileSync(manifestPath, xml, 'utf-8');
-    console.log('[patch-capacitor-native] Patched AndroidManifest.xml');
+    console.log('[patch-capacitor-native] Patched AndroidManifest.xml (CAMERA, AUDIO, adjustResize, back gesture)');
+  }
+
+  // Patch MainActivity.java for clean Android 10-16 status bar, cutout safe area & soft keyboard lifting
+  const mainActPath = path.join(
+    androidDir,
+    'app',
+    'src',
+    'main',
+    'java',
+    'com',
+    'musedeck',
+    'mobile',
+    'MainActivity.java'
+  );
+  if (fs.existsSync(mainActPath)) {
+    const mainActSrc = `package com.musedeck.mobile;
+
+import android.graphics.Color;
+import android.os.Bundle;
+import android.view.View;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        getWindow().setStatusBarColor(Color.parseColor("#F8F9FB"));
+        getWindow().setNavigationBarColor(Color.parseColor("#FFFFFF"));
+
+        View decorView = getWindow().getDecorView();
+        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(getWindow(), decorView);
+        if (controller != null) {
+            controller.setAppearanceLightStatusBars(true);
+            controller.setAppearanceLightNavigationBars(true);
+        }
+
+        View content = findViewById(android.R.id.content);
+        if (content != null) {
+            content.setBackgroundColor(Color.parseColor("#F8F9FB"));
+            ViewCompat.setOnApplyWindowInsetsListener(content, (v, windowInsets) -> {
+                Insets bars = windowInsets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
+                );
+                Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+                int bottomInset = Math.max(bars.bottom, ime.bottom);
+                v.setPadding(bars.left, bars.top, bars.right, bottomInset);
+                return WindowInsetsCompat.CONSUMED;
+            });
+        }
+    }
+}
+`;
+    fs.writeFileSync(mainActPath, mainActSrc, 'utf-8');
+    console.log('[patch-capacitor-native] Patched MainActivity.java (light system bars + safe-area & IME keyboard insets)');
   }
 
   const gradlePath = path.join(androidDir, 'app', 'build.gradle');
@@ -71,7 +149,7 @@ if (fs.existsSync(iosDir)) {
     if (!plist.includes('NSAllowsArbitraryLoads')) {
       plist = plist.replace(
         '</dict>\n</plist>',
-        `\t<key>NSAppTransportSecurity</key>\n\t<dict>\n\t\t<key>NSAllowsArbitraryLoads</key>\n\t\t<true/>\n\t</dict>\n\t<key>NSMicrophoneUsageDescription</key>\n\t<string>用于向 Muse 总管和项目群成员发送语音指令</string>\n\t<key>NSSpeechRecognitionUsageDescription</key>\n\t<string>用于将您的语音实时转换为文字指令</string>\n</dict>\n</plist>`
+        `\t<key>NSAppTransportSecurity</key>\n\t<dict>\n\t\t<key>NSAllowsArbitraryLoads</key>\n\t\t<true/>\n\t</dict>\n\t<key>NSCameraUsageDescription</key>\n\t<string>用于扫描电脑端 MuseDeck 配对二维码实现一键直连</string>\n\t<key>NSMicrophoneUsageDescription</key>\n\t<string>用于向 Muse 总管和项目群成员发送语音指令</string>\n\t<key>NSSpeechRecognitionUsageDescription</key>\n\t<string>用于将您的语音实时转换为文字指令</string>\n</dict>\n</plist>`
       );
     }
     plist = plist.replace(

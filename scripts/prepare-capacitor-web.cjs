@@ -21,10 +21,12 @@ if (fs.existsSync(assetsSrc)) {
   fs.cpSync(assetsSrc, assetsDst, { recursive: true });
 }
 
-// Copy app icon for local display inside native WebView
+// Copy app icon for local display inside native WebView (both ./icon.png and /m/icon.png)
 const iconSrc = path.join(root, 'build', 'icon.png');
 if (fs.existsSync(iconSrc)) {
   fs.copyFileSync(iconSrc, path.join(outDir, 'icon.png'));
+  fs.mkdirSync(path.join(outDir, 'm'), { recursive: true });
+  fs.copyFileSync(iconSrc, path.join(outDir, 'm', 'icon.png'));
 }
 
 // Rewrite mobile.html -> index.html for standalone Capacitor bundle

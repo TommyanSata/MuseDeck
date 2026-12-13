@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -43,6 +43,7 @@ interface MobileGroupInfoSheetProps {
   onOpenSharedFile: (f: OrgSharedFile) => void;
   onGroupDeleted: () => void;
   onClose: () => void;
+  backHandlerRef?: React.MutableRefObject<(() => boolean) | null>;
   showToast: (msg: string) => void;
 }
 
@@ -77,6 +78,7 @@ export const MobileGroupInfoSheet: React.FC<MobileGroupInfoSheetProps> = ({
   onOpenSharedFile,
   onGroupDeleted,
   onClose,
+  backHandlerRef,
   showToast
 }) => {
   const [removeMode, setRemoveMode] = useState(false);
@@ -98,6 +100,36 @@ export const MobileGroupInfoSheet: React.FC<MobileGroupInfoSheetProps> = ({
 
   const [sharingGuest, setSharingGuest] = useState(false);
   const [deletingGroup, setDeletingGroup] = useState(false);
+
+  useEffect(() => {
+    if (!backHandlerRef) return;
+    backHandlerRef.current = () => {
+      if (showInviteModal) {
+        setShowInviteModal(false);
+        return true;
+      }
+      if (editField) {
+        setEditField(null);
+        return true;
+      }
+      if (showFilesModal) {
+        setShowFilesModal(false);
+        return true;
+      }
+      if (showSearchModal) {
+        setShowSearchModal(false);
+        return true;
+      }
+      if (removeMode) {
+        setRemoveMode(false);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      backHandlerRef.current = null;
+    };
+  }, [backHandlerRef, showInviteModal, editField, showFilesModal, showSearchModal, removeMode]);
 
   const isHq = group.projectId === 'proj-default';
   const isDm = group.kind === 'member_dm';
