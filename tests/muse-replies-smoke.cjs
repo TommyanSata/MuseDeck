@@ -27,6 +27,10 @@ app
     const read = async () => (await run(buildMuseReadScript(false))).messages;
     const icon = 'https://muse.ai/_next/static/immutable/media/markdown.hash.png';
     const real = { src: 'https://example.test/figure.png' };
+    const toolbar = [{ id: 'reaction', label: '留下心情' }, { id: 'menu', label: '更多选项' }];
+    const cached = { role: 'muse', text: '正文中提到更多选项', actions: toolbar };
+    assert.equal(cleanMuseReply(cached).actions, undefined);
+    assert.equal(cleanMuseReply(cached).text, cached.text);
     const legacy = cleanMuseReply({
       role: 'muse',
       text: '正文\n测试记录\nMD',
@@ -50,6 +54,13 @@ app
     assert.ok(
       flatMessages.some((m) => m.mdCard?.title === '原始备忘录' && m.text === '保留说明' && !m.images?.length)
     );
+    await run(`flat.innerHTML='<p>选择格式</p><button>A 生成表格</button><button>B 暂不生成</button><div role="group"><button aria-label="留下心情" aria-pressed="false"></button><div role="button" aria-label="更多选项"></div></div>';true`);
+    const question = (await read()).find((m) => m.text.includes('选择格式'));
+    assert.deepEqual(question.actions.map((a) => a.label), ['A 生成表格', 'B 暂不生成']);
+    await run(`flat.innerHTML='普通回复<button>留下心情</button><button>更多选项</button>';true`);
+    const plain = (await read()).find((m) => m.text.includes('普通回复'));
+    assert.equal(plain.text, '普通回复');
+    assert.ok(!plain.actions?.length);
     await run('flat.remove()');
     console.log(
       messages.map((m) => [
@@ -158,6 +169,7 @@ window.choices=()=>root.render(<TextQuestions desktop questions={prepareTurn([{r
       podcastCard: m.podcastCard && { ...m.podcastCard, audioUrl: silence },
     }));
     sample.push(
+      { role: 'muse', text: '缓存的普通回复', actions: toolbar },
       { role: 'muse', text: 'Rev #14 已更新' },
       { role: 'muse', text: '', mdCard: { id: 'after-system', title: '独立文档' } },
       { role: 'muse', text: '' },
@@ -170,6 +182,8 @@ window.choices=()=>root.render(<TextQuestions desktop questions={prepareTurn([{r
     await run('render(' + JSON.stringify(sample) + ')');
     await wait(1100);
     const body = await run('document.body.innerText');
+    assert.ok(body.includes('缓存的普通回复'));
+    assert.doesNotMatch(body, /留下心情|更多选项/);
     assert.ok(body.includes('在 Muse 网页中查看'));
     assert.equal(await run("document.querySelectorAll('[data-reply-attached]').length"), 4);
     assert.ok(await run("Array.from(document.querySelectorAll('button')).some(b=>b.innerText==='第七项')"));

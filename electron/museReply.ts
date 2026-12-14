@@ -1,4 +1,7 @@
 // No Electron dependencies: also used for legacy mobile caches.
+// Match only the site's per-message toolbar controls, never the reply text.
+export const museToolbarLabel = /^(?:留下心情|更多选项|更多選項|Leave a reaction|Add reaction|More options)$/i;
+
 type Reply = {
   role: string;
   text: string;
@@ -10,6 +13,11 @@ type Reply = {
 };
 export function cleanMuseReply<T extends Reply>(message: T): T {
   if (message.role !== 'muse') return message;
+  if (message.actions?.length) {
+    const actions = message.actions.filter((a) => !museToolbarLabel.test(a.label.trim()));
+    if (actions.length !== message.actions.length)
+      message = { ...message, actions: actions.length ? actions : undefined };
+  }
   const card = message.mdCard || message.spaceCard;
   if (!card && !message.images?.length) return message;
   const marker = message.mdCard ? /^(?:md|markdown)(?:\s*文档)?$/i : /^(?:空间|space)$/i;
@@ -47,7 +55,7 @@ export function matchMuseTitle<T extends { title: string }>(items: T[], title: s
 }
 
 // Serialized into the Muse page. Keep dependencies inside the function.
-export function createReplyReader(root: HTMLElement) {
+export function createReplyReader(root: HTMLElement, toolbarLabel: RegExp) {
   const visible = (e: HTMLElement) =>
     e.getClientRects().length > 0 && !e.closest('[hidden],[aria-hidden="true"],[inert]');
   const text = (e: HTMLElement) => (e.innerText || e.textContent || '').trim();
@@ -71,6 +79,18 @@ export function createReplyReader(root: HTMLElement) {
     'input[type="checkbox"],input[type="radio"],[role="checkbox"],[role="radio"],[role="option"],[aria-pressed]';
   const controls = 'button,[role="button"],a[href]';
   const choiceRoots = new Set<HTMLElement>();
+  const toolbar = new WeakSet<HTMLElement>();
+  const hasToolbarText = new WeakSet<HTMLElement>();
+  for (const btn of root.querySelectorAll<HTMLElement>('button,[role="button"]')) {
+    if (btn.closest(ignored) || btn.matches('[role="checkbox"],[role="radio"],[role="option"]')) continue;
+    const label = btn.getAttribute('aria-label') || btn.innerText || btn.title || '';
+    if (!toolbarLabel.test(label.trim())) continue;
+    toolbar.add(btn);
+    // Icon-only controls do not affect innerText. Keep the plain-text fast path for those.
+    if (!btn.innerText?.trim()) continue;
+    for (let parent = btn.parentElement; parent && parent !== root; parent = parent.parentElement)
+      hasToolbarText.add(parent);
+  }
   // Locate the smallest self-contained attachment instead of tagging a whole answer.
   for (const badge of root.querySelectorAll<HTMLElement>('span,div,p,small,strong,b,button,a,figcaption,label')) {
     if (
@@ -143,7 +163,7 @@ export function createReplyReader(root: HTMLElement) {
   const inside = (el: Element) => {
     let n: Element | null = el;
     while (n && n !== root) {
-      if (cardNodes.has(n as HTMLElement) || choiceRoots.has(n as HTMLElement)) return true;
+      if (cardNodes.has(n as HTMLElement) || toolbar.has(n as HTMLElement) || choiceRoots.has(n as HTMLElement)) return true;
       n = n.parentElement;
     }
     return false;
@@ -206,12 +226,13 @@ export function createReplyReader(root: HTMLElement) {
     const inlineHrefs = new Set<string>();
     const structured =
       el.matches('a[href]') || el.querySelector('h1,h2,h3,h4,pre,table,ul,ol,blockquote,strong,code,a[href]');
-    if (!options.length && !attachments.length && !structured)
+    if (!options.length && !attachments.length && !structured && !hasToolbarText.has(el))
       return { attachments, options, inlineHrefs, bodyText: text(el) };
     const render = (n: Node): string => {
       if (n.nodeType === 3) return n.textContent || '';
       if (
         !(n instanceof HTMLElement) ||
+        toolbar.has(n) ||
         skip.has(n) ||
         n.matches('script,style,noscript,[hidden],[aria-hidden="true"]') ||
         getComputedStyle(n).display === 'none'

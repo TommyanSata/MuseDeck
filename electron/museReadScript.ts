@@ -1,4 +1,4 @@
-import {createReplyReader} from './museReply';
+import { createReplyReader, museToolbarLabel } from './museReply';
 
 export function buildMuseReadScript(keepBottom:boolean){
   return `
@@ -65,7 +65,7 @@ export function buildMuseReadScript(keepBottom:boolean){
 
           // Collect floating time divider labels (e.g. "23:06", "今天 19:53", "昨天 21:20") with their Y coordinate
           const chatRoot = chatScrollers[0] || document.body;
-          const reader = (${createReplyReader.toString()})(chatRoot);
+          const reader = (${createReplyReader.toString()})(chatRoot, ${museToolbarLabel.toString()});
           const timeDividers = [];
           for (const td of Array.from(document.querySelectorAll('time, div, span, p'))) {
             if (td.children.length > 1 || td.closest('header, nav, aside, form,pre,code,table') || reader.inside(td)) continue;

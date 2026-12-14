@@ -74,11 +74,14 @@ async function exercise(width, height) {
         {role:'muse',text:'下面是这次整理的资料。\\n实验记录表\\nMD',mdCard:{id:'doc1',title:'实验记录表'},images:[{src:'https://muse.ai/_next/static/immutable/media/markdown.hash.png'}]},
         {role:'muse',text:'',hasInteractiveCard:true,spaceCard:{id:'s',title:'实验数据看板'}},
         {role:'muse',text:'',podcastCard:{id:'pod',title:'本周研究速览',durationText:'03:20'}},
-        {role:'muse',text:'要分享哪些内容？',actions:[{id:'a',kind:'checkbox',label:'数据图表',checked:true},{id:'b',kind:'checkbox',label:'实验方法',checked:false},{id:'c',kind:'action',label:'提交'}]}
+        {role:'muse',text:'要分享哪些内容？',actions:[{id:'a',kind:'checkbox',label:'数据图表',checked:true},{id:'b',kind:'checkbox',label:'实验方法',checked:false},{id:'c',kind:'action',label:'提交'},
+          {id:'d',kind:'action',label:'留下心情'},{id:'e',kind:'action',label:'更多选项'}]}
       ];
       document.querySelector('[aria-label=刷新同步]').click();true`);
     await wait(600);
     const rich=await run('document.body.innerText');
+    assert.doesNotMatch(rich, /留下心情|更多选项/);
+    assert.ok(rich.includes('提交') && rich.includes('实验方法'));
     assert.ok(!rich.includes('在 Muse 网页中查看'));
     assert.equal(rich.split('实验记录表').length,2);
     assert.ok(rich.includes('实验数据看板')&&rich.includes('本周研究速览'));
