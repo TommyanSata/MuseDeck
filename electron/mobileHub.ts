@@ -349,6 +349,13 @@ export class MobileHub {
       availableClis: [...builtinClis, ...customClis],
       museAvatarUrl: sanitizeMediaUrlForMobile(st.muse?.avatarUrl || ''),
       museAvatarKind: st.muse?.avatarKind || 'image',
+      museWebOrigin: (() => {
+        try {
+          const url = new URL(st.muse?.webUrl || 'https://muse.ai');
+          if (['https:', 'http:'].includes(url.protocol)) return url.origin;
+        } catch { /* Invalid custom URL. Use the default site. */ }
+        return 'https://muse.ai';
+      })(),
       systemHealth: this.hooks?.getSystemHealth?.() || null
     };
   }

@@ -55,7 +55,8 @@ import {
   SystemHealthStatus,
   WorkflowRunState
 } from '../types';
-import { parseInlineAndMultilineOptions } from '../components/OrgAvatar';
+import { ChatRichBody, ReplyControls, TextQuestions, prepareTurn, isCardReply } from '../components/MuseReplyView';
+import { matchMuseTitle } from '../../electron/museReply';
 import { PodcastPlayerCard } from '../components/PodcastPlayerCard';
 import { QuotaMeterPills } from '../components/QuotaMeterPills';
 import { MobileOrgExternalActions, MobileOrgView } from './MobileOrgView';
@@ -188,157 +189,6 @@ function cleanUserText(raw: string): string {
     .trim();
 }
 
-function extractLetterOptions(text: string): Array<{ letter: string; label: string }> {
-  const qs = parseInlineAndMultilineOptions(text);
-  if (qs.length > 0 && qs[0].options.length >= 2) {
-    return qs[0].options.map((o) => ({ letter: o.key, label: o.label.slice(0, 72) }));
-  }
-  return [];
-}
-
-function formatInlineMd(text: string): React.ReactNode[] {
-  const tokens: React.ReactNode[] = [];
-  const regex = /(\*\*[^*]+\*\*|`[^`]+`|https?:\/\/[^\s)）\]>]+)/g;
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  let keyIdx = 0;
-  while ((match = regex.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      tokens.push(text.slice(lastIndex, match.index));
-    }
-    const seg = match[0];
-    if (seg.startsWith('**') && seg.endsWith('**')) {
-      tokens.push(
-        <strong key={`b-${keyIdx++}`} className="font-semibold text-[#111827]">
-          {seg.slice(2, -2)}
-        </strong>
-      );
-    } else if (seg.startsWith('`') && seg.endsWith('`')) {
-      tokens.push(
-        <code
-          key={`c-${keyIdx++}`}
-          className="rounded bg-[#f1f1f3] px-1 py-0.5 font-mono text-[12px] text-[#18181b]"
-        >
-          {seg.slice(1, -1)}
-        </code>
-      );
-    } else if (/^https?:\/\//.test(seg)) {
-      tokens.push(
-        <a
-          key={`a-${keyIdx++}`}
-          href={seg}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="break-all text-blue-600 underline decoration-blue-300 underline-offset-2"
-        >
-          {seg}
-        </a>
-      );
-    }
-    lastIndex = match.index + seg.length;
-  }
-  if (lastIndex < text.length) {
-    tokens.push(text.slice(lastIndex));
-  }
-  return tokens;
-}
-
-const MobileRichText: React.FC<{ text: string; dark?: boolean }> = ({ text, dark }) => {
-  const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
-  const segments = useMemo(() => {
-    const out: Array<{ type: 'text' | 'code'; content: string; lang?: string }> = [];
-    const codeRe = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
-    let last = 0;
-    let m: RegExpExecArray | null;
-    while ((m = codeRe.exec(text || '')) !== null) {
-      if (m.index > last) out.push({ type: 'text', content: text.slice(last, m.index) });
-      out.push({ type: 'code', lang: m[1] || '', content: m[2].replace(/\n$/, '') });
-      last = m.index + m[0].length;
-    }
-    if (last < (text || '').length) {
-      out.push({ type: 'text', content: text.slice(last) });
-    }
-    return out;
-  }, [text]);
-
-  if (dark) {
-    return <div className="whitespace-pre-wrap break-words text-[14.5px] leading-relaxed">{text}</div>;
-  }
-
-  return (
-    <div className="space-y-2 break-words text-[14.5px] leading-[1.65] text-[#1f2937]">
-      {segments.map((seg, idx) => {
-        if (seg.type === 'code') {
-          return (
-            <div key={idx} className="overflow-hidden rounded-xl border border-[#e4e4e7] bg-[#18181b]">
-              <div className="flex items-center justify-between border-b border-white/10 px-3 py-1.5 text-[11px] text-[#a1a1aa]">
-                <span className="font-mono">{seg.lang || 'code'}</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    void navigator.clipboard?.writeText(seg.content);
-                    setCopiedIdx(idx);
-                    setTimeout(() => setCopiedIdx(null), 1600);
-                  }}
-                  className="inline-flex items-center gap-1 rounded bg-white/10 px-2 py-0.5 text-white active:bg-white/20"
-                >
-                  {copiedIdx === idx ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                  {copiedIdx === idx ? '已复制' : '复制'}
-                </button>
-              </div>
-              <pre className="overflow-x-auto p-3 font-mono text-[12px] leading-relaxed text-[#f4f4f5]">
-                {seg.content}
-              </pre>
-            </div>
-          );
-        }
-        const lines = seg.content.split(/\r?\n/);
-        return (
-          <div key={idx} className="space-y-1">
-            {lines.map((line, li) => {
-              const trimmed = line.trim();
-              if (!trimmed) return <div key={li} className="h-1" />;
-              const hMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
-              if (hMatch) {
-                const lvl = hMatch[1].length;
-                return (
-                  <div
-                    key={li}
-                    className={`font-semibold text-[#111827] ${
-                      lvl === 1 ? 'pt-1 text-[16px]' : lvl === 2 ? 'pt-1 text-[15px]' : 'text-[14px]'
-                    }`}
-                  >
-                    {formatInlineMd(hMatch[2])}
-                  </div>
-                );
-              }
-              if (/^[-*•]\s+/.test(trimmed)) {
-                return (
-                  <div key={li} className="flex items-start gap-2 pl-1">
-                    <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[#71717a]" />
-                    <span className="flex-1">{formatInlineMd(trimmed.replace(/^[-*•]\s+/, ''))}</span>
-                  </div>
-                );
-              }
-              if (/^>\s?/.test(trimmed)) {
-                return (
-                  <div
-                    key={li}
-                    className="border-l-2 border-[#d4d4d8] pl-2.5 text-[13.5px] text-[#52525b]"
-                  >
-                    {formatInlineMd(trimmed.replace(/^>\s?/, ''))}
-                  </div>
-                );
-              }
-              return <p key={li}>{formatInlineMd(line)}</p>;
-            })}
-          </div>
-        );
-      })}
-    </div>
-  );
-};
-
 function formatTimeShort(iso?: string): string {
   if (!iso) return '';
   try {
@@ -396,6 +246,8 @@ export const MobileApp: React.FC = () => {
     return emptyBootstrap();
   });
 
+  let lastVisibleMuse = -2;
+  const turn=useMemo(()=>prepareTurn(data.messages),[data.messages]);
   const [draft, setDraft] = useState<string>(() => localStorage.getItem(STORAGE_DRAFT_KEY) || '');
   const [sending, setSending] = useState(false);
   const [refreshingQuotas, setRefreshingQuotas] = useState(false);
@@ -1761,12 +1613,7 @@ export const MobileApp: React.FC = () => {
 
   // ================= PAIRED MOBILE WORKBENCH =================
   const wf = data.workflow;
-  const latestMuseIdx = (() => {
-    for (let i = data.messages.length - 1; i >= 0; i -= 1) {
-      if (data.messages[i].role === 'muse') return i;
-    }
-    return -1;
-  })();
+
 
   const hideOuterChromeOnPhone = tab === 'groups' && orgInDetail;
   const filteredTasks=data.recentCliMessages.filter(m=>taskFilter==='全部'||m.status===(taskFilter==='运行中'?'running':'error'));
@@ -2003,14 +1850,14 @@ export const MobileApp: React.FC = () => {
                 </div>
               </div>
             ) : (
-              data.messages.map((m, idx) => {
+              turn.messages.map((m, idx) => {
                 const isUser = m.role === 'user';
-                const displayText = isUser ? cleanUserText(m.text) : m.text;
+                const displayText = isUser ? cleanUserText(m.text) : turn.body[idx];
                 if (
-                  !displayText &&
+                  !displayText && !m.hasInteractiveCard &&
                   !m.spaceCard &&
                   !m.mdCard &&
-                  !m.podcastCard &&
+                  !m.podcastCard && !m.videos?.length &&
                   !(m.images && m.images.length > 0) &&
                   !(m.audios && m.audios.length > 0) &&
                   !(m.actions && m.actions.length > 0)
@@ -2048,46 +1895,25 @@ export const MobileApp: React.FC = () => {
                   );
                 }
 
-                const options = !isUser && idx === latestMuseIdx ? extractLetterOptions(displayText) : [];
-                const matchedSpace = m.spaceCard
-                  ? data.spaces.find((s) => {
-                      const a = (s.title || '').trim().toLowerCase();
-                      const b = (m.spaceCard!.title || '').trim().toLowerCase();
-                      return a === b || (b.length >= 6 && (a.includes(b.slice(0, 10)) || b.includes(a.slice(0, 10))));
-                    }) || null
-                  : null;
-                const matchedDoc = m.mdCard
-                  ? data.mdDocs.find((d) => {
-                      const a = (d.title || '').trim().toLowerCase();
-                      const b = (m.mdCard!.title || '').trim().toLowerCase();
-                      return a === b || (b.length >= 6 && (a.includes(b.slice(0, 10)) || b.includes(a.slice(0, 10))));
-                    }) || null
-                  : null;
+                const cardReply = isCardReply(m);
+                const bare = cardReply && !displayText;
+                const attached = bare && lastVisibleMuse === idx - 1 && (!m.time || turn.messages[idx-1]?.time === m.time);
+                if (!isUser) lastVisibleMuse = idx;
+                const matchedSpace = m.spaceCard && matchMuseTitle(data.spaces,m.spaceCard.title);
+                const matchedDoc = m.mdCard && matchMuseTitle(data.mdDocs,m.mdCard.title);
                 const podcastsList = data.podcasts || [];
-                const matchedPodcast = m.podcastCard
-                  ? (m.podcastCard.podcastId
-                      ? podcastsList.find((p) => p.id === m.podcastCard!.podcastId)
-                      : undefined) ||
-                    podcastsList.find(
-                      (p) =>
-                        p.title === m.podcastCard!.title ||
-                        (m.podcastCard!.title.length >= 6 &&
-                          (p.title.includes(m.podcastCard!.title.slice(0, 10)) ||
-                            m.podcastCard!.title.includes(p.title.slice(0, 10))))
-                    ) ||
-                    null
-                  : null;
+                const matchedPodcast = m.podcastCard && ((m.podcastCard.podcastId ? podcastsList.find(p=>p.id===m.podcastCard?.podcastId):undefined)||matchMuseTitle(podcastsList,m.podcastCard.title));
 
                 return (
-                  <div key={idx} className="space-y-1">
-                    {m.time && (
+                  <div key={idx} data-reply-attached={attached ? '' : undefined} className={attached ? '!mt-2' : 'space-y-1'}>
+                    {!attached && m.time && (
                       <div className="flex justify-center py-0.5">
                         <span className="text-[11px] text-[#999999] tabular-nums">{m.time}</span>
                       </div>
                     )}
                     <div className={`flex items-start gap-2.5 ${isUser ? 'flex-row-reverse' : 'flex-row'}`}>
-                      {/* 40x40 WeChat Squircle Avatar */}
-                      {isUser ? (
+                      {/* Retain the avatar column for consecutive attachments. */}
+                      {attached ? <span aria-hidden className="w-10 shrink-0" /> : isUser ? (
                         <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[6px] bg-[#191919] text-[13px] font-semibold text-white">
                           你
                         </div>
@@ -2114,20 +1940,20 @@ export const MobileApp: React.FC = () => {
                         <span className="md-mobile-avatar"><Sparkles size={20}/></span>
                       )}
 
-                      <div className={`relative max-w-[78%] ${isUser ? 'items-end' : 'items-start'}`}>
+                      <div className={`relative min-w-0 max-w-[82%] ${cardReply ? 'w-full' : ''} ${isUser ? 'items-end' : 'items-start'}`}>
                         {/* Bubble Tail */}
-                        <span
+                        {!bare && <span
                           className={`pointer-events-none absolute top-[12px] h-2.5 w-2.5 rotate-45 ${
                             isUser ? '-right-[4px] bg-[#dedfff]' : '-left-[4px] bg-white'
                           }`}
-                        />
+                        />}
                         <div
-                          className={`relative rounded-[6px] px-3 py-2.5 text-[#191919] ${
+                          className={cardReply ? 'w-full [&>*:first-child]:mt-0' : `relative rounded-[6px] px-3 py-2.5 text-[#191919] ${
                             isUser ? 'bg-[#dedfff]' : 'bg-white'
                           }`}
                         >
-                      {displayText && <div onTouchStart={()=>{clearHold();hold.current=window.setTimeout(()=>selectText(displayText),550)}} onTouchMove={clearHold} onTouchEnd={clearHold} onTouchCancel={clearHold} onContextMenu={e=>{e.preventDefault();selectText(displayText)}}>
-                        <MobileRichText text={displayText} dark={false} /></div>}
+                      {displayText && <div className={cardReply ? 'relative rounded-[6px] bg-white px-3 py-2.5 text-[#191919]' : undefined} onTouchStart={()=>{clearHold();hold.current=window.setTimeout(()=>selectText(displayText),550)}} onTouchMove={clearHold} onTouchEnd={clearHold} onTouchCancel={clearHold} onContextMenu={e=>{e.preventDefault();selectText(displayText)}}>
+                        <ChatRichBody text={displayText} isUser={isUser} /></div>}
 
                       {/* Inline Images */}
                       {m.images && m.images.length > 0 && (
@@ -2247,19 +2073,19 @@ export const MobileApp: React.FC = () => {
                               showToast('捕获空间失败，请检查网络连接');
                             }
                           }}
-                          className="mt-2.5 flex w-full items-center justify-between gap-2 rounded-[6px] border border-[#E5E5E5] bg-[#F7F7F7] px-3 py-2.5 text-left active:bg-[#ECECEC]"
+                          className="mt-2.5 flex w-full items-center justify-between gap-2 rounded-xl border border-indigo-100 bg-indigo-50 px-3 py-2.5 text-left first:mt-0 active:bg-indigo-100"
                         >
                           <div className="min-w-0">
                             <div className="flex items-center gap-1 text-[11px] font-semibold text-[#576B95]">
                               <Sparkles className="h-3.5 w-3.5" />
                               交互式 HTML 空间
                             </div>
-                            <div className="truncate text-[13.5px] font-semibold text-[#191919]">
+                            <div className="line-clamp-3 text-[13.5px] font-semibold text-[#191919] [overflow-wrap:anywhere]">
                               {matchedSpace?.title || m.spaceCard.title}
                             </div>
                           </div>
                           <span className="shrink-0 rounded-[5px] bg-indigo-600 px-2.5 py-1 text-[11.5px] font-medium text-white">
-                            {matchedSpace ? '全屏打开' : '捕获打开'}
+                            {matchedSpace ? '全屏打开' : '打开'}
                           </span>
                         </button>
                       )}
@@ -2317,19 +2143,19 @@ export const MobileApp: React.FC = () => {
                               showToast('捕获文档失败，请检查网络连接');
                             }
                           }}
-                          className="mt-2.5 flex w-full items-center justify-between gap-2 rounded-[6px] border border-[#E5E5E5] bg-[#F7F7F7] px-3 py-2.5 text-left active:bg-[#ECECEC]"
+                          className="mt-2.5 flex w-full items-center justify-between gap-2 rounded-xl border border-indigo-100 bg-indigo-50 px-3 py-2.5 text-left first:mt-0 active:bg-indigo-100"
                         >
                           <div className="min-w-0">
                             <div className="flex items-center gap-1 text-[11px] font-semibold text-indigo-600">
                               <FileText className="h-3.5 w-3.5" />
                               Markdown 文档
                             </div>
-                            <div className="truncate text-[13.5px] font-semibold text-[#191919]">
+                            <div className="line-clamp-3 text-[13.5px] font-semibold text-[#191919] [overflow-wrap:anywhere]">
                               {matchedDoc?.title || m.mdCard.title}
                             </div>
                           </div>
                           <span className="shrink-0 rounded-[5px] bg-indigo-600 px-2.5 py-1 text-[11.5px] font-medium text-white">
-                            {matchedDoc ? '阅读' : '收录阅读'}
+                            阅读
                           </span>
                         </button>
                       )}
@@ -2444,61 +2270,17 @@ export const MobileApp: React.FC = () => {
                         </div>
                       )}
 
-                      {/* Muse Interactive Choice Buttons (e.g. follow-up choice pills) */}
-                      {!isUser && m.actions && m.actions.length > 0 && (
-                        <div className="mt-2.5 flex flex-col gap-1.5 border-t border-[#f1f1f3] pt-2.5">
-                          {m.actions.map((act) => (
-                            <button
-                              key={act.id}
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  const json = await apiFetch<{ ok?: boolean; message?: string }>(
-                                    '/api/mobile/chat/action',
-                                    {
-                                      method: 'POST',
-                                      body: JSON.stringify({ actionId: act.id })
-                                    }
-                                  );
-                                  if (!json.ok) {
-                                    await handleSend(act.label, false);
-                                  } else if (json.message) {
-                                    showToast(json.message);
-                                  }
-                                } catch {
-                                  await handleSend(act.label, false);
-                                }
-                              }}
-                              className="flex w-full items-center gap-2 rounded-xl border border-[#e4e4e7] bg-[#fafafa] px-3 py-2 text-left text-[12.5px] font-medium text-[#111827] active:bg-[#18181b] active:text-white"
-                            >
-                              {act.thumb && (
-                                <img
-                                  src={resolveMediaUrl(act.thumb)}
-                                  alt={act.label}
-                                  className="h-9 w-9 shrink-0 rounded-lg object-cover bg-white"
-                                />
-                              )}
-                              <span className="min-w-0 flex-1">{act.label}</span>
-                            </button>
-                          ))}
-                        </div>
+                      {!isUser && m.hasInteractiveCard && !m.spaceCard && !m.mdCard && !m.podcastCard && (
+                        <a className="mt-2 block rounded-xl border border-indigo-200 px-3 py-2 text-sm text-indigo-700"
+                          href={/^https?:\/\//i.test(data.museWebOrigin || '') ? data.museWebOrigin : 'https://muse.ai/'}
+                          target="_blank" rel="noopener noreferrer">在 Muse 网页中查看</a>
                       )}
-
-                      {/* Quick A/B/C/D Reply Chips */}
-                      {options.length > 0 && (
-                        <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-[#EFEFEF] pt-2.5">
-                          {options.map((opt) => (
-                            <button
-                              key={opt.letter}
-                              type="button"
-                              onClick={() => void handleSend(opt.letter, false)}
-                              className="inline-flex items-center gap-1 rounded-[6px] border border-indigo-600 bg-indigo-600/10 px-3 py-1.5 text-[12.5px] font-semibold text-indigo-600 active:bg-indigo-600 active:text-white"
-                            >
-                              选 {opt.letter}
-                            </button>
-                          ))}
-                        </div>
-                      )}
+                      {!isUser&&m.actions?.length ? <ReplyControls actions={m.actions} media={resolveMediaUrl}
+                        click={async id=>{
+                          const json=await apiFetch<{ok:boolean;message?:string}>('/api/mobile/chat/action',{method:'POST',body:JSON.stringify({actionId:id})});
+                          await loadBootstrap(true);
+                          return json;
+                        }} send={text=>handleSend(text,false)}/> : null}
                         </div>
                       </div>
                     </div>
@@ -2507,6 +2289,7 @@ export const MobileApp: React.FC = () => {
               })
             )}
 
+            <TextQuestions key={turn.key} questions={turn.questions} busy={sending} send={text=>handleSend(text,false)} />
             {/* Inline Workflow Approval Cards */}
             {wf && wf.phase === 'awaiting_project_approval' && wf.pendingProjectProposal && (
               <div className="rounded-2xl border border-[#18181b] bg-white p-4 shadow-sm">
@@ -3737,7 +3520,7 @@ export const MobileApp: React.FC = () => {
                 正在加载文档全文...
               </div>
             ) : (
-              <MobileRichText text={activeDoc.content} />
+              <ChatRichBody text={activeDoc.content} />
             )}
           </div>
         </div>

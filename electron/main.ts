@@ -1,3 +1,5 @@
+import { buildMuseReadScript, buildMuseClickScript } from './museReadScript';
+import {cleanMuseReply, matchMuseTitle} from './museReply';
 import { MuseActions } from './museActions';
 import { registerHistoryIpc } from './historyIpc';
 import { getCustomIconPaths, resolveDefaultAppIconPath, resolveAppIconPath, wrapPngAsIco, clipImageFileToSquirclePng, updateWindowsShortcutsIcon } from './appIcons';
@@ -99,7 +101,9 @@ interface MuseRichAction {
   id: string;
   label: string;
   thumb?: string;
-  kind: 'option' | 'approve' | 'danger' | 'action';
+  kind: 'option' | 'approve' | 'danger' | 'action' | 'checkbox' | 'radio';
+  checked?: boolean;
+  disabled?: boolean;
 }
 
 interface MuseRichPodcastCard {
@@ -144,6 +148,8 @@ function sanitizeMessagesForDisk(list: MuseRichMessage[]): MuseRichMessage[] {
     text: m.text || '',
     time: m.time,
     images: m.images?.filter((im) => im.src && (!im.src.startsWith('data:') || im.src.length < 220_000)),
+    // Selections can be shown after restart, but old page controls must never be replayed.
+    actions: m.actions?.some(a=>a.checked!==undefined) ? m.actions.map(a=>({...a,disabled:true,thumb:undefined})):undefined,
     links: m.links,
     hasInteractiveCard: m.hasInteractiveCard,
     spaceCard: m.spaceCard,
@@ -173,7 +179,7 @@ function loadPersistedMuseHistory(): void {
             (m.role === 'user' || m.role === 'muse') &&
             (typeof m.text === 'string' || m.images?.length || m.podcastCard || m.spaceCard || m.mdCard)
         )
-        .slice(-120);
+        .slice(-120).map(cleanMuseReply);
       lastSavedMuseHistorySig = JSON.stringify(museHistoryCache);
       // Restore proactive baseline from the last persisted Muse message so autonomous thoughts
       // generated while MuseDeck was closed/asleep are IMMEDIATELY detected and surfaced!
@@ -494,27 +500,8 @@ function sanitizeMediaUrlForMobile(rawUrl: string): string {
   return s;
 }
 
-function dedupeChatMessages(list: MuseRichMessage[]): MuseRichMessage[] {
-  const out: MuseRichMessage[] = [];
-  const seen = new Set<string>();
-  for (const m of list) {
-    const mediaTag = [
-      m.podcastCard?.title || m.spaceCard?.title || m.mdCard?.title || '',
-      m.images?.length ? `img:${m.images.length}:${m.images[0]?.src?.slice(-28) || ''}` : '',
-      m.videos?.length ? `vid:${m.videos.length}:${m.videos[0]?.src?.slice(-28) || ''}` : ''
-    ]
-      .filter(Boolean)
-      .join('|');
-    const key = `${m.role}::${(m.text || '').replace(/\s+/g, '').slice(0, 64)}::${mediaTag}`;
-    if (key.length > 8 && seen.has(key)) continue;
-    if (key.length > 8) seen.add(key);
-    out.push(m);
-  }
-  return out;
-}
-
 function sanitizeMessagesForMobile(messages: MuseRichMessage[]): MuseRichMessage[] {
-  return dedupeChatMessages(messages).map((msg) => ({
+  return messages.map((msg) => ({
     ...msg,
     images: msg.images?.map((im) => ({ ...im, src: sanitizeMediaUrlForMobile(im.src) })),
     videos: msg.videos?.map((v) => ({
@@ -2036,541 +2023,7 @@ async function readMuseMessagesInternal(): Promise<{
   }
   try {
     const keepBottom = activeEmbedded !== 'muse';
-      const js = `
-        (async () => {
-          const bodyText = document.body?.innerText || '';
-          const hasPendingPermission = bodyText.includes('总是允许此站点') || bodyText.includes('允许Muse访问');
-
-          // When hidden in native mode, click any floating "查看更多 / 滚动到底部" button and anchor scrollers to bottom
-          const chatScrollers = Array.from(document.querySelectorAll('main, [role="main"], [role="log"], [class*="scroll"], [class*="chat"], div'))
-            .filter((el) => {
-              if (el.clientHeight < 180 || el.clientWidth < 300 || el.scrollHeight <= el.clientHeight + 20) return false;
-              const cs = window.getComputedStyle(el);
-              const ov = cs.overflowY || '';
-              return ov === 'auto' || ov === 'scroll' || ov === 'overlay';
-            })
-            .sort((a, b) => b.clientWidth * b.scrollHeight - a.clientWidth * a.scrollHeight);
-
-          if (${keepBottom}) {
-            // Click floating "查看更多" / "滚动到底部" / "新消息" jump pill if visible
-            const jumpBtn = Array.from(document.querySelectorAll('button, [role="button"]')).find((b) => {
-              const t = (b.innerText || '').trim();
-              const r = b.getBoundingClientRect();
-              return r.top > window.innerHeight * 0.5 && /^(查看更多|滚动到底部|新消息|有新消息|Scroll to bottom|New messages)/i.test(t);
-            });
-            if (jumpBtn && jumpBtn instanceof HTMLElement) {
-              jumpBtn.click();
-            }
-            for (const sc of chatScrollers.slice(0, 2)) {
-              const cs = window.getComputedStyle(sc);
-              if (cs.flexDirection === 'column-reverse') {
-                sc.scrollTop = 0;
-              } else {
-                sc.scrollTop = sc.scrollHeight;
-              }
-            }
-          }
-
-          window.__fmcBlobCache = window.__fmcBlobCache || {};
-          const blobToDataUrl = async (blobUrl) => {
-            if (!blobUrl || !blobUrl.startsWith('blob:')) return blobUrl;
-            if (window.__fmcBlobCache[blobUrl]) return window.__fmcBlobCache[blobUrl];
-            try {
-              const resp = await fetch(blobUrl);
-              const blob = await resp.blob();
-              if (blob.size > 6 * 1024 * 1024) return '';
-              const dataUrl = await new Promise((resolve) => {
-                const reader = new FileReader();
-                reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : '');
-                reader.onerror = () => resolve('');
-                reader.readAsDataURL(blob);
-              });
-              if (dataUrl) window.__fmcBlobCache[blobUrl] = dataUrl;
-              return dataUrl;
-            } catch {
-              return '';
-            }
-          };
-
-          const UI_NOISE = new Set([
-            '聊天', '邀请', '消息', '打开预览', '允许', '拒绝', '总是允许此站点',
-            '显示更多', '加载更多', '查看更多', '展开', '收起', '滚动到底部', '新消息',
-            'Show more', 'Load more', 'Allow', 'Deny', 'Always allow', 'Muse'
-          ]);
-
-          // Collect floating time divider labels (e.g. "23:06", "今天 19:53", "昨天 21:20") with their Y coordinate
-          const timeDividers = [];
-          for (const td of Array.from(document.querySelectorAll('time, div, span, p'))) {
-            if (td.children.length > 1 || td.closest('header, nav, aside, form')) continue;
-            const txt = (td.textContent || '').trim();
-            if (/^(?:今天|昨天|前天|\\d{1,2}月\\d{1,2}日|\\d{4}[/-]\\d{1,2}[/-]\\d{1,2})?\\s*\\d{1,2}:\\d{2}(?::\\d{2})?$/.test(txt)) {
-              const tr = td.getBoundingClientRect();
-              if (tr.height > 0 && tr.height < 40) {
-                timeDividers.push({ top: tr.top, text: txt });
-              }
-            }
-          }
-          timeDividers.sort((a, b) => a.top - b.top);
-
-          const chatRoot = chatScrollers[0] || document.body;
-          const chatRootRect = chatRoot.getBoundingClientRect();
-          const chatColLeft = chatRootRect.width > 300 ? chatRootRect.left : 80;
-          const chatColRight = chatRootRect.width > 300 ? chatRootRect.right : window.innerWidth;
-
-          const isVisibleBg = (bg) =>
-            Boolean(bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)' && !bg.endsWith(', 0)'));
-
-          // Collect semantic message nodes + Meta StyleX rounded bubble divs inside the chat container
-          const semanticCandidates = Array.from(
-            chatRoot.querySelectorAll('[class*="message"], [class*="bubble"], [role="article"], [role="row"], main p, main div')
-          );
-          const stylexBubbleCandidates = Array.from(chatRoot.querySelectorAll('div')).filter((el) => {
-            if (el.closest('header, nav, aside, form, button, [role="dialog"]')) return false;
-            if (el.querySelector('textarea, [contenteditable="true"]')) return false;
-            const r = el.getBoundingClientRect();
-            if (r.width < 24 || r.height < 16 || r.width > chatRootRect.width * 0.9) return false;
-            if (r.left < 60) return false;
-            const cs = window.getComputedStyle(el);
-            const rad = parseFloat(cs.borderTopLeftRadius || '0') || 0;
-            return rad >= 8 && isVisibleBg(cs.backgroundColor || '');
-          });
-          const candidates = Array.from(new Set([...semanticCandidates, ...stylexBubbleCandidates]));
-          const seenKeys = new Set();
-          const extracted = [];
-
-          for (const el of candidates) {
-            if (el.closest('header, nav, aside, form, button, [role="dialog"]')) continue;
-            if (el.querySelectorAll('[class*="message"], [role="article"]').length >= 2) continue;
-            const hasQuickMedia = el.querySelector('img, video, audio, canvas, iframe') !== null;
-            if (el.children.length > (hasQuickMedia ? 48 : 36)) continue;
-
-            const rect = el.getBoundingClientRect();
-            if (rect.width < 24 || rect.height < 14) continue;
-
-            // Collect rich media inside this message candidate
-            const imgs = [];
-            const seenImgSrc = new Set();
-            for (const img of Array.from(el.querySelectorAll('img'))) {
-              if (img.closest('header, nav, aside, button')) continue;
-              const ir = img.getBoundingClientRect();
-              const nw = img.naturalWidth || ir.width || 0;
-              const nh = img.naturalHeight || ir.height || 0;
-              // Filter out tiny icons and circular chat avatars (< 64px)
-              if (Math.max(ir.width, nw) < 64 || Math.max(ir.height, nh) < 64) continue;
-              const altLower = (img.alt || '').toLowerCase();
-              const clsLower = (typeof img.className === 'string' ? img.className : '').toLowerCase();
-              if ((altLower.includes('avatar') || clsLower.includes('avatar')) && ir.width <= 72) continue;
-              let src = img.currentSrc || img.src || '';
-              if (!src) continue;
-              if (src.startsWith('blob:')) {
-                src = await blobToDataUrl(src);
-              }
-              if (!src || seenImgSrc.has(src)) continue;
-              seenImgSrc.add(src);
-              imgs.push({ src, alt: img.alt || '' });
-            }
-
-            // Also capture large CSS background-image cards (common in Muse share/preview cards)
-            for (const bgEl of Array.from(el.querySelectorAll('div, span, figure'))) {
-              const br = bgEl.getBoundingClientRect();
-              if (br.width < 90 || br.height < 90) continue;
-              const bgImg = window.getComputedStyle(bgEl).backgroundImage || '';
-              const m = bgImg.match(/url\\(["']?([^"')]+)["']?\\)/i);
-              if (!m || !m[1]) continue;
-              let src = m[1];
-              if (src.startsWith('blob:')) src = await blobToDataUrl(src);
-              if (!src || seenImgSrc.has(src)) continue;
-              seenImgSrc.add(src);
-              imgs.push({ src, alt: 'Muse card image' });
-            }
-
-            // Capture large rendered canvases (e.g. charts/diagrams)
-            for (const cv of Array.from(el.querySelectorAll('canvas'))) {
-              const cr = cv.getBoundingClientRect();
-              if (cr.width < 110 || cr.height < 80) continue;
-              try {
-                const dataUrl = cv.toDataURL('image/png');
-                if (dataUrl && dataUrl.length > 200 && !seenImgSrc.has(dataUrl)) {
-                  seenImgSrc.add(dataUrl);
-                  imgs.push({ src: dataUrl, alt: 'Canvas' });
-                }
-              } catch {}
-            }
-
-            const videos = [];
-            const seenVid = new Set();
-            for (const v of Array.from(el.querySelectorAll('video'))) {
-              if (v.closest('header, nav, aside')) continue;
-              const vr = v.getBoundingClientRect();
-              if (vr.width < 80 || vr.height < 60) continue;
-              const src = v.currentSrc || v.src || '';
-              if (!src || seenVid.has(src)) continue;
-              seenVid.add(src);
-              videos.push({ src, poster: v.poster || '' });
-            }
-
-            const audios = [];
-            const seenAud = new Set();
-            for (const a of Array.from(el.querySelectorAll('audio'))) {
-              const sourceEl = a.querySelector('source');
-              const src = a.currentSrc || a.src || (sourceEl && sourceEl.src) || '';
-              if (!src || seenAud.has(src)) continue;
-              seenAud.add(src);
-              audios.push({ src });
-            }
-
-            const links = [];
-            const seenHref = new Set();
-            for (const a of Array.from(el.querySelectorAll('a[href]'))) {
-              if (a.closest('header, nav, aside')) continue;
-              const href = a.href || '';
-              if (!/^https?:\\/\\//i.test(href) || seenHref.has(href)) continue;
-              seenHref.add(href);
-              const label = (a.innerText || a.getAttribute('title') || href).trim().slice(0, 80);
-              links.push({ href, label: label || href });
-            }
-
-            const hasIframe = el.querySelector('iframe') !== null;
-
-            // Extract interactive action/option buttons (e.g. avatar picker options, permission approve/deny, card CTA buttons)
-            const actions = [];
-            const seenActionLabels = new Set();
-            const BTN_IGNORE =
-              /^(复制|复制回复|复制代码|已复制|点赞|点踩|好回复|差回复|回复|更多|分享|重新生成|重新回答|停止|停止生成|朗读|播放|暂停|静音|取消静音|快进|快退|倍速|收起|展开|编辑|删除|重试|重新发送|Copy(\\s+response|\\s+code)?|Copied|Like|Dislike|Good\\s+response|Bad\\s+response|Reply|More|Share|Regenerate|Stop|Read\\s+aloud|Play|Pause|Mute|Unmute|Forward|Rewind|Edit|Retry|Resend|[+-]?(?:10|15|30)|(?:0\\.5|0\\.75|1|1\\.25|1\\.5|1\\.75|2)(?:\\.0)?x)$/i;
-            window.__fmcActCounter = window.__fmcActCounter || 1;
-            for (const btn of Array.from(el.querySelectorAll('button, [role="button"]'))) {
-              if (btn.closest('header, nav, aside, form')) continue;
-              const br = btn.getBoundingClientRect();
-              if (br.width < 26 || br.height < 18) continue;
-              const label = (btn.innerText || btn.getAttribute('aria-label') || '').trim().replace(/\\s+/g, ' ').slice(0, 48);
-              if (!label || BTN_IGNORE.test(label) || seenActionLabels.has(label)) continue;
-              seenActionLabels.add(label);
-
-              let actId = btn.getAttribute('data-fmc-action-id');
-              if (!actId) {
-                actId = 'fmc-act-' + (window.__fmcActCounter++);
-                btn.setAttribute('data-fmc-action-id', actId);
-              }
-              let thumb = '';
-              const bImg = btn.querySelector('img');
-              if (bImg) {
-                let s = bImg.currentSrc || bImg.src || '';
-                if (s.startsWith('blob:')) s = await blobToDataUrl(s);
-                if (s) thumb = s;
-              }
-              const kind =
-                /(总是允许|允许|批准|确认|同意|Allow|Approve|Confirm)/i.test(label)
-                  ? 'approve'
-                  : /(拒绝|取消|删除|Deny|Reject|Cancel)/i.test(label)
-                    ? 'danger'
-                    : /(选项|候选|方案|Option|Choice)/i.test(label) || Boolean(thumb)
-                      ? 'option'
-                      : 'action';
-              actions.push({ id: actId, label, thumb: thumb || undefined, kind });
-            }
-
-            const rawText = (el.innerText || '').trim();
-            const isNoiseText =
-              !rawText ||
-              rawText.length < 1 ||
-              rawText.length > 12000 ||
-              UI_NOISE.has(rawText) ||
-              /^\\d{1,2}:\\d{2}$/.test(rawText) ||
-              /^(今天|昨天)\\s*\\d{1,2}:\\d{2}$/.test(rawText) ||
-              /^(显示更多|加载更多|有新消息|滚动到底部)/.test(rawText);
-
-            const hasMedia = imgs.length > 0 || videos.length > 0 || audios.length > 0 || hasIframe || actions.length > 0;
-            if (isNoiseText && !hasMedia) continue;
-
-            const cleanText = isNoiseText
-              ? ''
-              : rawText.replace(/\\n+(?:复制回复|复制|已复制|好回复|差回复|Copy response|Copied)\\s*$/i, '').trim();
-            const hasInteractiveCard =
-              hasIframe ||
-              Boolean(
-                Array.from(el.querySelectorAll('button')).find((b) =>
-                  /(打开预览|预览|Preview|运行|查看详情)/i.test((b.innerText || '').trim())
-                )
-              );
-
-            const style = window.getComputedStyle(el);
-            const bg = style.backgroundColor || '';
-            const looksLikeUserText =
-              /^你[:：]\\s*\\n/.test(cleanText) ||
-              /^【来自手机飞书的(?:新需求|消息|选项确认)】/.test(cleanText) ||
-              /^【(?:MuseDeck|FMC)\\s*调度协议/i.test(cleanText) ||
-              /^【(?:用户已|FMC\\s*工作流|工作流自动回执|⚡\\s*CLI\\s*额度|额度恢复|额度冷却)/.test(cleanText) ||
-              cleanText.includes('仍在发送中');
-            const distFromColLeft = rect.left - chatColLeft;
-            const distFromColRight = chatColRight - rect.right;
-            const isRightAligned = distFromColRight + 28 < distFromColLeft;
-            const isUser =
-              looksLikeUserText ||
-              isRightAligned ||
-              bg.includes('180, 213') ||
-              bg.includes('173, 216') ||
-              bg.includes('59, 130') ||
-              rect.left > window.innerWidth * 0.42;
-            const normalizedText = isUser
-              ? cleanText
-                  .replace(/^你[:：]\\s*\\n+/, '')
-                  .replace(/\\n+仍在发送中\\s*$/, '\\n（⏳ 正在发送中...）')
-              : cleanText;
-
-            const topBucket = Math.round(rect.top / 20);
-            const dedupeKey =
-              (isUser ? 'u' : 'm') +
-              '::' +
-              topBucket +
-              '::' +
-              cleanText +
-              '::' +
-              imgs.map((i) => i.src.slice(0, 96)).join(',') +
-              '::' +
-              videos.map((v) => v.src.slice(0, 96)).join(',') +
-              '::' +
-              actions.map((a) => a.label).join('|');
-
-            if (seenKeys.has(dedupeKey)) continue;
-            seenKeys.add(dedupeKey);
-
-            let msgTime = '';
-            const timeEl =
-              el.querySelector('time') ||
-              el.parentElement?.querySelector('time') ||
-              el.nextElementSibling?.querySelector?.('time');
-            if (timeEl) {
-              msgTime = (timeEl.textContent || timeEl.getAttribute('datetime') || '').trim().slice(0, 24);
-            }
-            if (!msgTime && el.parentElement) {
-              const sibText = Array.from(el.parentElement.children)
-                .map((c) => (c.textContent || '').trim())
-                .find((t) => /^(?:今天|昨天)?\\s*\\d{1,2}:\\d{2}(?::\\d{2})?$/.test(t));
-              if (sibText) msgTime = sibText;
-            }
-
-            if (!msgTime && timeDividers.length > 0) {
-              // Find the closest time divider positioned above this message
-              let nearest = '';
-              for (const td of timeDividers) {
-                if (td.top <= rect.top + 8) nearest = td.text;
-                else break;
-              }
-              if (nearest) msgTime = nearest;
-            }
-
-            const hasPodcastLabel = /(?:^|\\n)\\s*(?:播客|Podcast|Audio\\s*Overview|音频简报)\\s*(?:\\n|$)/i.test(cleanText);
-            const timeMatches = cleanText.match(/\\b\\d{1,2}:\\d{2}\\b/g) || [];
-            const hasPodcastControls =
-              Boolean(el.querySelector('audio, input[type="range"], [role="slider"]')) ||
-              /(?:^|\\n)\\s*(?:0\\.5|0\\.75|1|1\\.25|1\\.5|1\\.75|2)(?:\\.0)?x\\s*(?:\\n|$)/i.test(cleanText) ||
-              timeMatches.length >= 2;
-            const isPodcastCard =
-              !isUser &&
-              cleanText.length <= 600 &&
-              ((hasPodcastLabel && (hasPodcastControls || timeMatches.length >= 1 || el.querySelectorAll('button, [role="button"]').length >= 2)) ||
-                (audios.length > 0 && cleanText.length <= 260));
-
-            let podcastCard = undefined;
-            if (isPodcastCard) {
-              window.__fmcPodcastCounter = window.__fmcPodcastCounter || 1;
-              let pid = el.getAttribute('data-fmc-podcast-id');
-              if (!pid) {
-                pid = 'fmc-pod-' + (window.__fmcPodcastCounter++);
-                el.setAttribute('data-fmc-podcast-id', pid);
-              }
-
-              const podLines = cleanText
-                .split('\\n')
-                .map((l) => l.trim())
-                .filter(
-                  (l) =>
-                    Boolean(l) &&
-                    !/^(?:播客|Podcast|Audio\\s*Overview)$/i.test(l) &&
-                    !/^\\d{1,2}:\\d{2}(?:\\s*\\/\\s*\\d{1,2}:\\d{2})?$/.test(l) &&
-                    !/^(?:0\\.5|0\\.75|1|1\\.25|1\\.5|1\\.75|2)(?:\\.0)?x$/i.test(l) &&
-                    !/^[+-]?(?:10|15|30)$/.test(l)
-                );
-              const podTitle = (podLines[0] || 'Muse 音频播客').slice(0, 100);
-              const nonZeroTimes = timeMatches.filter((t) => !/^0+:00$/.test(t));
-              const durationText =
-                nonZeroTimes.length > 0
-                  ? nonZeroTimes[nonZeroTimes.length - 1]
-                  : timeMatches.length > 0
-                    ? timeMatches[timeMatches.length - 1]
-                    : undefined;
-
-              let coverUrl = '';
-              for (const imEl of Array.from(el.querySelectorAll('img'))) {
-                const ir = imEl.getBoundingClientRect();
-                if (Math.max(ir.width, imEl.naturalWidth || 0) >= 24 && Math.max(ir.height, imEl.naturalHeight || 0) >= 24) {
-                  let cs = imEl.currentSrc || imEl.src || '';
-                  if (cs.startsWith('blob:')) cs = await blobToDataUrl(cs);
-                  if (cs) {
-                    coverUrl = cs;
-                    break;
-                  }
-                }
-              }
-
-              let podAudioUrl = audios.length > 0 ? audios[0].src : '';
-              if (!podAudioUrl) {
-                const audioLink = links.find((lk) => /\\.(?:mp3|m4a|wav|ogg|aac|opus)(?:[?#]|$)/i.test(lk.href));
-                if (audioLink) podAudioUrl = audioLink.href;
-              }
-              if (!podAudioUrl) {
-                // Inspect React Fiber props on card & nearby ancestors for audioUrl / mediaUrl / src
-                const findAudioInObj = (obj, depth) => {
-                  if (!obj || typeof obj !== 'object' || depth > 4) return '';
-                  for (const k of Object.keys(obj)) {
-                    const v = obj[k];
-                    if (typeof v === 'string') {
-                      if (
-                        /^https?:\\/\\//i.test(v) &&
-                        (/audio|podcast|speech|tts|voice/i.test(k) ||
-                          /\\.(?:mp3|m4a|wav|ogg|aac|opus)(?:[?#]|$)/i.test(v) ||
-                          /(?:podcast|audio_overview|tts|speech)/i.test(v))
-                      ) {
-                        return v;
-                      }
-                    } else if (v && typeof v === 'object' && !Array.isArray(v) && depth < 3) {
-                      if (k === 'children' || k === 'ref' || k === '_owner' || k === 'stateNode') continue;
-                      const nested = findAudioInObj(v, depth + 1);
-                      if (nested) return nested;
-                    }
-                  }
-                  return '';
-                };
-                try {
-                  const fk = Object.keys(el).find(
-                    (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactProps$')
-                  );
-                  let cur = fk ? el[fk] : null;
-                  for (let step = 0; cur && step < 12 && !podAudioUrl; step++) {
-                    podAudioUrl =
-                      findAudioInObj(cur.memoizedProps || cur, 0) ||
-                      findAudioInObj(cur.pendingProps, 0);
-                    cur = cur.return || null;
-                  }
-                } catch {}
-              }
-
-              podcastCard = {
-                id: pid,
-                title: podTitle,
-                subtitle: /Podcast/i.test(cleanText) && !cleanText.includes('播客') ? 'Podcast' : '播客',
-                durationText,
-                coverUrl: coverUrl || undefined,
-                audioUrl: podAudioUrl || undefined
-              };
-            }
-
-            const isSpaceCard =
-              !isUser &&
-              !podcastCard &&
-              cleanText.length >= 4 &&
-              cleanText.length <= 220 &&
-              /(?:^|\\n)(?:空间|Space)\\s*$/i.test(cleanText);
-            let spaceCard = undefined;
-            if (isSpaceCard) {
-              window.__fmcSpaceCounter = window.__fmcSpaceCounter || 1;
-              let sid = el.getAttribute('data-fmc-space-id');
-              if (!sid) {
-                sid = 'fmc-space-' + (window.__fmcSpaceCounter++);
-                el.setAttribute('data-fmc-space-id', sid);
-              }
-              const spTitle = cleanText.replace(/\\n+(?:空间|Space)\\s*$/i, '').trim() || 'Muse 交互空间';
-              spaceCard = { id: sid, title: spTitle };
-            }
-
-            const isMdCard =
-              !isUser &&
-              !podcastCard &&
-              !spaceCard &&
-              cleanText.length >= 4 &&
-              cleanText.length <= 1600 &&
-              /(?:^|\\n)(?:MD|Markdown)\\s*$/i.test(cleanText);
-            let mdCard = undefined;
-            if (isMdCard) {
-              window.__fmcMdCounter = window.__fmcMdCounter || 1;
-              let mid = el.getAttribute('data-fmc-md-id');
-              if (!mid) {
-                mid = 'fmc-md-' + (window.__fmcMdCounter++);
-                el.setAttribute('data-fmc-md-id', mid);
-              }
-              const linesArr = cleanText
-                .replace(/\\n+(?:MD|Markdown)\\s*$/i, '')
-                .split('\\n')
-                .map((l) => l.trim())
-                .filter(Boolean);
-              const mdTitle = (linesArr[linesArr.length - 1] || linesArr[0] || 'Muse Markdown 文档').slice(0, 80);
-              mdCard = { id: mid, title: mdTitle };
-            }
-
-            extracted.push({
-              role: isUser ? 'user' : 'muse',
-              text: podcastCard ? '' : normalizedText,
-              time: msgTime || undefined,
-              _top: Math.round(rect.top),
-              _el: el,
-              images: !podcastCard && imgs.length > 0 ? imgs : undefined,
-              videos: videos.length > 0 ? videos : undefined,
-              audios: !podcastCard && audios.length > 0 ? audios : undefined,
-              links: links.length > 0 ? links.slice(0, 6) : undefined,
-              actions: !isUser && !podcastCard && actions.length > 0 ? actions.slice(0, 8) : undefined,
-              hasInteractiveCard: hasInteractiveCard || Boolean(spaceCard) || Boolean(mdCard) || undefined,
-              spaceCard,
-              mdCard,
-              podcastCard
-            });
-          }
-
-          // Deduplicate nested DOM wrappers ONLY (never drop a separate chronological message whose text happens to be a substring of another message!)
-          const filtered = extracted.filter((item, idx) => {
-            return !extracted.some((other, j) => {
-              if (j === idx) return false;
-              const isDomAncestor = Boolean(other._el && item._el && other._el !== item._el && other._el.contains(item._el));
-              const isSameSpotSameRole =
-                other.role === item.role && Math.abs((other._top ?? 0) - (item._top ?? 0)) <= 16;
-              if (!isDomAncestor && !isSameSpotSameRole) return false;
-              const otherTextLen = other.text.length;
-              const itemTextLen = item.text.length;
-              const otherMediaCount =
-                (other.images?.length || 0) +
-                (other.videos?.length || 0) +
-                (other.audios?.length || 0) +
-                (other.podcastCard ? 3 : 0);
-              const itemMediaCount =
-                (item.images?.length || 0) +
-                (item.videos?.length || 0) +
-                (item.audios?.length || 0) +
-                (item.podcastCard ? 3 : 0);
-              const strictlyRicher =
-                otherTextLen > itemTextLen ||
-                (otherTextLen === itemTextLen && otherMediaCount > itemMediaCount) ||
-                (isDomAncestor && otherTextLen === itemTextLen && otherMediaCount === itemMediaCount);
-              if (!strictlyRicher) return false;
-              const textCovered = !item.text || other.text.includes(item.text);
-              const podcastCovered = !item.podcastCard || Boolean(other.podcastCard);
-              const spaceCovered = !item.spaceCard || Boolean(other.spaceCard);
-              const mdCovered = !item.mdCard || Boolean(other.mdCard);
-              const imgsCovered =
-                !item.images ||
-                item.images.every((im) => other.images?.some((om) => om.src === im.src));
-              const vidsCovered =
-                !item.videos ||
-                item.videos.every((vi) => other.videos?.some((ov) => ov.src === vi.src));
-              return textCovered && podcastCovered && spaceCovered && mdCovered && imgsCovered && vidsCovered;
-            });
-          });
-          // Sort strictly top-to-bottom by visual Y coordinate so chronological order is always preserved
-          filtered.sort((a, b) => (a._top ?? 0) - (b._top ?? 0));
-          return {
-            messages: filtered.slice(-80).map(({ _top, _el, ...rest }) => rest),
-            hasPendingPermission
-          };
-        })();
-      `;
+      const js = buildMuseReadScript(keepBottom);
       const res = (await view.webContents.executeJavaScript(js, true)) as {
         messages: MuseRichMessage[];
         hasPendingPermission: boolean;
@@ -2585,14 +2038,14 @@ async function readMuseMessagesInternal(): Promise<{
         return `http://127.0.0.1:${port}/api/v1/muse-media?token=${token}&url=${encodeURIComponent(u)}`;
       };
 
-      const proxiedMessages: MuseRichMessage[] = (res.messages || []).map((m) => {
+      const proxiedMessages: MuseRichMessage[] = (res.messages || []).map(cleanMuseReply).map((m) => {
         let nextPodcast = m.podcastCard ? { ...m.podcastCard } : undefined;
         if (nextPodcast) {
           const rawAud = (nextPodcast.audioUrl || '').trim();
           const rawCov = (nextPodcast.coverUrl || '').trim();
           const archived =
             (rawAud && podcasts?.findBySourceUrl(rawAud)) ||
-            (nextPodcast.title ? podcasts?.findByTitle(nextPodcast.title) : undefined);
+            (nextPodcast.title && podcasts ? matchMuseTitle(podcasts.listPodcasts(),nextPodcast.title) : undefined);
 
           if (archived && podcasts) {
             nextPodcast.podcastId = archived.id;
@@ -2612,7 +2065,7 @@ async function readMuseMessagesInternal(): Promise<{
                 coverUrl: rawCov
               });
               nextPodcast.audioUrl = proxyMediaUrl(rawAud);
-            } else if (!rawAud && sniffedMuseAudios.length === 1) {
+            } else if (!rawAud && sniffedMuseAudios.length === 1 && res.messages.filter(x=>x.podcastCard).length===1) {
               const onlySniff = sniffedMuseAudios[0];
               if (onlySniff && Date.now() - onlySniff.seenAt < 30 * 60_000) {
                 void archiveMusePodcastFromUrl({
@@ -2647,7 +2100,7 @@ async function readMuseMessagesInternal(): Promise<{
 
       if (proxiedMessages.length > 0) {
         const sigOf = (m: MuseRichMessage) =>
-          `${m.role}::${(m.text || '').trim().slice(0, 120)}::${(m.images || []).length}::${(m.videos || []).length}::${m.podcastCard?.title || ''}`;
+          `${m.role}::${(m.text || '').trim().slice(0, 120)}::${(m.images || []).length}::${(m.videos || []).length}::${m.podcastCard?.title || m.spaceCard?.title || m.mdCard?.title || ''}::${m.actions?.map(a=>a.label).join('|')||''}`;
         const nowTimeLabel = new Date().toLocaleTimeString('zh-CN', {
           hour: '2-digit',
           minute: '2-digit'
@@ -2741,6 +2194,7 @@ async function readMuseMessagesInternal(): Promise<{
           if (
             next &&
             next.role === cur.role &&
+            !cur.actions?.length && !cur.images?.length && !cur.hasInteractiveCard && !cur.mdCard && !cur.spaceCard && !cur.podcastCard && !cur.videos?.length && !cur.audios?.length &&
             cur.text.length >= 16 &&
             next.text.length > cur.text.length + 4 &&
             next.text.startsWith(cur.text)
@@ -2990,11 +2444,7 @@ async function readMuseMessagesInternal(): Promise<{
     const beforeUrl = view.webContents.getURL();
     let clickedCardInBg = false;
     if (reqTitle && spaces) {
-      const norm = reqTitle.toLowerCase();
-      const existing = spaces.listSpaces().find((s) => {
-        const st = (s.title || '').trim().toLowerCase();
-        return st === norm || (norm.length >= 6 && (st.includes(norm.slice(0, 10)) || norm.includes(st.slice(0, 10))));
-      });
+      const existing = matchMuseTitle(spaces.listSpaces(),reqTitle);
       if (existing) {
         const enriched = enrichSpaceItem(existing);
         return {
@@ -3094,36 +2544,25 @@ async function readMuseMessagesInternal(): Promise<{
             }
             let target = reqDomId ? document.querySelector('[data-fmc-space-id=' + JSON.stringify(reqDomId) + ']') : null;
             if (!target && reqTitle) {
-              const tagged = Array.from(document.querySelectorAll('[data-fmc-space-id]'));
-              const needle = reqTitle.toLowerCase().slice(0, 12);
-              target = tagged.find((el) => (el.innerText || '').toLowerCase().includes(needle)) || null;
-            }
-            if (!target) {
-              const tagged = Array.from(document.querySelectorAll('[data-fmc-space-id]'));
-              target = tagged[tagged.length - 1] || null;
-            }
-            if (!target) {
-              const divs = Array.from(document.querySelectorAll('div')).filter((el) => {
-                if (el.closest('nav, aside, header, form, [role="dialog"]')) return false;
-                const r = el.getBoundingClientRect();
-                if (r.left < 100 || r.width < 120 || r.height < 60 || r.width > 560) return false;
-                const t = (el.innerText || '').trim();
-                return t.length >= 4 && t.length <= 160 && /(?:^|\\n)(?:空间|Space)\\s*$/i.test(t);
-              });
-              divs.sort((a, b) => b.getBoundingClientRect().top - a.getBoundingClientRect().top);
-              target = divs[0] || null;
-            }
+            const matches = Array.from(document.querySelectorAll('[data-fmc-space-id]')).filter(e=>
+              e.innerText.split('\\n').some(line=>line.trim().toLowerCase()===reqTitle.trim().toLowerCase()));
+            if (matches.length===1) target=matches[0];
+          }
+          if (!target && !reqDomId && !reqTitle) {
+            const tagged = Array.from(document.querySelectorAll('[data-fmc-space-id]'));
+            target=tagged.at(-1);
+          }
             if (!target || !(target instanceof HTMLElement)) return { clicked: false, title: '' };
             const title = (target.innerText || '').replace(/\\n+(?:空间|Space)\\s*$/i, '').trim();
             target.scrollIntoView({ behavior: 'auto', block: 'center' });
-            target.click();
             const inner = target.querySelector('a, button, [role="button"]');
-            if (inner && inner instanceof HTMLElement) inner.click();
+            (target.matches('button,a,[role="button"]') ? target : inner || target).click();
             return { clicked: true, title };
           })()`,
           true
         )) as { clicked?: boolean; title?: string };
 
+        if (!openRes?.clicked && (reqDomId||reqTitle)) return {ok:false,message:'原空间卡片已失效，请刷新后再打开'};
         if (openRes?.clicked) {
           clickedCardInBg = true;
           autoOpenedTitle = reqTitle || openRes.title || '';
@@ -3276,11 +2715,7 @@ async function readMuseMessagesInternal(): Promise<{
     const reqTitle = (opts?.title || '').trim();
 
     if (reqTitle) {
-      const norm = reqTitle.toLowerCase();
-      const existing = mdDocs.listDocs().find((d) => {
-        const dt = (d.title || '').trim().toLowerCase();
-        return dt === norm || (norm.length >= 6 && (dt.includes(norm.slice(0, 10)) || norm.includes(dt.slice(0, 10))));
-      });
+      const existing = matchMuseTitle(mdDocs.listDocs(),reqTitle);
       if (existing) {
         const read = mdDocs.readDocContent(existing.id);
         if (read) {
@@ -3319,25 +2754,13 @@ async function readMuseMessagesInternal(): Promise<{
           const reqTitle = ${JSON.stringify(reqTitle)};
           let target = reqDomId ? document.querySelector('[data-fmc-md-id=' + JSON.stringify(reqDomId) + ']') : null;
           if (!target && reqTitle) {
-            const tagged = Array.from(document.querySelectorAll('[data-fmc-md-id]'));
-            const needle = reqTitle.toLowerCase().slice(0, 12);
-            target = tagged.find((el) => (el.innerText || '').toLowerCase().includes(needle)) || null;
+            const matches = Array.from(document.querySelectorAll('[data-fmc-md-id]')).filter(e=>
+              e.innerText.split('\\n').some(line=>line.trim().toLowerCase()===reqTitle.trim().toLowerCase()));
+            if (matches.length===1) target=matches[0];
           }
-          if (!target) {
+          if (!target && !reqDomId && !reqTitle) {
             const tagged = Array.from(document.querySelectorAll('[data-fmc-md-id]'));
-            target = tagged[tagged.length - 1] || null;
-          }
-          if (!target) {
-            const allDivs = Array.from(document.querySelectorAll('div, article, button, a')).filter((el) => {
-              if (el.closest('nav, aside, header, form, [role="dialog"]')) return false;
-              const r = el.getBoundingClientRect();
-              if (r.left < 100 || r.width < 100 || r.height < 40 || r.width > 640) return false;
-              const t = (el.innerText || '').trim();
-              if (reqTitle && t.toLowerCase().includes(reqTitle.toLowerCase().slice(0, 10))) return true;
-              return t.length >= 4 && t.length <= 260 && /(?:^|\\n)(?:MD|Markdown)\\s*$/i.test(t);
-            });
-            allDivs.sort((a, b) => (a.getBoundingClientRect().width * a.getBoundingClientRect().height) - (b.getBoundingClientRect().width * b.getBoundingClientRect().height));
-            target = allDivs[0] || null;
+            target=tagged.at(-1);
           }
           if (!target || !(target instanceof HTMLElement)) {
             return { clicked: false, title: reqTitle, directText: '' };
@@ -3353,7 +2776,7 @@ async function readMuseMessagesInternal(): Promise<{
               try {
                 const resp = await fetch(href, { credentials: 'include' });
                 const text = await resp.text();
-                if (text && text.trim().length > 20) {
+                if (resp.ok && text.trim().length && !/text\\/html/i.test(resp.headers.get('content-type')||'')) {
                   return { clicked: true, title: cardTitle, directText: text };
                 }
               } catch {}
@@ -3361,18 +2784,18 @@ async function readMuseMessagesInternal(): Promise<{
           }
 
           target.scrollIntoView({ behavior: 'auto', block: 'center' });
-          target.click();
           const clickable = target.querySelector('a, button, [role="button"]');
-          if (clickable && clickable instanceof HTMLElement) clickable.click();
+          (target.matches('button,a,[role="button"]') ? target : clickable || target).click();
           return { clicked: true, title: cardTitle, directText: '' };
         })()`,
         true
       )) as { clicked?: boolean; title?: string; directText?: string };
 
+      if (!clickRes?.clicked && (reqDomId||reqTitle)) return {ok:false,message:'原文档卡片已失效，请刷新后再打开'};
       if (clickRes?.clicked) clickedCardInBg = true;
       const effectiveTitle = (reqTitle || clickRes?.title || 'Muse Markdown 文档').trim();
 
-      if (clickRes?.directText && clickRes.directText.trim().length > 20) {
+      if (clickRes?.directText && clickRes.directText.trim().length) {
         const doc = mdDocs.publishMarkdown({
           title: effectiveTitle,
           content: clickRes.directText,
@@ -3764,7 +3187,7 @@ async function readMuseMessagesInternal(): Promise<{
   }) => {
     if (!podcasts) return { ok: false, message: '播客管理器未就绪' };
     if (opts?.title) {
-      const existing = podcasts.findByTitle(opts.title);
+      const existing = matchMuseTitle(podcasts.listPodcasts(),opts.title);
       if (existing) {
         return {
           ok: true,
@@ -3785,12 +3208,13 @@ async function readMuseMessagesInternal(): Promise<{
         `(async () => {
           const domId = ${JSON.stringify(domId)};
           let card = domId ? document.querySelector('[data-fmc-podcast-id=' + JSON.stringify(domId) + ']') : null;
-          if (!card) {
+          if (!card && !domId) {
             const all = Array.from(document.querySelectorAll('[data-fmc-podcast-id]'));
             card = all[all.length - 1] || null;
           }
+          if (domId && !card) return {expired:true};
           const root = card || document;
-          const aud = root.querySelector('audio') || document.querySelector('audio');
+          const aud = root.querySelector('audio');
           const src = aud ? (aud.currentSrc || aud.src || (aud.querySelector('source') && aud.querySelector('source').src) || '') : '';
           let title = '';
           let durationText = '';
@@ -3826,6 +3250,7 @@ async function readMuseMessagesInternal(): Promise<{
         true
       )) as {
         src?: string;
+        expired?: boolean;
         blobBase64?: string;
         mimeType?: string;
         title?: string;
@@ -3835,6 +3260,7 @@ async function readMuseMessagesInternal(): Promise<{
 
     try {
       let info = await readDirectAudioFromDom();
+      if (info.expired) return {ok:false,message:'原播客卡片已过期，请刷新对话'};
       const effectiveTitle = (opts?.title || info?.title || 'Muse 音频播客').trim();
       const effectiveDuration = (opts?.durationText || info?.durationText || '').trim() || undefined;
       const effectiveCover = (opts?.coverUrl || info?.coverUrl || '').trim() || undefined;
@@ -3881,7 +3307,7 @@ async function readMuseMessagesInternal(): Promise<{
           `(() => {
             const domId = ${JSON.stringify(domId)};
             let card = domId ? document.querySelector('[data-fmc-podcast-id=' + JSON.stringify(domId) + ']') : null;
-            if (!card) {
+            if (!card && !domId) {
               const all = Array.from(document.querySelectorAll('[data-fmc-podcast-id]'));
               card = all[all.length - 1] || null;
             }
@@ -3929,7 +3355,7 @@ async function readMuseMessagesInternal(): Promise<{
                 }
                 const domId = ${JSON.stringify(domId)};
                 let card = domId ? document.querySelector('[data-fmc-podcast-id=' + JSON.stringify(domId) + ']') : null;
-                if (!card) {
+                if (!card && !domId) {
                   const all = Array.from(document.querySelectorAll('[data-fmc-podcast-id]'));
                   card = all[all.length - 1] || null;
                 }
@@ -3992,7 +3418,7 @@ async function readMuseMessagesInternal(): Promise<{
       }
 
       // Final fallback: latest sniffed audio if available
-      if (sniffedMuseAudios.length > 0) {
+      if (!domId && sniffedMuseAudios.length > 0) {
         const latest = sniffedMuseAudios[0];
         const pod = await archiveMusePodcastFromUrl({
           audioUrl: latest.url,
@@ -4094,25 +3520,19 @@ async function readMuseMessagesInternal(): Promise<{
   });
 
   const clickMuseActionInternal = async (actionId: string) => {
+    if(!/^fmc-action-\d+-\d+-\d+$/.test(actionId))return {ok:false,message:'选项已过期，请刷新后再试'};
     const view = ensureEmbeddedView('muse');
     if (!view || view.webContents.isDestroyed()) {
       return { ok: false, message: 'Muse 视图未就绪' };
     }
     try {
       const res = (await view.webContents.executeJavaScript(
-        `(() => {
-          const el = document.querySelector('[data-fmc-action-id=${JSON.stringify(actionId)}]');
-          if (!el || !(el instanceof HTMLElement)) return { ok: false, label: '' };
-          const label = (el.innerText || el.getAttribute('aria-label') || '').trim();
-          el.scrollIntoView({ block: 'center' });
-          el.click();
-          return { ok: true, label };
-        })()`,
+        buildMuseClickScript(actionId),
         true
       )) as { ok: boolean; label: string };
       if (res?.ok) {
         markMuseInteraction();
-        syncUserApprovalFromChatOrButton(res.label);
+        if(res.label)syncUserApprovalFromChatOrButton(res.label);
       }
       return res?.ok
         ? { ok: true, message: `已触发「${res.label || '对应选项'}」` }

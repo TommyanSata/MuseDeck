@@ -30,6 +30,7 @@ jobs:
       - run: npm run test:integration
       - run: npm run test:mobile
       - run: npm run test:staffing
+      - run: npm run test:replies
 
   build-windows:
     name: Windows (x64 .exe)

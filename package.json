@@ -1,12 +1,13 @@
 {
   "name": "fmc-feishu-muse-commander",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "MuseDeck - Multi-CLI AI Orchestration & Muse Desktop Workbench",
   "author": "MuseDeck",
   "main": "dist-electron/main.js",
   "private": false,
   "license": "MIT",
   "scripts": {
+    "test:replies": "electron tests/muse-replies-smoke.cjs",
     "test:staffing": "electron tests/staffing-smoke.cjs",
     "test:mobile": "electron tests/mobile-smoke.cjs",
     "test:integration": "node --test tests/integration/*.test.cjs",

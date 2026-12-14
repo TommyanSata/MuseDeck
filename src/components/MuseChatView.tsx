@@ -1,5 +1,5 @@
 import { MuseActions, type ActionHandle } from './MuseActions';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useMemo, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUp,
@@ -53,7 +53,8 @@ import {
 import { EmbeddedBrowserSlot } from './EmbeddedBrowserSlot';
 import { MobilePairCard } from './MobilePairCard';
 import { MusePixelStage } from './MusePixelStage';
-import { parseInlineAndMultilineOptions } from './OrgAvatar';
+import { ChatRichBody, ReplyControls, TextQuestions, prepareTurn, isCardReply } from './MuseReplyView';
+import {matchMuseTitle} from '../../electron/museReply';
 import { PermissionMenu } from './PermissionMenu';
 import { PodcastPlayerCard } from './PodcastPlayerCard';
 import { RosterConfirmCard } from './RosterConfirmCard';
@@ -82,245 +83,6 @@ const QUICK_PROMPTS = [
 // Keep last rendered messages in memory across tab switches for instant zero-flash return
 let cachedPictures:string[]=[];
 let cachedNativeMessages: MuseChatMessage[] = [];
-
-function renderInlineRich(text: string): React.ReactNode[] {
-  const tokens = text.split(/(\*\*[^*\n]+\*\*|`[^`\n]+`|https?:\/\/[^\s)）》」】]+)/g);
-  return tokens.map((tok, idx) => {
-    if (!tok) return null;
-    if (tok.startsWith('**') && tok.endsWith('**') && tok.length > 4) {
-      return (
-        <strong key={idx} className="font-semibold text-inherit">
-          {tok.slice(2, -2)}
-        </strong>
-      );
-    }
-    if (tok.startsWith('`') && tok.endsWith('`') && tok.length > 2) {
-      return (
-        <code
-          key={idx}
-          className="rounded-md bg-black/[0.06] px-1.5 py-0.5 font-mono text-[12px] text-[#18181b]"
-        >
-          {tok.slice(1, -1)}
-        </code>
-      );
-    }
-    if (/^https?:\/\//i.test(tok)) {
-      return (
-        <button
-          key={idx}
-          type="button"
-          onClick={() => void window.fmc.openExternal(tok)}
-          className="inline break-all text-sky-600 underline decoration-sky-300 underline-offset-2 hover:text-sky-700"
-        >
-          {tok}
-        </button>
-      );
-    }
-    return <React.Fragment key={idx}>{tok}</React.Fragment>;
-  });
-}
-
-const ChatRichBody: React.FC<{
-  text: string;
-  isUser?: boolean;
-  interactiveOptions?: boolean;
-  onPickOption?: (letter: string) => void;
-}> = ({ text, isUser = false, interactiveOptions = false, onPickOption }) => {
-  const [copiedBlock, setCopiedBlock] = useState<number | null>(null);
-
-  if (isUser) {
-    return <div className="whitespace-pre-wrap break-words">{text}</div>;
-  }
-
-  // Split by fenced code blocks ```lang ... ```
-  const segments = text.split(/(```[\s\S]*?```)/g);
-
-  return (
-    <div className="space-y-2.5">
-      {segments.map((seg, sIdx) => {
-        if (seg.startsWith('```') && seg.endsWith('```')) {
-          const inner = seg.slice(3, -3);
-          const firstNewline = inner.indexOf('\n');
-          const lang =
-            firstNewline >= 0 && firstNewline < 24
-              ? inner.slice(0, firstNewline).trim()
-              : '';
-          const code = firstNewline >= 0 ? inner.slice(firstNewline + 1) : inner;
-          return (
-            <div
-              key={sIdx}
-              className="overflow-hidden rounded-xl border border-[#27272a] bg-[#18181b] text-[#f4f4f5]"
-            >
-              <div className="flex items-center justify-between border-b border-white/10 bg-white/[0.04] px-3 py-1.5 text-[11px] text-zinc-400">
-                <span className="font-mono">{lang || 'code'}</span>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await navigator.clipboard.writeText(code.trim());
-                    setCopiedBlock(sIdx);
-                    setTimeout(() => setCopiedBlock(null), 1600);
-                  }}
-                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-zinc-300 hover:bg-white/10 hover:text-white"
-                >
-                  {copiedBlock === sIdx ? (
-                    <>
-                      <Check className="h-3 w-3 text-emerald-400" />
-                      已复制
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3 w-3" />
-                      复制代码
-                    </>
-                  )}
-                </button>
-              </div>
-              <pre className="overflow-x-auto p-3 font-mono text-[12px] leading-relaxed text-zinc-100">
-                <code>{code.trim()}</code>
-              </pre>
-            </div>
-          );
-        }
-
-        const lines = seg.split('\n');
-        const blocks: React.ReactNode[] = [];
-        let idx = 0;
-
-        while (idx < lines.length) {
-          const rawLine = lines[idx];
-          const trimmed = rawLine.trim();
-
-          if (!trimmed) {
-            idx++;
-            continue;
-          }
-
-          // Heading
-          const hMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
-          if (hMatch) {
-            const level = hMatch[1].length;
-            blocks.push(
-              <div
-                key={`h-${idx}`}
-                className={
-                  level === 1
-                    ? 'pt-1 text-[15px] font-bold text-[#111827]'
-                    : level === 2
-                      ? 'pt-1 text-[14px] font-semibold text-[#111827]'
-                      : 'pt-0.5 text-[13.5px] font-semibold text-[#18181b]'
-                }
-              >
-                {renderInlineRich(hMatch[2])}
-              </div>
-            );
-            idx++;
-            continue;
-          }
-
-          // Interactive / Highlighted ABCD Option Line (e.g. "A. xxx", "B、xxx", "C：xxx")
-          const optMatch = trimmed.match(/^([A-F])[.、：:]\s+(.+)$/);
-          if (optMatch) {
-            const letter = optMatch[1];
-            const content = optMatch[2];
-            if (interactiveOptions && onPickOption) {
-              blocks.push(
-                <button
-                  key={`opt-${idx}`}
-                  type="button"
-                  onClick={() => onPickOption(letter)}
-                  className="group/opt flex w-full items-start gap-2.5 rounded-xl border border-[#e4e4e7] bg-[#fafafa] px-3 py-2 text-left transition-all hover:border-[#18181b] hover:bg-white"
-                  title={`点击直接回复选择 ${letter}`}
-                >
-                  <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[#18181b] font-mono text-[11px] font-semibold text-white">
-                    {letter}
-                  </span>
-                  <span className="min-w-0 flex-1 text-[13px] leading-relaxed text-[#18181b]">
-                    {renderInlineRich(content)}
-                  </span>
-                  <span className="shrink-0 self-center rounded-md bg-[#f4f4f5] px-1.5 py-0.5 text-[10.5px] font-medium text-[#52525b] opacity-0 transition-opacity group-hover/opt:opacity-100">
-                    选 {letter}
-                  </span>
-                </button>
-              );
-            } else {
-              blocks.push(
-                <div
-                  key={`opt-${idx}`}
-                  className="flex items-start gap-2.5 rounded-xl border border-[#f1f1f3] bg-[#fafafa] px-3 py-2"
-                >
-                  <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[#e4e4e7] font-mono text-[11px] font-semibold text-[#27272a]">
-                    {letter}
-                  </span>
-                  <span className="min-w-0 flex-1 text-[13px] leading-relaxed text-[#27272a]">
-                    {renderInlineRich(content)}
-                  </span>
-                </div>
-              );
-            }
-            idx++;
-            continue;
-          }
-
-          // Blockquote
-          if (trimmed.startsWith('> ')) {
-            blocks.push(
-              <blockquote
-                key={`q-${idx}`}
-                className="border-l-2 border-[#d4d4d8] pl-3 text-[13px] text-[#52525b]"
-              >
-                {renderInlineRich(trimmed.slice(2))}
-              </blockquote>
-            );
-            idx++;
-            continue;
-          }
-
-          // Bullet list item
-          const ulMatch = trimmed.match(/^[-*•·]\s+(.+)$/);
-          if (ulMatch) {
-            blocks.push(
-              <div key={`ul-${idx}`} className="flex items-start gap-2 pl-1">
-                <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[#71717a]" />
-                <span className="min-w-0 flex-1">{renderInlineRich(ulMatch[1])}</span>
-              </div>
-            );
-            idx++;
-            continue;
-          }
-
-          // Numbered list item
-          const olMatch = trimmed.match(/^(\d+)[.)、]\s+(.+)$/);
-          if (olMatch) {
-            blocks.push(
-              <div key={`ol-${idx}`} className="flex items-start gap-2 pl-0.5">
-                <span className="shrink-0 font-mono text-[12px] font-semibold text-[#52525b]">
-                  {olMatch[1]}.
-                </span>
-                <span className="min-w-0 flex-1">{renderInlineRich(olMatch[2])}</span>
-              </div>
-            );
-            idx++;
-            continue;
-          }
-
-          // Normal paragraph
-          blocks.push(
-            <p key={`p-${idx}`} className="whitespace-pre-wrap break-words">
-              {renderInlineRich(rawLine)}
-            </p>
-          );
-          idx++;
-        }
-
-        return blocks.length > 0 ? (
-          <div key={sIdx} className="space-y-1.5">
-            {blocks}
-          </div>
-        ) : null;
-      })}
-    </div>
-  );
-};
 
 export const MuseChatView: React.FC<MuseChatViewProps> = ({
   state,
@@ -402,7 +164,8 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
   const [syncTip, setSyncTip] = useState('');
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [replyingTo, setReplyingTo] = useState<{ role: 'user' | 'muse'; snippet: string } | null>(null);
-  const [multiOptionPicks, setMultiOptionPicks] = useState<Record<string, string>>({});
+  let lastVisibleMuse = -2;
+  const turn = useMemo(()=>prepareTurn(messages),[messages]);
   const [approvingPerm, setApprovingPerm] = useState(false);
   const [proposingGroup, setProposingGroup] = useState(false);
   const [copiedDomain, setCopiedDomain] = useState(false);
@@ -705,7 +468,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
       void window.fmc.clearProactiveUnread();
     }
     setPicker(null);
-    setMultiOptionPicks({});
+
     setSending(true);
     setMessages((prev) => [...prev, { role: 'user', text }]);
     try {
@@ -1218,7 +981,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                 </div>
               ) : (
                 <div className="space-y-5">
-                  {messages.map((m, i) => {
+                  {turn.messages.map((m, i) => {
                     const renderRichMedia = () => (
                       <>
                         {m.images && m.images.length > 0 && (
@@ -1266,16 +1029,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
 
                         {m.podcastCard && (() => {
                           const pc = m.podcastCard!;
-                          const matchedPod =
-                            (pc.podcastId ? podcasts.find((p) => p.id === pc.podcastId) : undefined) ||
-                            podcasts.find(
-                              (p) =>
-                                p.title === pc.title ||
-                                (pc.title.length >= 6 &&
-                                  (p.title.includes(pc.title.slice(0, 10)) ||
-                                    pc.title.includes(p.title.slice(0, 10))))
-                            ) ||
-                            null;
+                          const matchedPod = (pc.podcastId?podcasts.find(p=>p.id===pc.podcastId):undefined) || matchMuseTitle(podcasts,pc.title);
                           return (
                             <div className={m.text ? 'mt-2.5' : ''}>
                               <PodcastPlayerCard
@@ -1360,66 +1114,14 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                           </div>
                         )}
 
-                        {m.actions && m.actions.length > 0 && (
-                          <div className="mt-2.5 border-t border-[#f1f1f3] pt-2.5">
-                            {m.actions.some((a) => a.thumb) ? (
-                              <div className="grid grid-cols-2 gap-2">
-                                {m.actions.map((act) => (
-                                  <button
-                                    key={act.id}
-                                    type="button"
-                                    data-tone={act.kind === 'approve' ? 'primary' : act.kind === 'danger' ? 'danger' : undefined}
-                                    onClick={() => void window.fmc.clickMuseAction(act.id)}
-                                    className="group/act flex flex-col overflow-hidden rounded-xl border border-[#e4e4e7] bg-[#fafafa] text-left transition-all hover:border-[#18181b] hover:bg-white"
-                                  >
-                                    {act.thumb && (
-                                      <img
-                                        src={act.thumb}
-                                        alt={act.label}
-                                        className="h-28 w-full object-cover"
-                                      />
-                                    )}
-                                    <div className="px-2.5 py-1.5 text-[11.5px] font-medium text-[#111827] group-hover/act:text-[#18181b]">
-                                      {act.label}
-                                    </div>
-                                  </button>
-                                ))}
-                              </div>
-                            ) : (
-                              <div className="flex flex-wrap gap-1.5">
-                                {m.actions.map((act) => (
-                                  <button
-                                    key={act.id}
-                                    type="button"
-                                    data-tone={act.kind === 'approve' ? 'primary' : act.kind === 'danger' ? 'danger' : undefined}
-                                    onClick={() => void window.fmc.clickMuseAction(act.id)}
-                                    className={`rounded-lg px-2.5 py-1 text-[11.5px] font-medium transition-colors ${
-                                      act.kind === 'approve'
-                                        ? 'bg-[#18181b] text-white hover:bg-[#27272a]'
-                                        : act.kind === 'danger'
-                                          ? 'border border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
-                                          : 'border border-[#e4e4e7] bg-[#fafafa] text-[#3f3f46] hover:border-[#18181b] hover:bg-white hover:text-[#111827]'
-                                    }`}
-                                  >
-                                    {act.label}
-                                  </button>
-                                ))}
-                              </div>
-                            )}
-                          </div>
-                        )}
-
+                        {m.actions?.length ? <ReplyControls actions={m.actions} click={async id=>{
+                          const result=await window.fmc.clickMuseAction(id);
+                          const updated=await window.fmc.readMuseMessages();
+                          if(updated.messages?.length)setMessages(updated.messages);
+                          return result;
+                        }} send={text=>sendText(text)}/> : null}
                         {m.spaceCard ? (() => {
-                          const matchedSp =
-                            spaces.find((s) => {
-                              const a = (s.title || '').trim().toLowerCase();
-                              const b = (m.spaceCard!.title || '').trim().toLowerCase();
-                              return (
-                                a === b ||
-                                (b.length >= 6 &&
-                                  (a.includes(b.slice(0, 10)) || b.includes(a.slice(0, 10))))
-                              );
-                            }) || null;
+                          const matchedSp = matchMuseTitle(spaces,m.spaceCard!.title);
                           const isBusySpace = capturingSpaceId === m.spaceCard!.id;
                           return (
                             <div className="mt-2.5 overflow-hidden rounded-xl border border-indigo-200/80 bg-indigo-50/35">
@@ -1437,13 +1139,13 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                                   />
                                 </button>
                               )}
-                              <div className="p-3">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-indigo-950">
+                              <div className={matchedSp?"p-3":"flex flex-wrap items-center justify-between gap-2 p-3 [&>div:last-child]:mt-0"}>
+                                <div className="flex min-w-0 items-center justify-between gap-2">
+                                  <span className="inline-flex min-w-0 items-center gap-2 text-sm font-semibold text-indigo-700 [overflow-wrap:anywhere]">
                                     <Layers className="h-3.5 w-3.5 text-indigo-600" />
                                     {matchedSp?.title || m.spaceCard.title}
                                   </span>
-                                  <span className="rounded-md bg-indigo-100 px-1.5 py-0.5 text-[10px] font-medium text-indigo-800">
+                                  <span className="shrink-0 rounded-md bg-indigo-100 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
                                     {matchedSp
                                       ? matchedSp.pinnedToSidebar !== false
                                         ? '已常驻右侧'
@@ -1460,7 +1162,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                                         className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181b] px-2.5 py-1 text-[11.5px] font-medium text-white hover:bg-[#27272a]"
                                       >
                                         <Maximize2 className="h-3 w-3" />
-                                        直接打开交互预览
+                                        打开空间
                                       </button>
                                       <button
                                         type="button"
@@ -1533,7 +1235,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                                       ) : (
                                         <Maximize2 className="h-3 w-3" />
                                       )}
-                                      {isBusySpace ? '正在后台加载交互空间...' : '直接打开交互预览'}
+                                      {isBusySpace ? '正在加载…' : '打开空间'}
                                     </button>
                                   )}
                                 </div>
@@ -1541,25 +1243,16 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                             </div>
                           );
                         })() : m.mdCard ? (() => {
-                          const matchedMd =
-                            mdDocs.find((d) => {
-                              const a = (d.title || '').trim().toLowerCase();
-                              const b = (m.mdCard!.title || '').trim().toLowerCase();
-                              return (
-                                a === b ||
-                                (b.length >= 6 &&
-                                  (a.includes(b.slice(0, 10)) || b.includes(a.slice(0, 10))))
-                              );
-                            }) || null;
+                          const matchedMd = matchMuseTitle(mdDocs,m.mdCard!.title);
                           const isBusyMd = capturingMdId === m.mdCard!.id;
                           return (
-                            <div className="mt-2.5 rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-3">
+                            <div className={"mt-2.5 rounded-xl border border-emerald-200/80 bg-emerald-50/40 p-3 "+(matchedMd?"":"flex flex-wrap items-center justify-between gap-2 [&>div:last-child]:mt-0")}>
                               <div className="flex items-center justify-between gap-2">
-                                <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-emerald-950">
+                                <span className="inline-flex min-w-0 items-center gap-2 text-sm font-semibold text-emerald-700 [overflow-wrap:anywhere]">
                                   <FileText className="h-3.5 w-3.5 text-emerald-600" />
                                   {matchedMd?.title || m.mdCard.title}
                                 </span>
-                                <span className="rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800">
+                                <span className="shrink-0 rounded-md bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700">
                                   {matchedMd
                                     ? matchedMd.pinnedToSidebar !== false
                                       ? '已常驻右侧'
@@ -1645,7 +1338,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                                     ) : (
                                       <FileText className="h-3 w-3" />
                                     )}
-                                    {isBusyMd ? '正在后台静默读取...' : '直接打开阅读 MD'}
+                                    {isBusyMd ? '正在读取…' : '阅读文档'}
                                   </button>
                                 )}
                               </div>
@@ -1653,44 +1346,8 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                           );
                         })() : (
                           m.hasInteractiveCard && (
-                            <div className="mt-2.5 border-t border-[#f1f1f3] pt-2">
-                              <button
-                                type="button"
-                                disabled={capturingSpaceId === `generic-${i}`}
-                                onClick={async () => {
-                                  setCapturingSpaceId(`generic-${i}`);
-                                  try {
-                                    const spRes = await window.fmc.captureMuseSpace({ pinToSidebar: false });
-                                    if (spRes.ok && spRes.space) {
-                                      const fresh = await window.fmc.listSpaces();
-                                      setSpaces(fresh);
-                                      setPreviewSpace(spRes.space);
-                                      return;
-                                    }
-                                    const mdRes = await window.fmc.captureMuseMd({ pinToSidebar: false });
-                                    if (mdRes.ok && mdRes.doc && typeof mdRes.content === 'string') {
-                                      const fresh = await window.fmc.listMdDocs();
-                                      setMdDocs(fresh);
-                                      setReadingMdDoc({ doc: mdRes.doc, content: mdRes.content });
-                                      return;
-                                    }
-                                    flashSpaceTip('暂未在后台识别到可展开的卡片内容，可稍后重试');
-                                  } finally {
-                                    setCapturingSpaceId(null);
-                                  }
-                                }}
-                                className="inline-flex items-center gap-1.5 rounded-lg border border-[#e4e4e7] bg-[#fafafa] px-2.5 py-1 text-[11.5px] font-medium text-[#3f3f46] transition-colors hover:bg-[#f4f4f5] hover:text-[#111827] disabled:opacity-60"
-                              >
-                                {capturingSpaceId === `generic-${i}` ? (
-                                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#52525b]" />
-                                ) : (
-                                  <Sparkles className="h-3.5 w-3.5 text-[#52525b]" />
-                                )}
-                                {capturingSpaceId === `generic-${i}`
-                                  ? '正在后台解析卡片...'
-                                  : '直接打开互动卡片'}
-                              </button>
-                            </div>
+                            <button type="button" className="mt-2 block rounded-xl border border-indigo-200 px-3 py-2 text-sm text-indigo-700 hover:bg-indigo-50"
+                              onClick={() => setViewMode('web')}>在 Muse 网页中查看</button>
                           )
                         )}
                       </>
@@ -1702,7 +1359,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                         (m.videos && m.videos.length > 0) ||
                         (m.audios && m.audios.length > 0) ||
                         (m.actions && m.actions.length > 0) ||
-                        m.podcastCard ||
+                        m.podcastCard || m.mdCard || m.spaceCard ||
                         m.hasInteractiveCard
                     );
 
@@ -1771,6 +1428,7 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                       systemCapsuleLabel = `✓ Muse 已静默更新协议记忆${revM ? ` (Rev #${revM[1]})` : ''}`;
                     }
 
+                    if (m.role==="muse"&&!turn.body[i]&&!hasMediaOrActions&&!m.links?.length)return null;
                     if (systemCapsuleLabel) {
                       const isExpanded = Boolean(expandedCapsules[i]);
                       return (
@@ -1810,24 +1468,10 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                       }
                     }
 
-                    // Enable clickable A/B/C/D options across ALL consecutive bubbles in the latest Muse turn!
-                    const isLatestMuseBubble =
-                      m.role === 'muse' &&
-                      !messages.slice(i + 1).some((later) => later.role === 'user');
-                    const parsedBubbleQuestions =
-                      isLatestMuseBubble && m.text ? parseInlineAndMultilineOptions(m.text) : [];
-                    const totalTurnQuestions = isLatestMuseBubble
-                      ? messages
-                          .slice(
-                            Math.max(
-                              0,
-                              messages.reduce((lastU, cur, idx2) => (cur.role === 'user' ? idx2 + 1 : lastU), 0)
-                            )
-                          )
-                          .filter((x) => x.role === 'muse' && x.text)
-                          .reduce((acc, x) => acc + parseInlineAndMultilineOptions(x.text).length, 0)
-                      : 0;
-
+                    const previous=turn.messages[i-1];
+                    const attached = lastVisibleMuse === i - 1 && !m.text && isCardReply(m) && (!m.time || previous?.time === m.time);
+                    if (m.role === 'muse') lastVisibleMuse = i;
+                    if(attached)return <div key={i} data-reply-attached="" className="pl-[42px] !mt-2"><div className="max-w-[90%] [&>*:first-child]:mt-0">{renderRichMedia()}</div></div>;
                     return m.role === 'user' ? (
                       <div key={i} className="group flex items-start justify-end gap-2.5">
                         <div className="flex max-w-[78%] flex-col items-end gap-1">
@@ -1963,90 +1607,20 @@ export const MuseChatView: React.FC<MuseChatViewProps> = ({
                               </div>
                             )}
                           </div>
-                          {m.podcastCard && !m.text ? (
-                            <div className="max-w-[90%]">{renderRichMedia()}</div>
+                          {isCardReply(m) && !turn.body[i] ? (
+                            <div className="max-w-[90%] [&>*:first-child]:mt-0">{renderRichMedia()}</div>
                           ) : (
-                            <div className="max-w-[90%] rounded-2xl rounded-tl-sm border border-[#e5e7ee] bg-white px-4 py-3 text-[15px] leading-[1.75] text-[#0f172a] shadow-bubble transition-shadow hover:shadow-card">
-                              {m.text && (
-                                <ChatRichBody
-                                  text={m.text}
-                                  interactiveOptions={isLatestMuseBubble}
-                                  onPickOption={(letter) => void sendText(letter)}
-                                />
-                              )}
+                            <div className="min-w-0 max-w-[90%] rounded-2xl rounded-tl-sm border border-[#e5e7ee] bg-white px-4 py-3 text-[15px] leading-[1.75] text-[#0f172a] shadow-bubble transition-shadow hover:shadow-card">
+                              {turn.body[i] && <ChatRichBody text={turn.body[i]} />}
                               {renderRichMedia()}
                             </div>
                           )}
 
-                          {/* Inline & Multi-Bubble Interactive A/B/C/D Option Buttons */}
-                          {parsedBubbleQuestions.length > 0 && (
-                            <div className="mt-1.5 max-w-[90%] space-y-1.5">
-                              {parsedBubbleQuestions.map((q) => {
-                                const qKey = `${i}:${q.id}`;
-                                return (
-                                  <div
-                                    key={q.id}
-                                    className="rounded-xl border border-[#e4e4e7] bg-[#fafafa] p-2.5 space-y-1.5"
-                                  >
-                                    {q.prompt && (
-                                      <div className="text-[11px] font-medium text-[#52525b]">{q.prompt}</div>
-                                    )}
-                                    <div className="flex flex-wrap gap-1.5">
-                                      {q.options.map((opt) => {
-                                        const isPicked = multiOptionPicks[qKey]?.includes(`选 ${opt.key}（`);
-                                        return (
-                                          <button
-                                            key={opt.key}
-                                            type="button"
-                                            onClick={() => {
-                                              if (totalTurnQuestions <= 1) {
-                                                void sendText(`${opt.key}. ${opt.label}`);
-                                              } else {
-                                                setMultiOptionPicks((prev) => ({
-                                                  ...prev,
-                                                  [qKey]: `${q.prompt ? `${q.prompt} → ` : ''}选 ${opt.key}（${opt.label}）`
-                                                }));
-                                              }
-                                            }}
-                                            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-left text-[12px] transition-all ${
-                                              isPicked
-                                                ? 'border-[#18181b] bg-[#18181b] text-white'
-                                                : 'border-[#e4e4e7] bg-white text-[#18181b] hover:border-[#18181b]'
-                                            }`}
-                                          >
-                                            <span
-                                              className={`flex h-5 w-5 shrink-0 items-center justify-center rounded font-mono text-[10.5px] font-bold ${
-                                                isPicked ? 'bg-white/20 text-white' : 'bg-[#18181b] text-white'
-                                              }`}
-                                            >
-                                              {opt.key}
-                                            </span>
-                                            <span className="leading-snug">{opt.label}</span>
-                                          </button>
-                                        );
-                                      })}
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
                         </div>
                       </div>
                     );
                   })}
-                  {Object.keys(multiOptionPicks).length > 0 && (
-                    <div className="flex justify-center pt-1">
-                      <button
-                        type="button"
-                        onClick={() => void sendText(Object.values(multiOptionPicks).join('\n'))}
-                        className="inline-flex items-center gap-1.5 rounded-full bg-[#18181b] px-4 py-1.5 text-[12px] font-semibold text-white shadow-md hover:bg-[#27272a]"
-                      >
-                        <Check className="h-3.5 w-3.5" />
-                        一键提交已选的 {Object.keys(multiOptionPicks).length} 项决策
-                      </button>
-                    </div>
-                  )}
+                  <TextQuestions desktop key={turn.key} questions={turn.questions} busy={sending} send={text=>sendText(text)} />
                 </div>
               )}
 

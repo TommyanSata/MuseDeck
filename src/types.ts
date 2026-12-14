@@ -757,7 +757,9 @@ export interface MuseChatAction {
   id: string;
   label: string;
   thumb?: string;
-  kind: 'option' | 'approve' | 'danger' | 'action';
+  kind: 'option' | 'approve' | 'danger' | 'action' | 'checkbox' | 'radio';
+  checked?: boolean;
+  disabled?: boolean;
 }
 
 export interface MusePodcastCard {

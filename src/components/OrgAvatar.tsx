@@ -79,9 +79,9 @@ export function parseInlineAndMultilineOptions(rawText: string): ParsedChoiceQue
   return results;
 }
 
-function extractInlineOptions(
+export function extractInlineOptions(
   line: string
-): { prompt: string; options: Array<{ key: string; label: string }> } | null {
+): { prefix: string; prompt: string; options: Array<{ key: string; label: string }> } | null {
   const re = /(?:^|[\s：:；;，,（(])([A-F])\s*[\.、\)）]\s*/g;
   const matches: Array<{ key: string; markerStart: number; labelStart: number }> = [];
   let m: RegExpExecArray | null;
@@ -103,7 +103,8 @@ function extractInlineOptions(
   }
   if (seq.length < 2) return null;
 
-  const prompt = line.slice(0, seq[0].markerStart).replace(/[：:\s]+$/, '').trim();
+  const prefix = line.slice(0, line.indexOf('A', seq[0].markerStart)).trimEnd();
+  const prompt = prefix.replace(/[：:\s]+$/, '').trim();
   const options: Array<{ key: string; label: string }> = [];
   for (let i = 0; i < seq.length; i++) {
     const cur = seq[i];
@@ -113,7 +114,7 @@ function extractInlineOptions(
     if (!label) return null;
     options.push({ key: cur.key, label });
   }
-  return { prompt: prompt || '请选择一项', options };
+  return { prefix, prompt: prompt || '请选择一项', options };
 }
 
 interface OrgMemberAvatarProps {

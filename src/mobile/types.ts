@@ -68,6 +68,7 @@ export interface MobileOrgPatch {
   orgDecisionMode?: OrgDecisionMode;
   autonomousThinkingEnabled?: boolean;
   availableClis?: MobileCliOption[];
+  museWebOrigin?: string;
   museAvatarUrl?: string;
   museAvatarKind?: 'image' | 'video';
   systemHealth?: SystemHealthStatus | null;

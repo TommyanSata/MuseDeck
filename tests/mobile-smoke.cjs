@@ -25,6 +25,9 @@ async function exercise(width, height) {
           const result=await window.handleAction(JSON.parse(opts.body));
           return new Response(JSON.stringify({...result,ok:!result.error}));
         }
+        if (url.includes('/mobile/bootstrap') && window.richMessages)
+          return new Response(JSON.stringify({ok:true,messages:window.richMessages}));
+        if (url.endsWith('/chat/action')) return new Response(JSON.stringify({ok:false,message:'选项已过期'}));
         if (url.endsWith('/chat/send')) {
           requests.push(JSON.parse(opts.body));
           if (requests.length === 1) throw new TypeError('offline');
@@ -66,6 +69,43 @@ async function exercise(width, height) {
     assert.ok(await run("document.body.innerText.includes('已取消，未执行')"));
     await run("document.querySelector('[aria-label=收起操作卡]').click()");
     await wait(120);
+    await run(`
+      window.richMessages=[
+        {role:'muse',text:'下面是这次整理的资料。\\n实验记录表\\nMD',mdCard:{id:'doc1',title:'实验记录表'},images:[{src:'https://muse.ai/_next/static/immutable/media/markdown.hash.png'}]},
+        {role:'muse',text:'',hasInteractiveCard:true,spaceCard:{id:'s',title:'实验数据看板'}},
+        {role:'muse',text:'',podcastCard:{id:'pod',title:'本周研究速览',durationText:'03:20'}},
+        {role:'muse',text:'要分享哪些内容？',actions:[{id:'a',kind:'checkbox',label:'数据图表',checked:true},{id:'b',kind:'checkbox',label:'实验方法',checked:false},{id:'c',kind:'action',label:'提交'}]}
+      ];
+      document.querySelector('[aria-label=刷新同步]').click();true`);
+    await wait(600);
+    const rich=await run('document.body.innerText');
+    assert.ok(!rich.includes('在 Muse 网页中查看'));
+    assert.equal(rich.split('实验记录表').length,2);
+    assert.ok(rich.includes('实验数据看板')&&rich.includes('本周研究速览'));
+    assert.equal(await run("document.querySelectorAll('img[src*=markdown]').length"),0);
+    assert.ok(await run('document.documentElement.scrollWidth<=window.innerWidth'));
+    assert.equal(await run("document.querySelectorAll('[data-reply-attached]').length"),2);
+    assert.equal(await run("document.querySelectorAll('[data-reply-attached] .md-mobile-avatar,[data-reply-attached] .rotate-45').length"),0);
+    await capture('phone-replies');
+    await run("document.querySelector('[role=checkbox]').click()");
+    await wait(250);
+    assert.ok(await run("document.body.innerText.includes('选项已过期')"));
+    assert.equal(await run("requests.length"),0);
+    await run(`window.richMessages=[{role:'muse',text:'互动演示',hasInteractiveCard:true},
+      {role:'muse',text:'请确认实验记录的整理方式。\\n报告样式：A）普通 B）精简\\n附带哪些资料？（多选）\\nA、原始数据\\nB、实验图片'}];
+      document.querySelector('[aria-label=刷新同步]').click()`);
+    await wait(500);
+    assert.equal(await run("document.querySelectorAll('[data-reply-questions] input[type=radio]').length"),2);
+    assert.equal(await run("document.querySelectorAll('[data-reply-questions] input[type=checkbox]').length"),2);
+    assert.equal(await run("document.body.innerText.split('精简').length"),2);
+    assert.ok(await run("document.querySelector('a[href^=\"https://muse.ai\"]')?.innerText.includes('在 Muse 网页中查看')"));
+    assert.ok(await run('document.documentElement.scrollWidth<=window.innerWidth'));
+    assert.ok(await run(`Math.abs(document.querySelector('[data-reply-questions]').getBoundingClientRect().left-document.querySelector('.rotate-45').parentElement.getBoundingClientRect().left)<1`));
+    await run(`document.querySelectorAll('[data-reply-questions] input').forEach((b,i)=>{if(i!==0)b.click()});true`);
+    await capture('phone-choices');
+    assert.equal(await run("requests.length"),0);
+    await run("window.richMessages=[]; document.querySelector('[aria-label=刷新同步]').click()");
+    await wait(180);
     await run("input('弱网草稿')");
     await wait(50);
     await run('send()');
