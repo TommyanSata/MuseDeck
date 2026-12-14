@@ -1,101 +1,127 @@
 <div align="center">
-  <img src="build/icon.png" alt="MuseDeck Logo" width="96" height="96" />
+  <img src="build/icon.png" alt="MuseDeck" width="84" />
   <h1>MuseDeck</h1>
-  <p><strong>基于 Meta Muse、飞书长连接与 Tailscale Funnel 的桌面端多 AI 编程 CLI 调度工作台</strong></p>
-
+  <p><strong>把 Codex、Claude Code 和 Gemini CLI 拉进同一个项目群。</strong></p>
+  <p>接着已有会话开发，换个工具做审查，出门用手机验收。</p>
+  <p><a href="README.md">English</a> · <a href="README_zh.md">简体中文</a></p>
   <p>
-    <a href="README.md">English</a> ·
-    <a href="README_zh.md"><strong>简体中文</strong></a>
+    <a href="https://github.com/TommyanSata/MuseDeck/releases/latest"><img src="https://img.shields.io/github/v/release/TommyanSata/MuseDeck?style=flat-square&amp;color=4f46e5" alt="GitHub Release" /></a>
+    <a href=".github/workflows/release.yml"><img src="https://img.shields.io/badge/desktop-Windows%20%C2%B7%20macOS%20%C2%B7%20Linux-334155?style=flat-square" alt="Windows, macOS, Linux" /></a>
+    <img src="https://img.shields.io/badge/mobile-Android%20%C2%B7%20iOS-047857?style=flat-square" alt="Android, iOS" />
   </p>
-
-  <p>
-    <a href="https://github.com/TommyanSata/MuseDeck/releases/latest">
-      <img src="https://img.shields.io/github/v/release/TommyanSata/MuseDeck?style=flat-square&color=18181b" alt="Latest Release" />
-    </a>
-    <img src="https://img.shields.io/badge/platform-Windows%20x64-0078D6?style=flat-square" alt="Windows x64" />
-    <img src="https://img.shields.io/badge/stack-Electron%20%2B%20React%20%2B%20TypeScript-3178C6?style=flat-square" alt="Tech Stack" />
-    <img src="https://img.shields.io/badge/license-MIT-10b981?style=flat-square" alt="MIT License" />
-  </p>
+  <p><a href="https://github.com/TommyanSata/MuseDeck/releases/latest"><strong>下载安装包</strong></a> · <a href="#第一次使用">第一次使用</a> · <a href="#从源码运行">从源码运行</a> · <a href="https://github.com/TommyanSata/MuseDeck/issues">Issues</a></p>
 </div>
 
----
+**MuseDeck 是一个在你电脑上运行的多 CLI 协作工作台。** 一个项目做了一半，想换个模型审查，往往要先翻出旧对话，解释当初为什么这么改。MuseDeck 把这些决定留在项目里，下一位接手的成员可以从交接记录开始。
 
-## 界面预览
+![项目群示例，Codex 实现 CSV 导出，Claude Code 指出零值被误删，Codex 根据反馈补上回归测试](docs/screenshots/project-zh.png)
 
-### 1. Muse 总管原生指挥台 & A/B/C 三选一审批卡片
-> 原生桌面对话流支持 Markdown/代码块排版、与手机飞书同步的 **A/B/C 模型分工审批卡片**、像素小人动态舞台，以及右侧「未决议题池 + 云端调研情报 + 调度记录」实时概览。
+*实际界面，模拟对话。导出 `[0, null, 7]` 要得到 `0,,7`。谁发现问题、谁负责修改、怎样才算修好，都留在同一个项目群里。*
 
-![Muse 总管原生指挥台](docs/screenshots/01-muse-command-deck.png)
+## 换一个工具，项目怎么接着做？
 
-### 2. 多 CLI 雷达、Muse 智能决策组与工作细分固定分组
-> 统一管理 `Claude Code`、`Codex`、`Gemini CLI`、`Antigravity CLI`、`OpenCode`、`DeepSeek` 等本地 CLI；自由切换「**Muse 智能决策组**（支持扫模型并确认模型池范围）」与「**自定义工作固定分组**」，顶部常驻全局用户画像。
+| 你正在做的事 | MuseDeck 怎样处理 |
+| --- | --- |
+| 从 Codex 或 Claude Code 继续昨天的工作 | 按项目目录发现本地会话，预览后选择导入。工具、工作区和主会话绑定匹配时，原成员可尝试原生续聊。 |
+| 把实现交给另一种 CLI 审查 | 按权限和长度预算，从项目知识库、近期群聊、相关任务及交接记录中提取上下文。新工具读到的是交接材料，原会话仍归原工具。 |
+| 回到原客户端又改了几处 | 在群里同步已绑定会话和 Git 进度。Antigravity 支持导入可识别的本地记录与产物，后续通过知识库交接。 |
+| 同一个问题第二次出现 | 验收时写下具体批注。下次给同一项目的同一成员派单，最多带入最近三条批注，以及岗位方法和验收标准。 |
 
-![多 CLI 雷达与智能分组](docs/screenshots/02-cli-radar-smart-groups.png)
+知识库里可以维护架构、约定、已知问题、待办和决策。修改文档后能查看历史版本，加载旧稿核对再保存。实现可查阅 [会话扫描](electron/sessionScanner.ts)、[项目知识库](electron/projectBrain.ts) 和 [群内派单](electron/groupOrgManager.ts)。
 
-### 3. 飞书长连接桥接 & 多种公网接入方案
-> 内置飞书开放平台 6 步实景高亮指引；支持内置 Tailscale/Serveo 永久域名、自有 VPS SSH 反向穿透以及 frp/Cloudflare/DDNS 自建公网，右侧实时生成 Muse 监督接入协议。
+## 第一次使用
 
-![飞书与公网桥接](docs/screenshots/03-feishu-public-access.png)
+1. **[下载桌面端](https://github.com/TommyanSata/MuseDeck/releases/latest)**。Windows x64 选安装程序，macOS 按芯片选 arm64 或 x64 的 DMG，Linux x64 选 AppImage 或 deb。各版本实际提供的文件以下载页为准。
+2. **接入自己的工具**。先确保一个 CLI 能在终端独立工作，再到「智能体管理」检测、启用并保存可用模型（支持 Codex、Claude Code、Gemini CLI、Antigravity CLI 及自定义 ACP Agent）。使用云端 Muse 时，按向导登录 Meta Muse 并配置连接。各工具使用自己的账号、额度和计费方式。
+3. **选一个小项目试手**。点击「Muse 能做什么」→「导入本地会话」，或输入 `帮我导入本地 Codex 会话`。授权本次扫描，选目录、勾选会话、检查预览后确认。只有代码目录也可以直接「建立项目群」。
+4. **先看交接，再派单**。打开「项目知识库」，核对原来的约定和待办。只读入驻适合先查档，当前只读执行仅支持内置 Codex。要让其他 CLI 实际运行，先检查项目授权，再切换到合适的协作模式。
+5. **做一次可验证的交接**。在群里用 `@` 选择已有成员。先让实现者修改，再让审查者独立检查，最后在「验收任务」写下结论。
 
-### 4. 4 维智能路由权重与自治工作流护栏
-> 精确到 1% 的四维权重滑块（能力 / 价格 / 剩余额度 / 响应速度）、三种审阅验收策略、最大自动返工轮次与单次需求 Token 预算熔断护栏。
+> [!TIP]
+> 先用一个项目群就能开始。下面是两个可以按顺序发送的任务，成员名换成你自己的。
+>
+> `@实现 处理 CSV 导出里的缺测值，保留数字 0，附上回归测试。`
+>
+> `@审查 检查刚才的改动。用含 0、空值和正常读数的同一行数据验证，报告实际输出。`
 
-![智能路由与工作流护栏](docs/screenshots/04-settings-routing-benchmarks.png)
+## 三个入口
 
----
+**找 Muse 办事。** 输入 `帮我建一个科研写作部`、`同步项目进度` 或 `查看待验收任务`。本地操作卡会引导你补齐参数。涉及写入或派单时，先看摘要，再确认执行。用 `//` 开头可跳过本地动作识别。支持范围见 [操作目录](electron/actionCatalog.ts)。
 
-## 为什么选择 MuseDeck？
+**进项目群推进工作。** 直接点名成员，或让 Muse 建议分工。群里可以查看各成员状态、共享文件和交付记录。并行写入时可启用 Git worktree 隔离，原生会话不能跨工作树复用。个人私聊有独立线程。
 
-现在很多开发者同时在本地使用多个 AI 编程 CLI——`Claude Code`、`Codex`、`Gemini CLI`、`Antigravity CLI (agy)`、`Pi`、`OpenCode`、`DeepSeek`、`Kimi`——但每个工具的模型强项、限额节奏和计费方式各不相同。
+**在部门里复用岗位。** 可以给同一个模型配置不同的工作方法。例如，文献调研员逐条给出处，审阅员专门找证据不足的结论。需要扩充时，结合用户画像、已有项目、启用的模型池和可用的每日评测资料生成岗位建议。小组按需创建。
 
-**MuseDeck** 把它们统一收拢到一个极简桌面指挥台里，以 **Meta Muse** 作为总控监督者（Supervisor），以 **手机飞书** 作为随时随地的远程遥控器：
+<details>
+<summary>怎样控制模型选择和用量？</summary>
 
-- **「云端探路 + 本地施工」双引擎协同**：充分发挥 Meta Muse 原生的**海外云端真实网页操作与深度联网搜索能力**（零本地 CLI 额度消耗、不受本机网络限制）——先由 Muse 在云端查清最新 SDK 文档、破坏性更新与竞品页面，一键将核验情报落盘至 `.musedeck/research/`，再交给本地 CLI 按图施工，大幅降低幻觉与返工。
-- **未决议题池 & Muse 主动思考实时触达**：内置**未决议题池（Open Questions Ledger）**记录尚未拍板的架构与产品悬念；后台无感捕获 Muse 招牌的**跨时间主动思考追问**，实时推送到你的**手机飞书与桌面原生通知**（自带可调的 `23:00–08:00` 夜间免打扰开关，像素小人头顶还会亮起灵感灯泡）。
-- **沙箱隔离，绝不污染本机配置**：所有 CLI 的模型、接口、职能权重与头像均保存在 MuseDeck 独立沙箱中，**绝不修改**你本机的 `~/.codex`、`~/.claude`、`~/.gemini` 原配置文件。
-- **省预算的精细化多模型分工**：每日后台自动拉取三大权威大模型评测榜单（*LMArena* / *Artificial Analysis* / *SWE-bench*），实时监测订阅制 5h/周/月限额与按量付费余额，严格按你设定的 **100% 优先级权重（能力 / 价格 / 剩余额度 / 响应速度）** 拆分任务——**支持同一个 CLI 下用不同模型分别处理不同子任务**，首轮性价比起手、审阅不达标再递进升档。
-- **两段式前置审批，把每一分预算花在刀刃上**：每次新需求先单独确认**项目归属**（归入已有项目或新建项目），再确认**执行方案与模型分工**，桌面端一键点击或飞书回复「批准 / OK」才正式开工。
-- **手机飞书全链路远程遥控**：无需公网服务器或固定 IP，支持在飞书里收发图文与任意本地文档（`Word / PDF / Excel / PPT / ZIP / 代码`），支持回复数字远程代点 Muse 的交互选择框与权限弹窗。
+在「智能体管理」中为每个工具保存允许使用的模型。岗位和派单都会检查这个范围。可以固定默认模型，也可以让 Muse 在可用模型中建议分工，按能力、价格、剩余额度和速度调整偏好。各服务能提供的额度数据不同，预算设置不能代替供应商账单。
 
----
+任务遇到限额时，检查可用的续跑或交接选项。换工具前先确认还有哪些改动没提交，以及前一个工具执行到了哪一步。
 
-## 核心特色一览
+</details>
 
-| 模块 | 特色与优势 |
-| :--- | :--- |
-| **多 CLI 雷达与配置管理** | 一键安装 / 更新 / 卸载、实时扫描本地模型池、CC-Switch 同款供应商预设与测速、5 档思考等级、自定义职能标签与 `0–5` 独立权重。 |
-| **项目级 CLI 隔离与历史真续聊** | 右键任意项目可独立限定允许使用的 CLI、编辑简介；支持扫描导入 `~/.codex` / `~/.claude` 本地历史对话，多任务折叠收纳，携带原生 `--resume` 无缝接续上下文。 |
-| **限额与余额守护** | 直读 Codex 原生 `rate_limits`，统计近 5h/7天/30天本地消耗；支持 DeepSeek、OpenRouter、NewAPI/OneAPI、Kimi 与自定义 URL 余额探测。 |
-| **本地 IP 浏览器双通道 & 一键自动代配** | 自动检测并唤醒本机 Chrome 官方 `Muse from Meta` 扩展 + 内置本地受控浏览器（`/api/v1/browser/*`）规避云端机房 IP 风控；支持飞书开放平台扫码后一键自动建机器人/导权限/连长连接，以及 Tailscale 授权页自动代点。 |
-| **远程文件检索与飞书文档直传** | 授权白名单目录（项目目录 / 桌面 / 文档 / 下载，自动拦截 `.ssh`、`.env` 等敏感文件）快速搜索与读取，支持将电脑文档以飞书附件直传手机（最大 30 MB）。 |
+## 离开电脑，也能做决定
 
----
+手机配对后，既能派单、验收，也能调整岗位、模型池、协作预算和通知。电脑与手机共享同一张操作确认卡，10 分钟内有效，执行一次后失效。
 
-## 快速开始
+<table>
+  <tr>
+    <th>确认操作</th>
+    <th>管理团队和模型</th>
+    <th>阅读文档、打开空间、听播客</th>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/phone-muse.png" width="240" alt="手机确认创建部门" /></td>
+    <td><img src="docs/screenshots/phone-admin.png" width="240" alt="手机管理功能" /></td>
+    <td><img src="docs/screenshots/phone-replies.png" width="240" alt="手机混排回复" /></td>
+  </tr>
+</table>
 
-### 方式一：直接下载安装包（推荐）
-前往 [**GitHub Releases**](https://github.com/TommyanSata/MuseDeck/releases/latest) 下载最新的 Windows x64 安装包（`MuseDeck-Setup-x.y.z.exe`），按内置引导 3 步完成配置即可使用。
+*手机界面使用示例数据。另见[同一条回复里的单选与多选](docs/screenshots/phone-choices.png)。*
 
-### 方式二：从源码运行与打包
+- [下载移动端](https://github.com/TommyanSata/MuseDeck/releases/latest)后，使用电脑端配对二维码或配对码。Android 提供 APK，iOS 提供未签名 IPA，需要自行签名。
+- **执行仍在电脑上进行**，请保持主机在线且手机可达。安装 CLI、录入密钥和管理配对请在电脑完成。详见[本地数据与远程访问说明](docs/reliability-zh.md)。公网远程接入（如 Tailscale 隧道）与通知可按需开启。
+
+## 数据与使用边界
+
+- 项目档案和消息历史保存在电脑上。扫描时在本机读取所选来源，导入前请检查脱敏预览。实际派单、云端对话或启用远程访问时，相关内容可能发送至所选服务。
+- 只连接可信设备，只授权你有权使用的目录。可先在测试仓库试用，给模型写入权限前检查 Git 状态及预算。
+- Muse 的富文本和交互卡片依赖网页结构。遇到未识别的卡片，可回到 Muse 网页核对。MuseDeck 是独立项目，各第三方服务由对应提供方运营。
+- 从 v1.2.x 升级前，请完全退出应用并备份整个 `fmc-data` 目录。消息迁移到 SQLite 后，请勿与旧版共用该目录。详见[升级说明](release-notes-v1.3.0.md)。
+
+## 从源码运行
+
+使用 Git 和 Node.js 22，版本与 [CI](.github/workflows/release.yml) 一致。
+
 ```bash
-# 1. 克隆仓库
 git clone https://github.com/TommyanSata/MuseDeck.git
 cd MuseDeck
-
-# 2. 安装依赖
-npm install
-
-# 3. 启动本地开发模式
+npm ci
 npm run dev
-
-# 4. 打包 Windows 安装包 (NSIS)
-npm run dist:win
 ```
 
-> **网络提示**：Meta Muse（`https://muse.ai`）目前在中国大陆直连网络环境下可能无法访问。如遇到网页白屏或加载失败，请先开启 VPN / 代理（推荐开启系统代理或 TUN 模式）后再刷新。
+<details>
+<summary>构建、测试与打包</summary>
 
----
+```bash
+npm run typecheck
+npm test
+npm run build
+npm run test:integration
+npm run test:replies
+npm run test:staffing
+npm run test:mobile
+```
 
-## License
+桌面端在对应系统运行 `npm run dist:win`、`npm run dist:mac:arm64`、`npm run dist:mac:x64` 或 `npm run dist:linux`。需要内嵌 Tailscale 时，先按 [发布工作流](.github/workflows/release.yml) 编译 [Go 辅助进程](sidecar/tsnet-funnel)。`npm run build:mobile:cap` 只生成移动端网页资源，原生安装包还需对应平台工具链和签名步骤。
 
-MIT © [TommyanSata](https://github.com/TommyanSata)
+</details>
+
+## 参与项目
+
+欢迎提交 [Issue](https://github.com/TommyanSata/MuseDeck/issues) 或 PR。遇到交接遗漏时，请附上系统、MuseDeck 和 CLI 版本、接手方式、最小复现步骤及预期结果。请先删除密钥、配对码、私有路径和真实会话内容。
+
+感谢 [LINUX DO](https://linux.do/) 社区的开源项目分享与开发经验交流。
+
+[MIT](LICENSE) © [TommyanSata](https://github.com/TommyanSata)
