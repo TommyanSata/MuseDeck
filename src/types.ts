@@ -113,6 +113,7 @@ export interface WorkflowConfig {
   decisionWeights?: DecisionPriorityWeights;
   userHabits?: string[];
   autoFetchBenchmarks?: boolean;
+  projectSecretary?: 'off'|'status'|'materials';
   cloudResearchFirst?: boolean;
   autonomousThinkingEnabled?: boolean;
   proactivePushEnabled?: boolean;
@@ -269,6 +270,137 @@ export interface MobilePairingInfo {
   }>;
 }
 
+export type MuseThreadKind = 'main' | 'project' | 'system';
+export type MuseThreadStatus = 'bound' | 'pending' | 'creating' | 'unbound';
+
+export interface MuseThreadBinding {
+  id: string;
+  kind: MuseThreadKind;
+  groupId?: string;
+  projectId?: string;
+  title: string;
+  url?: string;
+  resolvedMainUrl?: string;
+  status: MuseThreadStatus;
+  lastError?: string;
+  lastSyncedEndpointSig?: string;
+  lastBriefHash?: string;
+  briefRevision?: number;
+  kickoffSent?: boolean;
+  unreadCount?: number;
+  lastMessageAt?: string;
+  lastMessagePreview?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type MuseSystemLogCategory =
+  | 'protocol'
+  | 'benchmark'
+  | 'supervision'
+  | 'cloud_job'
+  | 'role'
+  | 'permission'
+  | 'thread'
+  | 'workflow'
+  | 'quota'
+  | 'system';
+
+export interface MuseSystemLogEntry {
+  id: string;
+  at: string;
+  category: MuseSystemLogCategory;
+  threadId: string;
+  groupId?: string;
+  projectName?: string;
+  status: 'ok' | 'pending' | 'warn' | 'error';
+  title: string;
+  summary: string;
+  detail?: string;
+  reply?: string;
+  read?: boolean;
+}
+
+export interface MuseUrlDriftInfo {
+  expectedThreadId: string;
+  actualUrl: string;
+  matchedThreadId: string | null;
+}
+
+export interface MusePendingApproval {
+  id: string;
+  title: string;
+  summary: string;
+  toolName?: string;
+  risk?: 'low' | 'medium' | 'high';
+  expectedRevision?: number;
+  allowAlwaysScope?: string;
+  options: Array<{ decision: string; label: string; scope?: string }>;
+}
+
+export interface MuseStreamDeltaEvent {
+  threadId: string;
+  text: string;
+  statusText?: string;
+  done?: boolean;
+}
+
+export type MemoryLayer = 'project' | 'role' | 'global';
+
+export interface TieredMemoryEntry {
+  id: string;
+  layer: MemoryLayer;
+  status: 'active' | 'proposed' | 'dismissed';
+  projectId?: string;
+  memberId?: string;
+  title: string;
+  content: string;
+  source: 'user' | 'muse' | 'cli';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DecisionCardOption {
+  id: string;
+  label: string;
+  summary: string;
+  then: string;
+  badge?: string;
+  pros?: string;
+  cons?: string;
+}
+
+export interface DecisionCard {
+  preview?: string;
+  id: string;
+  title: string;
+  prompt: string;
+  source: 'muse' | 'group' | 'cli';
+  threadId?: string;
+  groupId?: string;
+  status: 'pending' | 'decided' | 'dismissed';
+  options: DecisionCardOption[];
+  selectedOptionId?: string;
+  selectedOptionLabel?: string;
+  createdAt: string;
+  decidedAt?: string;
+}
+
+export interface MuseThreadRuntimeStatus {
+  focusedThreadId: string;
+  activeWebViewThreadId: string;
+  observedUrl: string;
+  isWebViewVisible: boolean;
+  urlDrift: MuseUrlDriftInfo | null;
+  queuedCount: number;
+  pendingSwitchCount: number;
+  pendingSwitchLabels: string[];
+  waitingThreadIds: string[];
+  transportChannel?: 'protocol' | 'webview_fallback' | 'webview_only' | 'connecting';
+  transportReason?: string;
+  pendingApprovals?: MusePendingApproval[];
+}
+
 export interface MuseConfig {
   webUrl: string;
   autoBriefSynced: boolean;
@@ -278,6 +410,10 @@ export interface MuseConfig {
   unreadProactiveCount?: number;
   lastProactiveText?: string;
   lastProactiveAt?: string;
+  threads?: Record<string, MuseThreadBinding>;
+  unreadSystemAlertCount?: number;
+  showSystemMessagesInChat?: boolean;
+  transportMode?: 'auto' | 'protocol' | 'webview';
 }
 
 export interface SshTunnelConfig {
@@ -328,6 +464,42 @@ export interface ProjectGroup {
 export type OrgDecisionMode = 'smart' | 'habit' | 'custom';
 export type OrgMemberKind = 'user' | 'muse' | 'cli';
 export type OrgMemberStatus = 'idle' | 'busy' | 'error';
+export type OrgMemberAvailabilityState = 'available' | 'degraded' | 'unavailable';
+export type OrgMemberAvailabilityReason =
+  | 'ok'
+  | 'cli_not_installed'
+  | 'cli_disabled'
+  | 'cli_login_required'
+  | 'cli_cooldown'
+  | 'quota_exhausted'
+  | 'model_not_in_pool'
+  | 'model_unsupported';
+
+export interface OrgMemberAvailability {
+  state: OrgMemberAvailabilityState;
+  reasonCode: OrgMemberAvailabilityReason;
+  reason?: string;
+  suggestedCliId?: string;
+  suggestedModel?: string;
+  checkedAt: string;
+}
+
+export interface OrgMemberAvailabilityIssue {
+  memberId: string;
+  nickname: string;
+  cliId: string;
+  currentModel: string;
+  availability: OrgMemberAvailability;
+}
+
+export interface OrgMemberAvailabilityAudit {
+  checkedAt: string;
+  total: number;
+  availableCount: number;
+  degradedCount: number;
+  unavailableCount: number;
+  issues: OrgMemberAvailabilityIssue[];
+}
 
 export interface OrgMember {
   teamName?: string;
@@ -343,6 +515,8 @@ export interface OrgMember {
   departmentId?: string;
   isDepartmentLead?: boolean;
   status: OrgMemberStatus;
+  availability?: OrgMemberAvailability;
+  lastFailureNote?: string;
   currentTaskSummary?: string;
   createdAt: string;
   updatedAt: string;
@@ -365,7 +539,14 @@ export interface OrgDepartment {
 
 export type OrgChatGroupKind = 'project' | 'department' | 'member_dm';
 
+export type ProjectPolicyOverride = import('../electron/projectPolicy').ProjectPolicyOverride;
+
 export interface OrgChatGroup {
+  policyOverride?: ProjectPolicyOverride;
+  secretaryReports?: {at:string; goal:string; summary:string; cloud:boolean; materials:{name:string;completed:boolean;answer:string}[]}[];
+  supervision?:import('../electron/projectSupervision').Watch;
+  museReports?: {reviewNote?:string; authored?:boolean; reviewed?:boolean; topic?:string; date:string; text:string; at:string; failed:boolean}[];
+  dailyReport?: { cloud?:boolean; feedback?:string; time: string; memberId: string; prompt: string; lastDate?: string; enabled: boolean };
   id: string;
   kind: OrgChatGroupKind;
   name: string;
@@ -376,6 +557,9 @@ export interface OrgChatGroup {
   memberIds: string[];
   excludedMemberIds?: string[];
   status: 'idle' | 'pending_confirm' | 'active';
+  museThreadId?: string;
+  museThreadWanted?: boolean;
+  lastActiveView?: 'muse' | 'group';
   lastMessagePreview: string;
   lastMessageAt: string;
   createdAt: string;
@@ -390,6 +574,7 @@ export interface OrgProposedMember {
   model: string;
   reasoningEffort: ReasoningEffort;
   persona: string;
+  roleBoundary?: string;
   departmentId?: string;
   isDepartmentLead?: boolean;
   taskBrief: string;
@@ -397,6 +582,11 @@ export interface OrgProposedMember {
 }
 
 export interface OrgRosterProposal {
+  defaultMembers?:OrgProposedMember[];
+  policy?: import('../electron/projectPolicy').ProjectPolicy;
+  teamworkBlueprint?: TeamworkBlueprintDraft;
+  projectRoot?: string;
+  dailyTime?: string;
   proposalId: string;
   taskTitle: string;
   taskPrompt: string;
@@ -415,6 +605,7 @@ export interface OrgRosterProposal {
 export interface OrgChatMessage {
   id: string;
   groupId: string;
+  topicId?: string;
   senderId: string;
   senderName: string;
   senderKind: OrgMemberKind;
@@ -593,6 +784,7 @@ export interface GuestShareLinkInfo {
 }
 
 export interface AppSettings {
+  projectRoot?: string;
   fontSize: 'small' | 'normal' | 'large' | 'xlarge';
   fontFamily: 'system' | 'yahei' | 'inter' | 'mono';
   monoFont: 'system' | 'cascadia' | 'jetbrains' | 'consolas';
@@ -601,6 +793,10 @@ export interface AppSettings {
   checkUpdateOnStartup?: boolean;
   keepAwakeOnTunnel?: boolean;
   museDisplayMode: MuseDisplayMode;
+  themeMode?: 'system' | 'light' | 'dark';
+  reduceMotion?: boolean;
+  sidebarLayout?: 'classic' | 'activity';
+  showMuseMascot?: boolean;
 }
 
 export interface ModelCapabilityProfile {
@@ -744,6 +940,7 @@ export interface MuseActivityStep {
 }
 
 export interface MuseActivityTrace {
+  threadId?: string;
   runId: string;
   active: boolean;
   headline: string;
@@ -785,6 +982,7 @@ export interface MuseChatMessage {
   spaceCard?: { id: string; title: string };
   mdCard?: { id: string; title: string };
   podcastCard?: MusePodcastCard;
+  forwardedTo?: { groupId: string; groupName: string; at: string };
 }
 
 export interface PublishedPodcastItem {
@@ -1098,4 +1296,456 @@ export interface ProjectBrainSnapshot {
   docs: Record<ProjectBrainDocKey, string>;
   docMetas: ProjectBrainDocMeta[];
   workspaceStatus: WorkspaceStatusInfo;
+}
+
+export type TicketStatus =
+  | 'queued'
+  | 'working'
+  | 'needs_answer'
+  | 'needs_review'
+  | 'blocked'
+  | 'done'
+  | 'cancelled';
+
+export interface TicketAttemptRecord {
+  attemptId: string;
+  taskId: string;
+  memberId: string;
+  memberName: string;
+  cliId: string;
+  model: string;
+  effort: string;
+  status: 'working' | 'done' | 'failed' | 'cancelled' | 'interrupted' | 'reassigned';
+  startedAt: number;
+  finishedAt?: number;
+  failureCategory?: string;
+  failureReason?: string;
+  handoffFromCliId?: string;
+  resultExcerpt?: string;
+}
+
+export interface DispatchTicketRecord {
+  id: string;
+  groupId: string;
+  requestId: string;
+  title: string;
+  request: string;
+  status: TicketStatus;
+  paused: boolean;
+  assignedMemberId?: string;
+  assignedMemberName?: string;
+  assignedCliId?: string;
+  assignedModel?: string;
+  assignedEffort?: string;
+  upstreamMemberId?: string;
+  workspacePath?: string;
+  attempts: TicketAttemptRecord[];
+  resultExcerpt?: string;
+  note?: string;
+  source: 'user' | 'muse' | 'schedule' | 'auto_fallback';
+  activeTaskId?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface EngineHealthItem {
+  cliId: string;
+  name: string;
+  enabled: boolean;
+  state: 'healthy' | 'cooldown' | 'login_required';
+  untilMs?: number;
+  category?: string;
+  reason?: string;
+  updatedAt: number;
+}
+
+export type ScheduleKind = 'once' | 'daily' | 'weekly' | 'interval';
+export type ScheduleDeliveryMode = 'notify' | 'ticket' | 'muse_report';
+
+export interface ScheduledJobRecord {
+  id: string;
+  groupId: string;
+  title: string;
+  prompt: string;
+  scheduleKind: ScheduleKind;
+  scheduleExpr: string;
+  deliveryMode: ScheduleDeliveryMode;
+  memberId?: string;
+  enabled: boolean;
+  nextRunAt?: number;
+  lastRunAt?: number;
+  lastStatus?: 'ok' | 'failed' | 'skipped';
+  lastSummary?: string;
+  createdBy: 'user' | 'muse';
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type GroupDiscussionMode = 'mentions' | 'parallel' | 'sequential' | 'independent';
+export type GroupStanceKind = 'propose' | 'agree' | 'disagree' | 'abstain';
+
+export interface GroupStance {
+  stance: GroupStanceKind;
+  proposalId?: string;
+  proposal?: string;
+  summary?: string;
+}
+
+export interface GroupDiscussionSettings {
+  groupId: string;
+  mode: GroupDiscussionMode;
+  memberOrder: string[];
+  maxRounds: number;
+  updatedAt: number;
+}
+
+export interface GroupTopicRecord {
+  id: string;
+  groupId: string;
+  title: string;
+  archived: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DiscussionTurnRecord {
+  id: string;
+  discussionId: string;
+  seq: number;
+  round: number;
+  position: number;
+  attempt: number;
+  memberId: string;
+  memberName: string;
+  cliId: string;
+  blind: boolean;
+  seenProposalId?: string;
+  taskId?: string;
+  state: 'active' | 'settled';
+  result?: 'answered' | 'failed' | 'cancelled' | 'interrupted' | 'no_reply';
+  replyText?: string;
+  stance?: GroupStance;
+  acknowledged: boolean;
+  createdAt: number;
+  settledAt?: number;
+}
+
+export interface DiscussionRunRecord {
+  id: string;
+  groupId: string;
+  topicId?: string;
+  mode: 'sequential' | 'independent';
+  topic: string;
+  participants: Array<{ memberId: string; memberName: string; cliId: string }>;
+  maxRounds: number;
+  stage: 'blind' | 'discussion';
+  round: number;
+  status: 'running' | 'pausing' | 'paused' | 'ending' | 'completed' | 'ended' | 'failed';
+  pauseReason?: string;
+  outcome?: 'consensus' | 'different_views' | 'stopped' | 'participants_insufficient';
+  proposal?: { id: string; memberId: string; memberName: string; text: string; turnId: string };
+  proposalSeq: number;
+  notes: Array<{ id: string; text: string; createdAt: number }>;
+  summary?: string;
+  createdAt: number;
+  updatedAt: number;
+  finishedAt?: number;
+  turns?: DiscussionTurnRecord[];
+}
+
+export type ExecutionProtocol = 'codex-app-server' | 'claude-stream-json' | 'acp' | 'process';
+
+export interface TaskStreamEventRecord {
+  type:
+    | 'thinking'
+    | 'assistant_text'
+    | 'tool_use'
+    | 'tool_result'
+    | 'plan_update'
+    | 'steer_sent'
+    | 'steer_applied'
+    | 'interaction_requested'
+    | 'interaction_resolved';
+  at: string;
+  text?: string;
+  delta?: boolean;
+  toolUseId?: string;
+  toolName?: string;
+  summary?: string;
+  output?: string;
+  isError?: boolean;
+  steps?: Array<{ step: string; status: string }>;
+  steerId?: string;
+  status?: 'accepted' | 'applied' | 'rejected' | 'queued';
+  interactionId?: string;
+}
+
+export interface PendingInteractionQuestion {
+  id: string;
+  header?: string;
+  question: string;
+  options?: Array<{ label: string; description?: string }>;
+  multiSelect?: boolean;
+  allowFreeText?: boolean;
+}
+
+export interface PendingInteractionItem {
+  id: string;
+  taskId: string;
+  agentId: string;
+  projectId: string;
+  groupId?: string;
+  memberId?: string;
+  memberName?: string;
+  kind: 'approval' | 'question';
+  toolName: string;
+  title: string;
+  summary?: string;
+  command?: string;
+  cwd?: string;
+  questions?: PendingInteractionQuestion[];
+  rawInput?: unknown;
+  allowSessionScope?: boolean;
+  createdAt: string;
+  status: 'pending' | 'resolved' | 'cancelled';
+  resolutionSummary?: string;
+}
+
+export interface InteractionResolutionInput {
+  behavior: 'allow' | 'deny';
+  scope?: 'once' | 'session';
+  answers?: Record<string, string>;
+  note?: string;
+}
+
+export interface ActiveStreamingTaskItem {
+  taskId: string;
+  groupId?: string;
+  memberId?: string;
+  memberName?: string;
+  agentId: string;
+  model: string;
+  protocol: ExecutionProtocol | string;
+  supportsSteer: boolean;
+  liveActivity?: string;
+  startedAt: string;
+  steerHistory?: Array<{ id: string; text: string; at: string; outcome: string }>;
+}
+
+export interface SteerTurnResponse {
+  ok: boolean;
+  outcome: 'accepted' | 'rejected' | 'unsupported' | 'stale';
+  protocol?: ExecutionProtocol | string;
+  reason?: string;
+  steerId?: string;
+  taskId?: string;
+  memberName?: string;
+}
+
+export type TeamworkEdgeRelation = 'handoff' | 'broadcast' | 'merge' | 'review_loop';
+export type TeamworkMergePolicy = 'all' | 'any';
+export type TeamworkPayloadMode = 'full_reply' | 'summary';
+export type TeamworkQuestionPolicy = 'auto_resolve' | 'pause_branch';
+export type TeamworkLayoutPreset = 'horizontal' | 'vertical' | 'free';
+export type TeamworkTemplateId =
+  | 'dev_review_loop'
+  | 'parallel_research_merge'
+  | 'three_stage_pipeline'
+  | 'dual_audit_finalize'
+  | 'autoresearch_sota_loop'
+  | 'engineering_wiki_dual_review';
+
+export type TeamworkNodeAccessMode = 'read_only' | 'read_write';
+export type TeamworkNodeKind = 'agent' | 'script';
+export type TeamworkWorkspaceMode = 'shared' | 'worktree';
+export type TeamworkMetricDirection = 'higher_is_better' | 'lower_is_better';
+export type TeamworkOutputFieldType = 'string' | 'number' | 'boolean' | 'string_array';
+export type TeamworkGateOperator = 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte';
+
+export interface TeamworkOutputField {
+  key: string;
+  type: TeamworkOutputFieldType;
+  required?: boolean;
+  description?: string;
+}
+
+export interface TeamworkGateRule {
+  field: string;
+  op: TeamworkGateOperator;
+  value: string | number | boolean;
+}
+
+export interface TeamworkMetricPoint {
+  round: number;
+  runId: string;
+  value: number;
+  at: number;
+  improved: boolean;
+}
+
+export interface TeamworkKvRecord {
+  id: string;
+  groupId: string;
+  workflowId?: string;
+  key: string;
+  value: unknown;
+  numericValue?: number;
+  bestValue?: number;
+  direction?: TeamworkMetricDirection;
+  runId?: string;
+  history: TeamworkMetricPoint[];
+  updatedAt: number;
+}
+
+export interface TeamworkNodeItem {
+  id: string;
+  nodeKind?: TeamworkNodeKind;
+  memberId: string;
+  memberName: string;
+  cliId: string;
+  model?: string;
+  role: string;
+  doNot?: string;
+  accessMode?: TeamworkNodeAccessMode;
+  phaseLabel?: string;
+  workspaceMode?: TeamworkWorkspaceMode;
+  resourcePool?: string;
+  resourceLimit?: number;
+  outputSchema?: TeamworkOutputField[];
+  scriptCommand?: string;
+  scriptTimeoutSec?: number;
+  scriptRequiresApproval?: boolean;
+  metricKey?: string;
+  metricDirection?: TeamworkMetricDirection;
+  x: number;
+  y: number;
+}
+
+export interface TeamworkEdgeItem {
+  id: string;
+  fromNodeId: string;
+  toNodeId: string;
+  relation: TeamworkEdgeRelation;
+  taskPrompt: string;
+  mergePolicy: TeamworkMergePolicy;
+  maxRounds: number;
+  payloadMode: TeamworkPayloadMode;
+  gateRules?: TeamworkGateRule[];
+}
+
+export interface TeamworkWorkflowConfig {
+  name: string;
+  description: string;
+  questionPolicy: TeamworkQuestionPolicy;
+  layoutPreset: TeamworkLayoutPreset;
+  nodes: TeamworkNodeItem[];
+  edges: TeamworkEdgeItem[];
+  draftGoal?: string;
+  wikiDir?: string;
+  kickoffTemplate?: string;
+  stopCondition?: string;
+  continuousMode?: boolean;
+}
+
+export interface TeamworkBlueprintNodeDraft {
+  id: string;
+  nodeKind?: TeamworkNodeKind;
+  memberTempId?: string;
+  memberNickname?: string;
+  cliId?: string;
+  role: string;
+  doNot?: string;
+  accessMode?: TeamworkNodeAccessMode;
+  phaseLabel?: string;
+  workspaceMode?: TeamworkWorkspaceMode;
+  resourcePool?: string;
+  resourceLimit?: number;
+  outputSchema?: TeamworkOutputField[];
+  scriptCommand?: string;
+  scriptTimeoutSec?: number;
+  scriptRequiresApproval?: boolean;
+  metricKey?: string;
+  metricDirection?: TeamworkMetricDirection;
+}
+
+export interface TeamworkBlueprintEdgeDraft {
+  id?: string;
+  fromNodeId: string;
+  toNodeId: string;
+  relation: TeamworkEdgeRelation;
+  taskPrompt?: string;
+  mergePolicy?: TeamworkMergePolicy;
+  maxRounds?: number;
+  payloadMode?: TeamworkPayloadMode;
+  gateRules?: TeamworkGateRule[];
+}
+
+export interface TeamworkBlueprintDraft {
+  name: string;
+  description?: string;
+  templateId?: TeamworkTemplateId;
+  wikiDir?: string;
+  kickoffTemplate?: string;
+  stopCondition?: string;
+  continuousMode?: boolean;
+  questionPolicy?: TeamworkQuestionPolicy;
+  nodes?: TeamworkBlueprintNodeDraft[];
+  edges?: TeamworkBlueprintEdgeDraft[];
+}
+
+export interface TeamworkNodeRunState {
+  status: 'idle' | 'queued' | 'running' | 'completed' | 'failed' | 'blocked';
+  taskId?: string;
+  startedAt?: number;
+  finishedAt?: number;
+  outputExcerpt?: string;
+  fullOutput?: string;
+  structuredOutput?: Record<string, unknown>;
+  schemaRetries?: number;
+  exitCode?: number;
+  worktreePath?: string;
+  queueReason?: string;
+  metricRecorded?: {
+    key: string;
+    value: number;
+    best: number;
+    previousBest?: number;
+    improved: boolean;
+  };
+  error?: string;
+  roundsCompleted: number;
+}
+
+export interface TeamworkEdgeRunState {
+  status: 'idle' | 'running' | 'completed' | 'failed';
+  transfers: number;
+  lastTransferredAt?: number;
+  durationMs?: number;
+  preview?: string;
+  error?: string;
+}
+
+export interface TeamworkRunRecord {
+  id: string;
+  workflowId: string;
+  groupId: string;
+  goal: string;
+  status: 'idle' | 'running' | 'completed' | 'failed' | 'stopped';
+  startedAt: number;
+  finishedAt?: number;
+  error?: string;
+  nodeStates: Record<string, TeamworkNodeRunState>;
+  edgeStates: Record<string, TeamworkEdgeRunState>;
+  summary?: string;
+  updatedAt: number;
+}
+
+export interface TeamworkWorkflowRecord extends TeamworkWorkflowConfig {
+  id: string;
+  groupId: string;
+  createdBy: 'user' | 'muse';
+  revision: number;
+  createdAt: number;
+  updatedAt: number;
+  latestRun?: TeamworkRunRecord;
 }

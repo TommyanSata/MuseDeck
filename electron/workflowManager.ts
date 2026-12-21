@@ -1,3 +1,5 @@
+import {projectPolicy, resolveEffectiveWorkflow} from './projectPolicy';
+import {projectDirectory} from './projectLaunch';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -234,16 +236,22 @@ export class WorkflowManager {
     }
   }
 
-  private getConfig(): WorkflowConfig {
-    return (
-      this.store.getState().workflow || {
+  private getConfig(projectNameOrId?: string): WorkflowConfig {
+    const state = this.store.getState();
+    const base: WorkflowConfig =
+      state.workflow || {
         reviewMode: 'muse_review',
         maxAutoRounds: 3,
         tokenBudget: 150000,
         stallLimit: 2,
         autoWakeMuse: true
-      }
+      };
+    const key = projectNameOrId || this.run?.approvedProjectName || this.run?.pendingProjectProposal?.projectId || this.run?.pendingProjectProposal?.projectName;
+    if (!key) return base;
+    const grp = (state.orgGroups || []).find(
+      (g) => g.kind === 'project' && (g.projectId === key || g.id === key || g.name === key)
     );
+    return resolveEffectiveWorkflow(base, grp?.policyOverride);
   }
 
   private createIdleRun(): WorkflowRunState {
@@ -286,7 +294,7 @@ export class WorkflowManager {
     this.pendingQuotaTasks = [];
     this.quotaRetryCount = 0;
     this.dynamicModelOverrideForRun = null;
-    const approvalMode = cfg.planApprovalMode || 'adaptive';
+    const policy=projectPolicy(cfg,goal,1);
     this.run = {
       id: `wf-${Date.now()}`,
       phase: 'awaiting_project_approval',
@@ -302,7 +310,7 @@ export class WorkflowManager {
       projectApproved: false,
       approvedProjectName: undefined,
       pendingPlan: undefined,
-      planApproved: approvalMode === 'never',
+      planApproved: !policy.needsApproval,
       updatedAt: new Date().toISOString()
     };
     this.emit();
@@ -694,10 +702,10 @@ ${handoffDetails}
         '当前策略为【跑完直接凝练问用户】：请勿自动返工，直接把上述结果凝练成清晰结论，并调用 POST /api/v1/workflow/ask-user 向用户汇报并询问是否满意。';
     } else if (cfg.reviewMode === 'auto_sprint') {
       nextInstruction =
-        '当前策略为【自动闭环冲刺】：请严格审阅上述结果与 Diff；若未完全达标则继续拆单修复（【递进式升档省预算】：若因难度高或理解不足导致不满意，下一轮派单时可在 dispatch 中针对性调高 model 或把 reasoningEffort 升档至 high/xhigh），若已完全验收通过则调用 POST /api/v1/workflow/ask-user 向用户汇报。';
+        '当前策略为【自动闭环冲刺】：请核对目标和员工回执，技术审查与 Diff 核验交给 CLI 主管或审阅员工。依据员工报告的未完成项，在已批准范围和预算内拆单修复（【递进式升档省预算】：若因难度高或理解不足导致不满意，下一轮派单时可在 dispatch 中针对性调高 model 或把 reasoningEffort 升档至 high/xhigh），若员工已提供完整交付与验证证据则调用 POST /api/v1/workflow/ask-user 向用户汇报。';
     } else {
       nextInstruction =
-        '当前策略为【Muse 先审阅再问用户】：请先审阅上述结果与代码 Diff；若发现明显缺陷或报错可直接打回对应 CLI 修复（【递进式升档省预算】：若本轮用常规/低档模型不达标，返工时可针对性调高 model 或 reasoningEffort 到 high/xhigh）；若审阅无误，请凝练要点并调用 POST /api/v1/workflow/ask-user 向用户汇报并询问是否满意。';
+        '当前策略为【Muse 先审阅再问用户】：请核对交付清单、遗漏与待决策事项，技术判断和 Diff 审阅交由 CLI 负责。若员工明确报告缺陷或报错，在批准的范围内交对应 CLI 修复（【递进式升档省预算】：若本轮用常规/低档模型不达标，返工时可针对性调高 model 或 reasoningEffort 到 high/xhigh）；若材料齐全，请凝练要点并调用 POST /api/v1/workflow/ask-user 向用户汇报并询问是否满意。';
     }
 
     const budgetWarning =
@@ -763,19 +771,26 @@ ${nextInstruction}${dataVerifyTip}`;
     forceDefaultProject = false
   ): Promise<WorkflowRunState> {
     const prop = this.run.pendingProjectProposal;
-    const cfg = this.getConfig();
-    const approvalMode = cfg.planApprovalMode || 'adaptive';
     let targetProj = this.getDefaultProject();
 
     if (prop && !forceDefaultProject) {
       if (prop.action === 'create_new' && prop.projectName.trim()) {
-        targetProj = this.store.addProject({
-          name: prop.projectName.trim(),
-          description: prop.description || '',
-          repoPath: prop.repoPath || '',
-          createdBy: 'muse'
-        });
-        onProjectsChanged?.();
+        const cleanName = prop.projectName.trim();
+        const existingByName = this.store
+          .getState()
+          .projects.find((p) => p.name.trim().toLowerCase() === cleanName.toLowerCase());
+        if (existingByName) {
+          targetProj = existingByName;
+        } else {
+          const dir = projectDirectory(this.store.getState(), cleanName, prop.repoPath || undefined);
+          targetProj = this.store.addProject({
+            name: cleanName,
+            description: prop.description || '',
+            repoPath: dir,
+            createdBy: 'muse'
+          });
+          onProjectsChanged?.();
+        }
       } else {
         const matched =
           this.store.getState().projects.find(
@@ -787,10 +802,16 @@ ${nextInstruction}${dataVerifyTip}`;
       }
     }
 
+    const cfg = this.getConfig(targetProj?.id || targetProj?.name);
+    const policy = projectPolicy(cfg, this.run.goal, 1);
+    this.run.maxRounds = cfg.maxAutoRounds;
+    this.run.tokenBudget = cfg.tokenBudget;
+
     this.run.projectApproved = true;
     this.run.approvedProjectName =
       targetProj?.name || (forceDefaultProject ? '默认总控台' : prop?.projectName) || '默认总控台';
-    this.run.phase = approvalMode === 'never' ? 'running' : 'awaiting_plan_approval';
+    this.run.planApproved=!policy.needsApproval;
+    this.run.phase = this.run.planApproved ? 'running' : 'awaiting_plan_approval';
     this.run.pauseReason = undefined;
     this.emit();
 
@@ -804,8 +825,8 @@ ${nextInstruction}${dataVerifyTip}`;
       : '（用户暂未创建匹配的自定义分组，optionB 可按任务场景给出预设建议）';
 
     const nextStep =
-      approvalMode === 'never'
-        ? `当前为直接执行模式，请立即向项目《${this.run.approvedProjectName}》(projectId: ${targetProj?.id || 'proj-default'}) 派单执行。`
+      this.run.planApproved
+        ? `按已选模型策略执行。若发现任务需扩大范围或多员工协作，按审批策略先提交方案。请向项目《${this.run.approvedProjectName}》(projectId: ${targetProj?.id || 'proj-default'}) 派单执行。`
         : `现在请制定精炼的任务方案，调用 POST /api/v1/workflow/propose-plan 提交并附上 A / B / C 三套模型分工选项供用户单字母选择：\n- optionA：你（Muse）结合子任务与榜单智能推荐的 CLI + 模型 + 思考等级方案；\n- optionB：按任务匹配的用户自定义预设推荐 ${matchHint}；\n- optionC：用户当前激活预设（《${curPreset?.name || '当前配置'}》）。`;
 
     await this.wakeMuse(
@@ -993,7 +1014,8 @@ ${nextInstruction}${dataVerifyTip}`;
       this.run.projectApproved = true;
       if (stage === 'project') {
         const cfg = this.getConfig();
-        this.run.phase = (cfg.planApprovalMode || 'adaptive') === 'never' ? 'running' : 'awaiting_plan_approval';
+        this.run.planApproved=!projectPolicy(cfg,this.run.goal,1).needsApproval;
+        this.run.phase = this.run.planApproved ? 'running' : 'awaiting_plan_approval';
       }
     }
     if (stage === 'plan') {

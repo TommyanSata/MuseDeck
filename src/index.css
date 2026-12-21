@@ -1,21 +1,142 @@
+@import "./styles/tokens.css";
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
+/* Kettu-inspired CJK weight normalization to prevent thin strokes in dark mode */
+@font-face {
+  font-family: 'Platform Chinese';
+  src: local('PingFang SC'), local('Microsoft YaHei UI'), local('Microsoft YaHei'), local('Noto Sans CJK SC');
+  font-weight: 300 449;
+}
+@font-face {
+  font-family: 'Platform Chinese';
+  src: local('PingFang SC Medium'), local('Microsoft YaHei UI'), local('Microsoft YaHei'), local('Noto Sans CJK SC Medium');
+  font-weight: 450 549;
+}
+@font-face {
+  font-family: 'Platform Chinese';
+  src: local('PingFang SC Semibold'), local('Microsoft YaHei UI Bold'), local('Microsoft YaHei Bold'), local('Noto Sans CJK SC Bold');
+  font-weight: 550 700;
+}
+
 :root {
-  --bg-canvas: #ffffff;
-  --bg-mist: #f8f9fb;
-  --bg-sidebar: #f4f5f7;
-  --bg-panel: #f6f7fa;
-  --bg-hover: #eceff4;
-  --bg-active: #ffffff;
-  --border-subtle: #e5e7ee;
-  --border-strong: #d5d9e2;
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
-  --app-font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --radius: 6px;
+  --radius-sm: calc(var(--radius) * 0.7);
+  --radius-tile: calc(var(--radius) * 1.2);
+  --radius-card: calc(var(--radius) * 2);
+  --radius-dialog: calc(var(--radius) * 2.666);
+  --sheet-gap: 8px;
+  --motion-easing: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --motion-scale: 1;
+
+  --app-font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Platform Chinese', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
   --app-mono-font: ui-monospace, SFMono-Regular, 'Cascadia Code', Consolas, monospace;
+}
+
+:root[data-reduce-motion='true'] {
+  --motion-scale: 0.001;
+}
+
+/* Atomic View Transition theme switch (no mid-frame color lag) */
+html[data-switching-theme='true'] *,
+html[data-switching-theme='true'] *::before,
+html[data-switching-theme='true'] *::after {
+  transition: none !important;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: calc(220ms * var(--motion-scale));
+  animation-timing-function: var(--motion-easing);
+}
+
+/* Frameless window drag regions with overlay suspension */
+.md-drag-region {
+  app-region: drag;
+  -webkit-app-region: drag;
+}
+.md-no-drag,
+.md-drag-region button,
+.md-drag-region a,
+.md-drag-region input,
+.md-drag-region select,
+.md-drag-region textarea,
+.md-drag-region summary,
+.md-drag-region [role='button'] {
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+}
+html[data-overlay-open='true'] .md-drag-region {
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
+}
+
+/* Desk + Sheet spatial metaphor */
+.md-desk-shell {
+  background-color: var(--bg-desk);
+  color: var(--text-primary);
+}
+.md-sheet {
+  background-color: var(--bg-sheet);
+  border-radius: var(--radius-card);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-sheet);
+  transition:
+    border-color calc(160ms * var(--motion-scale)) var(--motion-easing),
+    box-shadow calc(160ms * var(--motion-scale)) var(--motion-easing);
+}
+.md-sheet-focused {
+  border-color: var(--border-strong);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--accent, #4f46e5) 26%, transparent),
+    var(--shadow-sheet);
+}
+
+/* Kettu tactile press micro-interaction (skip popup triggers to prevent anchor jitter) */
+button:not(:disabled):not([aria-haspopup]):active {
+  transform: scale(0.975);
+}
+
+/* Pure GPU-composited slide-in for right inspector / panels */
+@keyframes md-panel-glide-in {
+  from {
+    opacity: 0;
+    transform: translate3d(18px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+[data-inspector] {
+  animation: md-panel-glide-in calc(240ms * var(--motion-scale)) var(--motion-easing);
+  will-change: transform, opacity;
+}
+
+/* Hover-peek floating sidebar Sheet */
+@keyframes md-peek-in {
+  from {
+    opacity: 0;
+    transform: translate3d(-12px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+.md-peek-sheet {
+  background-color: var(--bg-floating);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-peek);
+  animation: md-peek-in calc(180ms * var(--motion-scale)) var(--motion-easing);
+}
+
+/* Pause infinite pulse/spin animations when window is blurred to save GPU/battery */
+html[data-window-blurred='true'] .animate-pulse,
+html[data-window-blurred='true'] .animate-spin {
+  animation-play-state: paused !important;
 }
 
 html,
@@ -28,7 +149,7 @@ body,
   overflow: hidden;
   overscroll-behavior: none;
   -webkit-tap-highlight-color: transparent;
-  background-color: var(--bg-canvas);
+  background-color: var(--bg-desk);
   color: var(--text-primary);
   font-family: var(--app-font-family);
   -webkit-font-smoothing: antialiased;
@@ -70,3 +191,9 @@ pre,
   border: 1px solid transparent;
   background-clip: content-box;
 }
+
+body { user-select: none; }
+input, textarea, [data-selectable], [contenteditable] { user-select: text; }
+.md-desk-shell { font-size: var(--ui-size); color: var(--text-primary); }
+.md-desk-shell [data-selectable].prose-body { font-size: var(--prose-size); line-height: 1.65; }
+.md-desk-shell .shadow-popover { box-shadow: var(--elevation-popover); }

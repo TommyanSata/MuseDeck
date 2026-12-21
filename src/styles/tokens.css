@@ -1,0 +1,42 @@
+:root {
+  --ui-size: 13px;
+  --prose-size: 14px;
+  --thread-column: 720px;
+  --bg-desk: #f8f8f8;
+  --bg-sidebar: var(--bg-desk);
+  --bg-sheet: #ffffff;
+  --bg-floating: #ffffff;
+  --bg-subtle: #f4f4f5;
+  --bg-raised: #ffffff;
+  --segment-thumb: #ffffff;
+  --bg-canvas: var(--bg-sheet);
+  --bg-mist: var(--bg-subtle);
+  --bg-panel: var(--bg-floating);
+  --bg-hover: var(--bg-subtle);
+  --bg-active: var(--bg-raised);
+  --border-subtle: rgb(0 0 0 / 6%);
+  --border-default: rgb(0 0 0 / 10%);
+  --border-strong: rgb(0 0 0 / 16%);
+  --text-primary: #18181b;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --elevation-card: 0 0 0 0.5px var(--border-default), 0 2px 5px rgb(0 0 0 / 5%);
+  --elevation-float: 0 0 0 0.5px var(--border-default), 0 6px 20px rgb(0 0 0 / 14%);
+  --elevation-popover: 0 0 0 0.5px var(--border-strong), 0 14px 42px rgb(0 0 0 / 22%);
+  --shadow-sheet: var(--elevation-card);
+  --shadow-peek: var(--elevation-popover);
+}
+:root[data-theme=dark] {
+  --bg-desk: #0e0e10;
+  --bg-sheet: #141416;
+  --bg-floating: #212124;
+  --bg-subtle: #2a2a2d;
+  --bg-raised: #2a2a2d;
+  --segment-thumb: #3f3f45;
+  --border-subtle: rgb(255 255 255 / 8%);
+  --border-default: rgb(255 255 255 / 12%);
+  --border-strong: rgb(255 255 255 / 18%);
+  --text-primary: #f4f4f6;
+  --text-secondary: #c4c6ce;
+  --text-muted: #a1a1aa;
+}

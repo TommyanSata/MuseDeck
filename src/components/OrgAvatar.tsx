@@ -141,6 +141,88 @@ const DOT_CLS = {
   lg: 'h-3 w-3'
 };
 
+export interface MemberVisualState {
+  kind: 'busy' | 'unavailable' | 'degraded' | 'idle';
+  isBusy: boolean;
+  isUnavailable: boolean;
+  isDegraded: boolean;
+  dotClass: string;
+  pillClass: string;
+  shortLabel: string;
+  longLabel: string;
+  reason?: string;
+  suggestedCliId?: string;
+  suggestedModel?: string;
+}
+
+/**
+ * Single source of truth for employee status visuals across Desktop & Mobile:
+ * - RED pulsing = strictly WORKING (busy)
+ * - GRAY + warning = model/CLI UNAVAILABLE (needs model swap / re-login / enable CLI)
+ * - AMBER = DEGRADED (rate-limit cooldown / quota recovery wait)
+ * - GREEN = IDLE & AVAILABLE
+ */
+export function getMemberVisualState(
+  member?: Pick<OrgMember, 'kind' | 'status' | 'availability' | 'lastFailureNote'>,
+  runningOverride = false
+): MemberVisualState {
+  const isBusy = Boolean(runningOverride || member?.status === 'busy');
+  if (isBusy) {
+    return {
+      kind: 'busy',
+      isBusy: true,
+      isUnavailable: false,
+      isDegraded: false,
+      dotClass: 'animate-pulse bg-red-500',
+      pillClass: 'bg-red-50 text-red-600 ring-1 ring-red-200/70',
+      shortLabel: '繁忙',
+      longLabel: '繁忙工作中'
+    };
+  }
+  const avail = member?.kind === 'cli' ? member.availability : undefined;
+  if (avail?.state === 'unavailable') {
+    return {
+      kind: 'unavailable',
+      isBusy: false,
+      isUnavailable: true,
+      isDegraded: false,
+      dotClass: 'bg-slate-400',
+      pillClass: 'bg-slate-100 text-slate-600 ring-1 ring-slate-300/80',
+      shortLabel: '不可用',
+      longLabel: '模型不可用',
+      reason: avail.reason,
+      suggestedCliId: avail.suggestedCliId,
+      suggestedModel: avail.suggestedModel
+    };
+  }
+  if (avail?.state === 'degraded') {
+    return {
+      kind: 'degraded',
+      isBusy: false,
+      isUnavailable: false,
+      isDegraded: true,
+      dotClass: 'bg-amber-500',
+      pillClass: 'bg-amber-50 text-amber-700 ring-1 ring-amber-200/80',
+      shortLabel: avail.reasonCode === 'quota_exhausted' ? '限额' : '冷却',
+      longLabel: avail.reasonCode === 'quota_exhausted' ? '限额待恢复' : '引擎冷却中',
+      reason: avail.reason,
+      suggestedCliId: avail.suggestedCliId,
+      suggestedModel: avail.suggestedModel
+    };
+  }
+  return {
+    kind: 'idle',
+    isBusy: false,
+    isUnavailable: false,
+    isDegraded: false,
+    dotClass: 'bg-emerald-500',
+    pillClass: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/70',
+    shortLabel: '休闲',
+    longLabel: '休闲待命',
+    reason: member?.lastFailureNote
+  };
+}
+
 export const OrgMemberAvatar: React.FC<OrgMemberAvatarProps> = ({
   member,
   muse,
@@ -151,7 +233,6 @@ export const OrgMemberAvatar: React.FC<OrgMemberAvatarProps> = ({
   onClick
 }) => {
   const kind = member?.kind || 'cli';
-  const status = member?.status || 'idle';
   const cliInfo = member?.cliId ? clis.find((c) => c.id === member.cliId) : undefined;
   const [museImgBroken, setMuseImgBroken] = useState(false);
 
@@ -159,16 +240,19 @@ export const OrgMemberAvatar: React.FC<OrgMemberAvatarProps> = ({
     setMuseImgBroken(false);
   }, [muse?.avatarUrl, muse?.avatarKind]);
 
-  const isBusy = status === 'busy';
-  const dotColor =
-    isBusy
-      ? 'bg-red-500'
-      : status === 'error'
-        ? 'bg-rose-600'
-        : 'bg-emerald-500';
+  const visual = getMemberVisualState(member);
+  const dotColor = visual.dotClass;
 
   const tooltip = member
-    ? `${formatOrgMemberDisplay(member)}（${isBusy ? '🔴 繁忙中' : '🟢 休闲待命'}）· 双击查看任务工作流与角色设置`
+    ? `${formatOrgMemberDisplay(member)}（${
+        visual.isBusy
+          ? '🔴 繁忙工作中'
+          : visual.isUnavailable
+            ? `⚫ 不可用：${visual.reason || '需更换模型'}`
+            : visual.isDegraded
+              ? `🟠 ${visual.longLabel}：${visual.reason || ''}`
+              : '🟢 休闲待命'
+      }）· 双击查看任务工作流与角色设置`
     : undefined;
 
   return (
@@ -239,7 +323,7 @@ export const OrgMemberAvatar: React.FC<OrgMemberAvatarProps> = ({
 
       {showStatusDot && kind !== 'user' && (
         <span className={`absolute -bottom-0.5 -right-0.5 flex items-center justify-center ${DOT_CLS[size]}`}>
-          {isBusy && (
+          {visual.isBusy && (
             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-red-400 opacity-75" />
           )}
           <span className={`relative inline-flex h-full w-full rounded-full ring-2 ring-white ${dotColor}`} />

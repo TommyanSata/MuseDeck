@@ -31,6 +31,17 @@ app
     const cached = { role: 'muse', text: '正文中提到更多选项', actions: toolbar };
     assert.equal(cleanMuseReply(cached).actions, undefined);
     assert.equal(cleanMuseReply(cached).text, cached.text);
+    const cachedImgAction = cleanMuseReply({
+      role: 'muse',
+      text: '',
+      actions: [
+        { id: 'img-open', label: '打开生成的图片实验样本-五项结果一图', thumb: real.src },
+        { id: 'share', label: '共享页面' },
+        { id: 'opt-a', label: '方案 A', thumb: 'https://example.test/opt-a.png' },
+      ],
+    });
+    assert.deepEqual(cachedImgAction.images, [{ src: real.src, alt: '实验样本-五项结果一图' }]);
+    assert.deepEqual(cachedImgAction.actions?.map((a) => a.label), ['方案 A']);
     const legacy = cleanMuseReply({
       role: 'muse',
       text: '正文\n测试记录\nMD',
@@ -61,6 +72,28 @@ app
     const plain = (await read()).find((m) => m.text.includes('普通回复'));
     assert.equal(plain.text, '普通回复');
     assert.ok(!plain.actions?.length);
+    const tinySvg = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="160" height="100"><rect width="160" height="100" fill="#0ea5e9"/></svg>');
+    await run(
+      `flat.innerHTML=${JSON.stringify(`<button aria-label="打开生成的图片实验结果一图"><img src="${tinySvg}" style="width:160px;height:100px"></button><button aria-label="共享页面" style="width:32px;height:32px"></button>`)};true`
+    );
+    const genImgMsg = (await read()).find((m) => m.images?.some((im) => im.alt === '实验结果一图'));
+    assert.ok(genImgMsg, 'Generated image wrapped in open-image button should be extracted as image');
+    assert.equal(genImgMsg.text, '');
+    assert.ok(!genImgMsg.actions?.length, 'Open-image and share-page buttons must not leak into actions');
+    await run(
+      `flat.innerHTML=${JSON.stringify(`<button><img src="${tinySvg}" style="width:160px;height:100px"><span>打开生成的图片带可见标题</span></button><button aria-label="Open generated image chart-2"><img src="${tinySvg}#2" style="width:160px;height:100px"></button><button><img src="${tinySvg}#3" alt="无标签图" style="width:120px;height:120px"></button>`)};true`
+    );
+    const multiImgMsg = (await read()).find((m) => (m.images?.length || 0) === 3);
+    assert.ok(multiImgMsg, 'Multiple image-opener and unlabeled image buttons should all extract as images');
+    assert.equal(multiImgMsg.text, '');
+    assert.deepEqual(multiImgMsg.images.map((im) => im.alt), ['带可见标题', 'chart-2', '无标签图']);
+    assert.ok(!multiImgMsg.actions?.length);
+    await run(
+      `flat.innerHTML=${JSON.stringify(`<p>选一个头像</p><button><img src="${tinySvg}#a" style="width:96px;height:96px"><span>方案 A</span></button><button aria-label="查看图片">查看图片</button>`)};true`
+    );
+    const choiceImgMsg = (await read()).find((m) => m.text.includes('选一个头像'));
+    assert.ok(!choiceImgMsg.images?.length, 'Labeled option button and text-only view-image button must stay actions');
+    assert.deepEqual(choiceImgMsg.actions.map((a) => a.label), ['方案 A', '查看图片']);
     await run('flat.remove()');
     console.log(
       messages.map((m) => [
@@ -129,12 +162,14 @@ app
 import {createRoot} from 'react-dom/client';
 import {MuseChatView} from './src/components/MuseChatView';
 import {TextQuestions,prepareTurn} from './src/components/MuseReplyView';
+import {splitNext} from './src/components/ui/NextSteps';
+window.splitNext=splitNext;
 const root=createRoot(document.querySelector('#app'));
 window.testTurn=prepareTurn;
 window.render=(messages)=>{
  const list=async()=>[];
  window.captured=[];
- window.fmc={captureMuseMd:async x=>{window.captured.push(x.domId);return {ok:false}},captureMuseSpace:async x=>{window.captured.push(x.domId);return {ok:false}},listSpaces:list,listMdDocs:list,listPodcasts:list,getMuseActivity:async()=>null,onEvent:()=>()=>{},readMuseMessages:async()=>({messages}),hideEmbeddedViews:()=>{},museActions:async()=>({queue:[]}),clickMuseAction:async()=>({ok:false,message:'选项过期'})};
+ window.fmc={captureMuseMd:async x=>{window.captured.push(x.domId);return {ok:false}},captureMuseSpace:async x=>{window.captured.push(x.domId);return {ok:false}},listSpaces:list,listMdDocs:list,listPodcasts:list,getMuseActivity:async()=>window.trace,onEvent:(name,cb)=>{if(name==='muse:activity')window.act=cb;return ()=>{}},readMuseMessages:async()=>({messages}),hideEmbeddedViews:()=>{},museActions:async()=>({queue:[]}),clickMuseAction:async()=>({ok:false,message:'选项过期'})};
  root.render(<MuseChatView state={{muse:{},messages:[],projects:[],controlApi:{},settings:{}}} clis={[]} tunnelStatus={{}}/>)
 };
 window.choices=()=>root.render(<TextQuestions desktop questions={prepareTurn([{role:'muse',text:'可多选\\nA. 表格\\nB. 图片'}]).questions} send={s=>window.answer=s}/>);
@@ -170,6 +205,14 @@ window.choices=()=>root.render(<TextQuestions desktop questions={prepareTurn([{r
     }));
     sample.push(
       { role: 'muse', text: '缓存的普通回复', actions: toolbar },
+      {
+        role: 'muse',
+        text: '',
+        actions: [
+          { id: 'fmc-action-1-2-3', label: '打开生成的图片缓存图', thumb: tinySvg, kind: 'option' },
+          { id: 'fmc-action-1-2-4', label: '共享页面', kind: 'action' },
+        ],
+      },
       { role: 'muse', text: 'Rev #14 已更新' },
       { role: 'muse', text: '', mdCard: { id: 'after-system', title: '独立文档' } },
       { role: 'muse', text: '' },
@@ -183,7 +226,16 @@ window.choices=()=>root.render(<TextQuestions desktop questions={prepareTurn([{r
     await wait(1100);
     const body = await run('document.body.innerText');
     assert.ok(body.includes('缓存的普通回复'));
-    assert.doesNotMatch(body, /留下心情|更多选项/);
+    assert.doesNotMatch(body, /留下心情|更多选项|共享页面|打开生成的图片/);
+    await run(`document.querySelector('img[alt="缓存图"]').closest('button').click();true`);
+    await wait(150);
+    assert.ok(
+      await run(`Boolean(document.querySelector('[role="dialog"] img[alt="缓存图"]') && document.body.innerText.includes('保存图片'))`),
+      'Clicking extracted image should open fullscreen lightbox'
+    );
+    await run(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));true`);
+    await wait(100);
+    assert.ok(!(await run(`Boolean(document.querySelector('[role="dialog"] img[alt="缓存图"]'))`)), 'Escape should close lightbox');
     assert.ok(body.includes('在 Muse 网页中查看'));
     assert.equal(await run("document.querySelectorAll('[data-reply-attached]').length"), 4);
     assert.ok(await run("Array.from(document.querySelectorAll('button')).some(b=>b.innerText==='第七项')"));
@@ -261,6 +313,52 @@ window.choices=()=>root.render(<TextQuestions desktop questions={prepareTurn([{r
     );
     assert.ok(mixed.body[0].includes('A. 留下 B. 代码') && !mixed.body[0].includes('配色'));
     assert.equal((await parse('```js\nA. example B. sample')).questions.length, 0);
+    // Q6=A: system acknowledgement ('Rev #14 已更新') is hidden inline by default
+    assert.ok(!body.includes('Muse 已静默更新协议记忆'), 'System ack should be hidden inline by default');
+    // Q14=B: typing a project-creation sentence in MuseChatView goes straight to cloud Muse (no silent orgProposeTeam interception)
+    await run(`
+      window.task='';
+      window.sentCalls=[];
+      window.fmc.orgProposeTeam=async p=>{window.task=p.taskPrompt;return {state:{}}};
+      window.fmc.sendMuseChat=async (text,imgs,opts)=>{window.sentCalls.push({text,opts});return {ok:false,message:'mock'};};
+      const field=document.querySelector('textarea');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,'帮我新建一个项目群，调研焊接，每天下午两点发报告');
+      field.dispatchEvent(new Event('input',{bubbles:true}));
+    `);
+    await wait(100);
+    await run("document.querySelector('textarea').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))");
+    await wait(150);
+    assert.equal(await run('window.task'), '');
+    const sentCalls = await run('window.sentCalls');
+    assert.equal(sentCalls.length, 1);
+    assert.equal(sentCalls[0].text, '帮我新建一个项目群，调研焊接，每天下午两点发报告');
+    assert.equal(sentCalls[0].opts.threadId, 'main');
+    assert.equal(await run("localStorage.getItem('musedeck:muse-chat-draft')"), '帮我新建一个项目群，调研焊接，每天下午两点发报告');
+    const marker='<!--muse-next: ["检查改动","继续"]-->';
+    const parseNext=text=>run('window.splitNext('+JSON.stringify(text)+')');
+    assert.deepEqual(await parseNext('正文'+marker),{body:'正文',suggestions:['检查改动','继续']});
+    for(const prefix of ['```js\n','~~~~\n','````md\n```\n']) assert.equal((await parseNext(prefix+marker)).body,prefix+marker);
+    await run(`window.trace={runId:'queue-test',threadId:'main',active:true,steps:[{id:'1',label:'测试忙碌'}],startedAt:new Date().toISOString()};
+      window.act(window.trace);
+      window.sentCalls=[];
+      window.fmc.sendMuseChat=async text=>{window.sentCalls.push(text);return {ok:true}}; true;
+    `);
+    await wait(100);
+    for(const text of ['消息甲','消息乙']){
+      await run(`(() => {
+        const field=document.querySelector('textarea');
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,${JSON.stringify(text)});
+        field.dispatchEvent(new Event('input',{bubbles:true}));
+      })()`);
+      await wait(80);
+      await run("document.querySelector('textarea').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))");
+      await wait(80);
+    }
+    assert.equal(await run("document.querySelectorAll('.composer-queue > div').length"),2);
+    assert.deepEqual(await run('window.sentCalls'),[]);
+    await run('window.trace.active=false;window.act({...window.trace})');
+    await wait(1800);
+    assert.deepEqual(await run('window.sentCalls'),['消息甲','消息乙']);
     await run('choices()');
     await wait(100);
     await run("document.querySelectorAll('input[type=checkbox]').forEach(b=>b.click())");

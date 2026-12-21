@@ -1,6 +1,7 @@
 import { DepartmentTree } from '../components/DepartmentModal';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUp,
   AtSign,
   Building2,
   Check,
@@ -9,10 +10,12 @@ import {
   Copy,
   FileText,
   FolderPlus,
+  Link2,
   Loader2,
   MoreHorizontal,
   Play,
   PlusCircle,
+  RefreshCw,
   Reply,
   Search,
   Settings2,
@@ -22,7 +25,9 @@ import {
 } from 'lucide-react';
 import {
   AggregatedMessage,
+  MuseChatMessage,
   MuseConfig,
+  MuseThreadBinding,
   OrgChatGroup,
   OrgChatMessage,
   OrgDecisionMode,
@@ -33,10 +38,17 @@ import {
   OrgSharedFile
 } from '../types';
 import { OrgGroupMosaicAvatar, OrgMemberAvatar } from '../components/OrgAvatar';
+import { ActiveSteerBar, PendingInteractionCards } from '../components/LiveTaskControlBar';
 import { formatShortResetCountdown } from '../components/QuotaMeterPills';
 import { MobileGroupInfoSheet } from './MobileGroupInfoSheet';
 import { MobileMemberSheet } from './MobileMemberSheet';
 import { MobileRosterCard } from './MobileRosterCard';
+import { ChatRichBody, ReplyControls, prepareTurn } from '../components/MuseReplyView';
+import {
+  classifyMuseSystemMessage,
+  getProjectMuseThreadId,
+  MAIN_MUSE_THREAD_ID
+} from '../../electron/museReply';
 import { MobileApiFetchFn, MobileCliOption, MobileOrgPatch } from './types';
 
 export interface MobileOrgExternalActions {
@@ -51,11 +63,29 @@ interface MobileOrgViewProps {
   orgMessages: OrgChatMessage[];
   orgSharedFiles: OrgSharedFile[];
   orgPendingQuotaResumes?: OrgPendingQuotaResume[];
+  orgTickets?: import('../types').DispatchTicketRecord[];
+  engineHealth?: import('../types').EngineHealthItem[];
+  orgSchedules?: import('../types').ScheduledJobRecord[];
+  orgTopicsByGroup?: Record<string, import('../types').GroupTopicRecord[]>;
+  orgDiscussionSettingsByGroup?: Record<string, import('../types').GroupDiscussionSettings>;
+  orgActiveDiscussionsByGroup?: Record<string, import('../types').DiscussionRunRecord | null>;
+  activeTasks?: import('../types').ActiveStreamingTaskItem[];
+  pendingInteractions?: import('../types').PendingInteractionItem[];
+  orgTeamworkWorkflowsByGroup?: Record<string, import('../types').TeamworkWorkflowRecord[]>;
+  orgTeamworkRunsByGroup?: Record<string, import('../types').TeamworkRunRecord[]>;
   orgDecisionMode: OrgDecisionMode;
+  globalWorkflowPolicy?: MobileOrgPatch['globalWorkflowPolicy'];
   recentCliMessages: AggregatedMessage[];
   availableClis: MobileCliOption[];
   museAvatarUrl?: string;
   museAvatarKind?: 'image' | 'video';
+  museThreads?: Record<string, MuseThreadBinding>;
+  threadMessagesById?: Record<string, MuseChatMessage[]>;
+  showSystemMessagesInChat?: boolean;
+  resolveMediaUrl?: (raw: string) => string;
+  onPreviewPhoto?: (src: string) => void;
+  onThreadMessagesUpdate?: (threadId: string, msgs: MuseChatMessage[]) => void;
+  onOpenMainChat?: () => void;
   selectedGroupId: string;
   onSelectGroupId: (gid: string) => void;
   apiFetch: MobileApiFetchFn;
@@ -111,11 +141,29 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
   orgMessages,
   orgSharedFiles,
   orgPendingQuotaResumes = [],
+  orgTickets = [],
+  engineHealth = [],
+  orgSchedules = [],
+  orgTopicsByGroup = {},
+  orgDiscussionSettingsByGroup = {},
+  orgActiveDiscussionsByGroup = {},
+  activeTasks = [],
+  pendingInteractions = [],
+  orgTeamworkWorkflowsByGroup = {},
+  orgTeamworkRunsByGroup = {},
   orgDecisionMode,
+  globalWorkflowPolicy,
   recentCliMessages,
   availableClis,
   museAvatarUrl,
   museAvatarKind,
+  museThreads = {},
+  threadMessagesById = {},
+  showSystemMessagesInChat = false,
+  resolveMediaUrl = (s) => s,
+  onPreviewPhoto,
+  onThreadMessagesUpdate,
+  onOpenMainChat,
   selectedGroupId,
   onSelectGroupId,
   apiFetch,
@@ -149,7 +197,18 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
   const [showNewGroup, setShowNewGroup] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
   const [newGroupDesc, setNewGroupDesc] = useState('');
+  const [newGroupMuseThread, setNewGroupMuseThread] = useState(true);
+  const [newGroupMuseKickoff, setNewGroupMuseKickoff] = useState(true);
   const [creatingGroup, setCreatingGroup] = useState(false);
+
+  // Per-project dual view: 'muse' (1v1 Side Chat) vs 'group' (team chat)
+  const [projectView, setProjectView] = useState<'muse' | 'group'>('group');
+  const [museLoading, setMuseLoading] = useState(false);
+  const [museDraft, setMuseDraft] = useState('');
+  const [museSending, setMuseSending] = useState(false);
+  const [museBindUrl, setMuseBindUrl] = useState('');
+  const [museThreadBusy, setMuseThreadBusy] = useState('');
+  const [museKickoffOpt, setMuseKickoffOpt] = useState(true);
 
   // Create Department Modal
   const [showNewDept, setShowNewDept] = useState(false);
@@ -266,12 +325,8 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
     };
 
     const projs = orgGroups
-      .filter((g) => g.kind === 'project' && matches(g))
-      .sort((a, b) => {
-        if (a.projectId === 'proj-default') return -1;
-        if (b.projectId === 'proj-default') return 1;
-        return new Date(b.lastMessageAt || b.updatedAt).getTime() - new Date(a.lastMessageAt || a.updatedAt).getTime();
-      });
+      .filter((g) => g.kind === 'project' && g.projectId !== 'proj-default' && g.id !== 'ogrp-proj-default' && matches(g))
+      .sort((a, b) => new Date(b.lastMessageAt || b.updatedAt).getTime() - new Date(a.lastMessageAt || a.updatedAt).getTime());
     const depts = orgGroups
       .filter((g) => g.kind === 'department' && matches(g))
       .sort((a, b) => new Date(b.lastMessageAt || b.updatedAt).getTime() - new Date(a.lastMessageAt || a.updatedAt).getTime());
@@ -317,6 +372,52 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
     return orgMembers.find((m) => m.id === inspectMember.id) || inspectMember;
   }, [inspectMember, orgMembers]);
 
+  const resolveSmartMobileView = (grp: OrgChatGroup): 'muse' | 'group' => {
+    if (grp.kind !== 'project') return 'group';
+    if (grp.lastActiveView === 'muse' || grp.lastActiveView === 'group') return grp.lastActiveView;
+    const members = grp.memberIds
+      .map((id) => orgMembers.find((m) => m.id === id))
+      .filter((m): m is OrgMember => Boolean(m));
+    const cliMembers = members.filter((m) => m.kind === 'cli');
+    const busyCount = cliMembers.filter((m) => m.status === 'busy').length;
+    const unread =
+      grp.id !== 'ogrp-proj-default'
+        ? museThreads[getProjectMuseThreadId(grp.id)]?.unreadCount || 0
+        : 0;
+    if (cliMembers.length === 0 || (unread > 0 && busyCount === 0)) return 'muse';
+    return 'group';
+  };
+
+  const loadActiveMuseThread = async (tid: string, fresh = false) => {
+    setMuseLoading(true);
+    try {
+      const r = await apiFetch<{ messages?: MuseChatMessage[] }>(
+        `/api/mobile/muse/thread?threadId=${encodeURIComponent(tid)}${fresh ? '&fresh=1' : ''}`
+      );
+      if (r.ok && Array.isArray(r.messages)) {
+        onThreadMessagesUpdate?.(tid, r.messages);
+      }
+    } finally {
+      setMuseLoading(false);
+    }
+  };
+
+  const handleSwitchMobileView = (next: 'muse' | 'group') => {
+    setProjectView(next);
+    if (!activeGroup || activeGroup.kind !== 'project') return;
+    void apiFetch('/api/mobile/org/groups/last-view', {
+      method: 'POST',
+      body: JSON.stringify({ groupId: activeGroup.id, view: next })
+    });
+    if (next === 'muse') {
+      const tid = getProjectMuseThreadId(activeGroup.id);
+      const isNonDef = activeGroup.id !== 'ogrp-proj-default';
+      if (!isNonDef || museThreads[tid]?.status === 'bound') {
+        void loadActiveMuseThread(tid, false);
+      }
+    }
+  };
+
   const handleOpenGroup = (grp: OrgChatGroup) => {
     onSelectGroupId(grp.id);
     setMobileShowDetail(true);
@@ -325,6 +426,15 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
     setShowMentionBar(false);
     setReplyingMsg(null);
     setActiveBubbleMenuId('');
+    const nextView = resolveSmartMobileView(grp);
+    setProjectView(nextView);
+    if (grp.kind === 'project' && nextView === 'muse') {
+      const tid = getProjectMuseThreadId(grp.id);
+      const isNonDef = grp.id !== 'ogrp-proj-default';
+      if (!isNonDef || museThreads[tid]?.status === 'bound') {
+        void loadActiveMuseThread(tid, false);
+      }
+    }
   };
 
   const handleSendGroupMsg = async (e?: React.FormEvent) => {
@@ -363,13 +473,20 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
     try {
       const res = await apiFetch<MobileOrgPatch & { group?: OrgChatGroup }>('/api/mobile/org/groups/create', {
         method: 'POST',
-        body: JSON.stringify({ name: newGroupName.trim(), description: newGroupDesc.trim() })
+        body: JSON.stringify({
+          name: newGroupName.trim(),
+          description: newGroupDesc.trim(),
+          enableMuseThread: newGroupMuseThread,
+          includeMuseKickoff: newGroupMuseKickoff
+        })
       });
       if (res.ok) {
         onOrgPatch(res);
         setShowNewGroup(false);
         setNewGroupName('');
         setNewGroupDesc('');
+        setNewGroupMuseThread(true);
+        setNewGroupMuseKickoff(true);
         if (res.group) handleOpenGroup(res.group);
         showToast('项目群已创建');
       } else {
@@ -466,11 +583,15 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
           <div className="overflow-hidden rounded-[6px] bg-[#E5E5E5] p-0.5">
             <OrgGroupMosaicAvatar members={members} muse={museConfig} size="md" />
           </div>
-          {busyCount > 0 && (
+          {busyCount > 0 ? (
             <span className="absolute -right-1.5 -top-1.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#FA5151] px-1 text-[10px] font-bold leading-none text-white ring-2 ring-white tabular-nums">
               {busyCount}
             </span>
-          )}
+          ) : grp.kind === 'project' && !isHq && (museThreads[getProjectMuseThreadId(grp.id)]?.unreadCount || 0) > 0 ? (
+            <span className="absolute -right-1.5 -top-1.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-indigo-600 px-1 text-[10px] font-bold leading-none text-white ring-2 ring-white tabular-nums">
+              {museThreads[getProjectMuseThreadId(grp.id)]?.unreadCount}
+            </span>
+          ) : null}
         </div>
 
         {/* Title + Preview */}
@@ -656,15 +777,36 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
               </button>
 
               <div className="min-w-0 flex-1 text-center lg:pl-2 lg:text-left">
-                <div className="truncate text-[16.5px] font-semibold leading-tight text-[#191919]">
+                <div className="truncate text-[15.5px] font-semibold leading-tight text-[#191919]">
                   {activeGroup.name}
                   {activeGroup.kind !== 'member_dm' ? ` (${activeGroupMembers.length})` : ''}
                 </div>
-                {activeBusyCount > 0 && (
+                {activeGroup.kind === 'project' ? (
+                  <div className="mt-1 inline-flex items-center rounded-lg border border-[#DCDCDC] bg-white p-0.5 text-[11px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchMobileView('muse')}
+                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-0.5 ${
+                        projectView === 'muse' ? 'bg-indigo-600 text-white' : 'text-[#52525b]'
+                      }`}
+                    >
+                      <Sparkles className="h-3 w-3" /> 与 Muse
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchMobileView('group')}
+                      className={`inline-flex items-center gap-1 rounded-md px-2.5 py-0.5 ${
+                        projectView === 'group' ? 'bg-indigo-600 text-white' : 'text-[#52525b]'
+                      }`}
+                    >
+                      <Users className="h-3 w-3" /> 群聊
+                    </button>
+                  </div>
+                ) : activeBusyCount > 0 ? (
                   <div className="mt-0.5 truncate text-[11px] font-medium text-indigo-600">
                     {activeBusyCount} 位 CLI 成员正在执行中...
                   </div>
-                )}
+                ) : null}
               </div>
 
               <button
@@ -678,6 +820,256 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
               </button>
             </div>
 
+            {/* Project-scoped 1v1 Muse Side Chat view (Q2=B) */}
+            {activeGroup.kind === 'project' && projectView === 'muse' ? (() => {
+              const tid = getProjectMuseThreadId(activeGroup.id);
+              const isNonDef = activeGroup.id !== 'ogrp-proj-default';
+              const binding = museThreads[tid];
+              const isUnbound = isNonDef && binding?.status !== 'bound';
+              const rawMsgs = threadMessagesById[tid] || [];
+              const threadTurn = prepareTurn(rawMsgs);
+              return (
+                <>
+                  <div className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-3 py-3 space-y-3">
+                    {isUnbound ? (
+                      <div className="mx-auto mt-8 max-w-sm space-y-3 rounded-2xl border border-[#e4e4e7] bg-white p-5 text-center">
+                        <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+                          {binding?.status === 'creating' || museThreadBusy === 'create' ? (
+                            <Loader2 className="h-5 w-5 animate-spin" />
+                          ) : (
+                            <Sparkles className="h-5 w-5" />
+                          )}
+                        </div>
+                        <div className="text-[15px] font-semibold text-[#111827]">
+                          开启《{activeGroup.name}》独立 Muse 对话
+                        </div>
+                        <p className="text-[12px] leading-relaxed text-[#64748b]">
+                          与主对话及其他项目完全隔离；在桌面端还可一键「绑定当前网页对话」。
+                        </p>
+                        {binding?.lastError && (
+                          <div className="rounded-lg bg-amber-50 px-3 py-2 text-left text-[11.5px] text-amber-900">
+                            上次失败：{binding.lastError}
+                          </div>
+                        )}
+                        <label className="flex items-center justify-center gap-2 text-[11.5px] text-[#52525b]">
+                          <input
+                            type="checkbox"
+                            checked={museKickoffOpt}
+                            onChange={(e) => setMuseKickoffOpt(e.target.checked)}
+                          />
+                          首次同步附带项目交接开场白
+                        </label>
+                        <button
+                          type="button"
+                          disabled={Boolean(museThreadBusy) || binding?.status === 'creating'}
+                          onClick={async () => {
+                            setMuseThreadBusy('create');
+                            try {
+                              const r = await apiFetch<MobileOrgPatch & { message?: string }>(
+                                '/api/mobile/muse/threads/create',
+                                {
+                                  method: 'POST',
+                                  body: JSON.stringify({
+                                    kind: 'project',
+                                    groupId: activeGroup.id,
+                                    includeKickoff: museKickoffOpt
+                                  })
+                                }
+                              );
+                              onOrgPatch(r);
+                              showToast(r.message || (r.ok ? '已创建独立支线' : '创建失败'));
+                              if (r.ok) void loadActiveMuseThread(tid, true);
+                            } finally {
+                              setMuseThreadBusy('');
+                            }
+                          }}
+                          className="w-full rounded-xl bg-indigo-600 py-2.5 text-[13.5px] font-semibold text-white active:bg-indigo-700 disabled:opacity-50"
+                        >
+                          {binding?.status === 'creating' ? '创建中…' : '一键开启独立 Muse 对话'}
+                        </button>
+                        <form
+                          className="flex gap-1.5"
+                          onSubmit={async (e) => {
+                            e.preventDefault();
+                            if (!museBindUrl.trim() || museThreadBusy) return;
+                            setMuseThreadBusy('bind');
+                            try {
+                              const r = await apiFetch<MobileOrgPatch & { message?: string }>(
+                                '/api/mobile/muse/threads/bind',
+                                {
+                                  method: 'POST',
+                                  body: JSON.stringify({
+                                    kind: 'project',
+                                    groupId: activeGroup.id,
+                                    url: museBindUrl.trim()
+                                  })
+                                }
+                              );
+                              onOrgPatch(r);
+                              showToast(r.message || (r.ok ? '绑定成功' : '绑定失败'));
+                              if (r.ok) {
+                                setMuseBindUrl('');
+                                void loadActiveMuseThread(tid, true);
+                              }
+                            } finally {
+                              setMuseThreadBusy('');
+                            }
+                          }}
+                        >
+                          <input
+                            value={museBindUrl}
+                            onChange={(e) => setMuseBindUrl(e.target.value)}
+                            placeholder="粘贴 muse.ai/thread/... 链接"
+                            className="min-w-0 flex-1 rounded-lg border border-[#e4e4e7] px-2.5 py-2 font-mono text-[11.5px] outline-none focus:border-indigo-600"
+                          />
+                          <button
+                            type="submit"
+                            disabled={Boolean(museThreadBusy) || !museBindUrl.trim()}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#e4e4e7] px-3 py-2 text-[12px] font-medium text-[#18181b] disabled:opacity-50"
+                          >
+                            <Link2 className="h-3.5 w-3.5" /> 绑定
+                          </button>
+                        </form>
+                        {onOpenMainChat && (
+                          <button
+                            type="button"
+                            onClick={onOpenMainChat}
+                            className="text-[12px] text-[#64748b] underline underline-offset-2"
+                          >
+                            前往总台主对话
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <>
+                        <div className="flex items-center justify-between text-[11px] text-[#64748b]">
+                          <span>
+                            {tid === MAIN_MUSE_THREAD_ID ? '默认总控台（共用主对话）' : '本项目独立 Muse 支线'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void loadActiveMuseThread(tid, true)}
+                            className="inline-flex items-center gap-1 rounded-md bg-white px-2 py-0.5 text-[#3f3f46] ring-1 ring-[#e4e4e7]"
+                          >
+                            <RefreshCw className={`h-3 w-3 ${museLoading ? 'animate-spin' : ''}`} /> 刷新
+                          </button>
+                        </div>
+                        {threadTurn.messages.length === 0 ? (
+                          <div className="mt-10 text-center text-[13px] text-[#888888]">
+                            {museLoading ? '正在同步对话…' : '暂无消息，发一句开始和本项目 Muse 沟通'}
+                          </div>
+                        ) : (
+                          threadTurn.messages.map((m, idx) => {
+                            const isUser = m.role === 'user';
+                            const hasMedia = Boolean(m.images?.length || m.actions?.length || m.spaceCard || m.mdCard || m.podcastCard);
+                            const sys = classifyMuseSystemMessage({ role: m.role, text: m.text, hasMediaOrActions: hasMedia });
+                            if (sys && !showSystemMessagesInChat) return null;
+                            if (sys) {
+                              return (
+                                <div key={idx} className="text-center text-[11px] text-[#7f7f7f]">
+                                  <span className="rounded-full bg-black/[0.05] px-2.5 py-0.5">{sys.label}</span>
+                                </div>
+                              );
+                            }
+                            const bodyText = isUser ? m.text : threadTurn.body[idx];
+                            if (!bodyText && !hasMedia) return null;
+                            return (
+                              <div key={idx} className={`flex ${isUser ? 'justify-end' : 'justify-start'}`}>
+                                <div
+                                  className={`max-w-[85%] rounded-2xl px-3.5 py-2.5 text-[14px] leading-relaxed ${
+                                    isUser ? 'bg-[#dedfff] text-[#111827]' : 'bg-white text-[#111827] ring-1 ring-black/[0.05]'
+                                  }`}
+                                >
+                                  {bodyText && <ChatRichBody text={bodyText} />}
+                                  {m.images?.length ? (
+                                    <div className="mt-2 grid gap-1.5">
+                                      {m.images.map((im, ii) => (
+                                        <img
+                                          key={ii}
+                                          src={resolveMediaUrl(im.src)}
+                                          alt={im.alt || 'Muse image'}
+                                          onClick={() => onPreviewPhoto?.(resolveMediaUrl(im.src))}
+                                          className="max-h-56 w-full cursor-zoom-in rounded-xl object-contain"
+                                        />
+                                      ))}
+                                    </div>
+                                  ) : null}
+                                  {!isUser && m.actions?.length ? (
+                                    <ReplyControls
+                                      actions={m.actions}
+                                      media={resolveMediaUrl}
+                                      onPreviewImage={(im) => onPreviewPhoto?.(im.src)}
+                                      click={async (id) => {
+                                        const r = await apiFetch<{ ok: boolean; message?: string }>(
+                                          '/api/mobile/chat/action',
+                                          { method: 'POST', body: JSON.stringify({ actionId: id, threadId: tid }) }
+                                        );
+                                        void loadActiveMuseThread(tid, true);
+                                        return r;
+                                      }}
+                                      send={async (text) => {
+                                        await apiFetch('/api/mobile/chat/send', {
+                                          method: 'POST',
+                                          body: JSON.stringify({ text, threadId: tid })
+                                        });
+                                        void loadActiveMuseThread(tid, true);
+                                      }}
+                                    />
+                                  ) : null}
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </>
+                    )}
+                  </div>
+                  {!isUnbound && (
+                    <form
+                      onSubmit={async (e) => {
+                        e.preventDefault();
+                        const text = museDraft.trim();
+                        if (!text || museSending) return;
+                        setMuseSending(true);
+                        try {
+                          const r = await apiFetch<{ ok?: boolean; message?: string; error?: string }>(
+                            '/api/mobile/chat/send',
+                            { method: 'POST', body: JSON.stringify({ text, threadId: tid }) }
+                          );
+                          if (r.ok) {
+                            setMuseDraft('');
+                            onThreadMessagesUpdate?.(tid, [...rawMsgs, { role: 'user', text }]);
+                            void loadActiveMuseThread(tid, true);
+                          } else {
+                            showToast(r.message || r.error || '发送失败');
+                          }
+                        } finally {
+                          setMuseSending(false);
+                        }
+                      }}
+                      className="flex shrink-0 items-center gap-2 border-t border-[#E5E5E5] bg-[#F7F7F7] px-3 py-2"
+                      style={{ paddingBottom: 'max(8px, env(safe-area-inset-bottom))' }}
+                    >
+                      <input
+                        value={museDraft}
+                        onChange={(e) => setMuseDraft(e.target.value)}
+                        placeholder={`给《${activeGroup.name}》Muse 发消息…`}
+                        className="min-w-0 flex-1 rounded-xl border border-[#e4e4e7] bg-white px-3 py-2 text-[14px] outline-none focus:border-indigo-600"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!museDraft.trim() || museSending}
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-indigo-600 text-white disabled:opacity-40"
+                        aria-label="发送给项目 Muse"
+                      >
+                        {museSending ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4 w-4" />}
+                      </button>
+                    </form>
+                  )}
+                </>
+              );
+            })() : (
+            <>
             {/* Optional Compact Member Quick-Access Strip (toggled from '•••' Chat Info) */}
             {showMemberStrip && activeGroupMembers.filter((m) => m.kind === 'cli').length > 0 && (
               <div className="w-full min-w-0 shrink-0 overflow-x-auto overscroll-x-contain touch-pan-x border-b border-[#E2E2E2] bg-[#F7F7F7] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
@@ -933,6 +1325,72 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
               <div ref={msgEndRef} />
             </div>
 
+            {/* Phase 3: Native Approvals / Questions & Mid-Turn Steer Bar */}
+            {activeGroup && (
+              <>
+                <PendingInteractionCards
+                  compact
+                  interactions={pendingInteractions.filter(
+                    (i) => !i.groupId || i.groupId === activeGroup.id
+                  )}
+                  onRespond={async (interactionId, resolution) => {
+                    const res = await apiFetch<MobileOrgPatch>('/api/mobile/org/interaction/respond', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({ interactionId, ...resolution })
+                    });
+                    if (res.ok) {
+                      onOrgPatch(res);
+                      showToast(resolution.behavior === 'allow' ? '已确认提交给 CLI' : '已拒绝执行');
+                    } else {
+                      showToast(res.error || '提交失败');
+                    }
+                    return res;
+                  }}
+                />
+                <ActiveSteerBar
+                  compact
+                  tasks={activeTasks.filter((t) => !t.groupId || t.groupId === activeGroup.id)}
+                  onSteer={async (taskId, text) => {
+                    const res = await apiFetch<MobileOrgPatch & import('../types').SteerTurnResponse>(
+                      '/api/mobile/org/steer',
+                      {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                          groupId: activeGroup.id,
+                          taskId,
+                          text
+                        })
+                      }
+                    );
+                    if (res.ok) {
+                      onOrgPatch(res);
+                      showToast('🧭 途中纠偏已注入当前轮次');
+                    } else {
+                      showToast(res.reason || res.error || '无法注入纠偏');
+                    }
+                    return {
+                      ok: Boolean(res.ok),
+                      outcome: res.outcome || (res.ok ? 'accepted' : 'rejected'),
+                      protocol: res.protocol,
+                      reason: res.reason || res.error,
+                      steerId: res.steerId
+                    };
+                  }}
+                  onCancelTask={async (taskId) => {
+                    const res = await apiFetch<MobileOrgPatch>(`/api/mobile/tasks/${encodeURIComponent(taskId)}/cancel`, {
+                      method: 'POST'
+                    });
+                    if (res.ok) {
+                      onOrgPatch(res);
+                      showToast('已中止该任务');
+                    }
+                  }}
+                />
+              </>
+            )}
+
             {/* @Mention Quick Picker Strip */}
             {showMentionBar && (
               <div className="w-full min-w-0 shrink-0 overflow-x-auto overscroll-x-contain touch-pan-x border-t border-[#E2E2E2] bg-[#F7F7F7] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
@@ -1159,6 +1617,8 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
                 </button>
               </div>
             )}
+            </>
+            )}
           </>
         )}
       </div>
@@ -1173,6 +1633,15 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
           sharedFiles={activeFiles}
           availableClis={availableClis}
           orgDecisionMode={orgDecisionMode}
+          orgTickets={orgTickets}
+          engineHealth={engineHealth}
+          orgSchedules={orgSchedules}
+          discussionSettings={orgDiscussionSettingsByGroup[activeGroup.id]}
+          activeDiscussion={orgActiveDiscussionsByGroup[activeGroup.id] || null}
+          topics={orgTopicsByGroup[activeGroup.id] || []}
+          teamworkWorkflows={orgTeamworkWorkflowsByGroup[activeGroup.id] || []}
+          teamworkRuns={orgTeamworkRunsByGroup[activeGroup.id] || []}
+          globalWorkflowPolicy={globalWorkflowPolicy}
           muse={museConfig}
           showMemberStrip={showMemberStrip}
           onToggleMemberStrip={setShowMemberStrip}
@@ -1284,6 +1753,29 @@ export const MobileOrgView: React.FC<MobileOrgViewProps> = ({
               placeholder="项目简介（可选）"
               className="w-full rounded-[6px] border border-[#E5E5E5] bg-[#F7F7F7] px-3 py-2.5 text-[13.5px] text-[#191919] outline-none focus:border-indigo-600 focus:bg-white"
             />
+            <div className="space-y-1.5 rounded-lg border border-[#E5E5E5] bg-[#FAFAFA] p-2.5 text-[12px]">
+              <label className="flex items-start gap-2 text-[#191919]">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={newGroupMuseThread}
+                  onChange={(e) => setNewGroupMuseThread(e.target.checked)}
+                />
+                <span>
+                  <b>开启独立 Muse 支线对话</b>（推荐，上下文隔离）
+                </span>
+              </label>
+              {newGroupMuseThread && (
+                <label className="ml-5 flex items-center gap-2 text-[11.5px] text-[#666666]">
+                  <input
+                    type="checkbox"
+                    checked={newGroupMuseKickoff}
+                    onChange={(e) => setNewGroupMuseKickoff(e.target.checked)}
+                  />
+                  首次同步附带项目交接开场白
+                </label>
+              )}
+            </div>
             <button
               type="submit"
               disabled={!newGroupName.trim() || creatingGroup}

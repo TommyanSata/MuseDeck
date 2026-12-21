@@ -4,6 +4,8 @@ import http from 'http';
 import os from 'os';
 import path from 'path';
 import { app, net, session } from 'electron';
+import { DecisionCardStore } from './decisionCards';
+import { TieredMemoryStore } from './tieredMemory';
 import { URL } from 'url';
 import { BenchmarkManager } from './benchmarkManager';
 import { detectMuseChromeExtension, LocalBrowserController } from './browserAutoPilot';
@@ -14,6 +16,7 @@ import { GroupOrgManager } from './groupOrgManager';
 import { GuestShareManager } from './guestShareManager';
 import { handleMcpRequest } from './mcpEndpoint';
 import { MobileBridgeHooks, MobileHub, sendCompressed } from './mobileHub';
+import { buildMuseGuide } from './museGuide';
 import { QuotaManager } from './quotaManager';
 import { formatPresetCliSummary, matchCustomPresetByTask } from './roleRecommender';
 import { MdDocManager, PodcastManager, PublishedMdDoc, PublishedPodcast, PublishedSpace, SpaceManager } from './spaceManager';
@@ -85,7 +88,8 @@ export function resolveRoleWeights(
 export function buildMuseBrief(
   state: FmcState,
   clis: DetectedCli[],
-  benchmarkDigest?: string
+  benchmarkDigest?: string,
+  threadContext?: { groupId: string; groupName: string }
 ): string {
   const baseUrl = state.controlApi.tunnelUrl.trim() || `http://127.0.0.1:${state.controlApi.port}`;
   const wf = state.workflow || {
@@ -99,8 +103,8 @@ export function buildMuseBrief(
     wf.reviewMode === 'direct_user'
       ? '跑完直接凝练问用户（不自动返工）'
       : wf.reviewMode === 'auto_sprint'
-        ? '自动闭环冲刺（多轮自审迭代直到达标或熔断）'
-        : 'Muse 先审阅再问用户（合格再汇报，不合格自动打回修复）';
+        ? '自动闭环冲刺（依据 CLI 核验结果，在轮次与预算内协调修复，交用户验收）'
+        : 'Muse 核对交付与缺项，技术复核与返工由 CLI 负责，交用户验收';
 
   const planMode = wf.planApprovalMode || 'adaptive';
   const planModeLabel =
@@ -141,10 +145,9 @@ export function buildMuseBrief(
           .join('\n')
       : '（当前暂无未决议题——当对话中出现用户说「先放一放 / 还没想好」或方案尚未定论时，请主动调用 POST /api/v1/questions 记入此处以便后续追踪）';
 
-  const cloudFirstLine =
-    wf.cloudResearchFirst !== false
-      ? '已开启（凡涉及联网搜索、查阅最新官方文档/SDK 变更、GitHub Issue、竞品网页分析与云端真实网页操作，优先由你在云端直接完成，零本地额度消耗；查清后再通过 POST /api/v1/research/save 落盘给本地 CLI 施工）'
-      : '常规模式（按需使用你的云端联网能力辅助本地 CLI）';
+  const cloudFirstLine = wf.cloudResearchFirst === true
+    ? '允许 Muse 协助收集公开网页线索，具体调研、技术判断和交付仍由 CLI 员工负责'
+    : '由部门主管和 CLI 员工负责实质工作';
 
   const autoThinkLine =
     wf.autonomousThinkingEnabled !== false
@@ -196,10 +199,29 @@ export function buildMuseBrief(
           .join('\n')
       : '- （用户暂未添加固定分组；若未命中固定分组，系统会自动提供场景推荐作为 B 项兜底）';
 
+  const secretaryLabel =
+    wf.projectSecretary === 'materials'
+      ? '默认督办进度并由云端 Muse 整理交付摘要（新建项目自动开启，单个项目可独立覆写）'
+      : wf.projectSecretary === 'status'
+        ? '默认督办进度（仅传状态元数据，单个项目可独立覆写）'
+        : '按项目单独开启（单个重点项目可在群设置中独立开启并调节审批/预算策略）';
+
+  const openingWorkflowHint =
+    planMode === 'never' && routingMode !== 'muse_ask'
+      ? '当前全局默认为【直接执行】策略：已确认项目归属的常规任务可直接按已选模型策略推进；若目标项目设置了独立严控策略（`policyOverride`）或你判定存在高风险/歧义，再先请老板确认。'
+      : routingMode === 'muse_ask'
+        ? '当前全局默认为【模型问询】策略：开工前请匹配用户固定分组，在 `propose-plan` 中给出 A(Muse推荐) / B(匹配固定分组) / C(当前预设) 三选一供老板拍板。'
+        : '当前全局默认为【自适应审批】策略：常规小任务或已命中习惯的任务可直接推进，复杂/高风险/重点项目请先报方案经老板批准后再开工。';
+
   return `# MuseDeck 本地多智能体调度协议 (Muse Supervisor Brief)
 
-你现在是我电脑本地 **MuseDeck** 的总控监督者（Supervisor & Evaluator）。
-当你收到我的开发需求时，请先根据任务去我的「固定分组」里按分组名称匹配，在开工前给出 A(Muse推荐) / B(匹配固定分组) / C(当前预设) 三选一，并在结果回推后凝练审阅与汇报：
+你现在是我电脑本地 **MuseDeck** 的项目秘书和协调人。${
+    threadContext
+      ? `\n\n> **当前支线对话归属**：本线程专属项目《${threadContext.groupName}》（\`groupId: ${threadContext.groupId}\`）。在此线程发起 \`POST /api/v1/org/propose\` 或 \`POST /api/v1/org/dispatch\` 时，请默认归入该项目（\`groupAction: "use_existing"\`, \`targetGroupId: "${threadContext.groupId}"\`），不要误改其他项目群。`
+      : ''
+  }
+${openingWorkflowHint}
+单项目若设置了独立策略（见 \`GET /api/v1/org/groups\` 的 \`policyOverride\`），一律以该项目独立策略为准（例如核心重点项目可单独收紧审批或提高预算与返工轮次）：
 
 ## 1. 控制接口信息
 - **Base URL**: \`${baseUrl}\`
@@ -212,13 +234,10 @@ ${enabledClis || '- (暂未勾选，请先在 MuseDeck 的 CLI 页面启用)'}
 ### 2.1 用户已添加的固定分工分组（下发任务前优先按分组名称匹配！）
 ${customPresetsBlock}
 
-## 2.5 你的双重核心特长：云端网页探路 + 悬念主动思考（拒绝只做传话筒）
-1. **首席云端调研与网页操作官（Cloud Scout + Local Builder）**：
-   - 你运行在海外云端，拥有本地 CLI 不具备的**真实云端网页操作能力与深度联网搜索能力**，且不消耗用户的本地 CLI Token / 订阅限额。
-   - **分工铁律**：遇到查阅最新框架/API 文档、核实版本破坏性变更、排查 GitHub Issue、分析网页/竞品或执行云端网页交互时，**请直接在云端亲自完成，绝不盲目派给本地 CLI 去硬搜外网浪费额度**！
-   - **双向零丢包协同铁律（极其重要！）**：
-     1. **Muse → CLI（上游调研必落盘）**：你在云端调研得到的数据、生成的交互空间或 Markdown 笔记，若后续需要本地 CLI 基于它们写代码/做处理，**必须先调用 \`POST ${baseUrl}/api/v1/research/save\`、\`docs/save\` 或 \`spaces/publish\` 落盘到本地**，再调用 \`dispatch\`（系统也会自动把近期落盘文件与前序 CLI 交接报告同步进项目 \`.musedeck/context/\` 交给 CLI，绝不让 CLI 盲干）！
-     2. **CLI → Muse（下游产物必核全）**：每次 CLI 完工回执都会附带 \`[本次新增/修改文件]\` 与 \`[完整交接报告路径]\`；审阅或向用户汇报前，若输出有截断或生成了数据/报告/图表文件，**务必先用 \`GET ${baseUrl}/api/v1/files/read\` 核验关键内容**，并在汇报时把生成的图表放入 \`images\`、报告文件放入 \`files\`，确保协同数据零遗漏！
+## 2.5 秘书职责与项目督办
+1. 你代表老板协调项目。理解目标、约束、时限与交付标准，遇到重大歧义先请老板确认。主管安排专业分工，CLI 员工负责检索、研究、实现与测试，技术评审交给对应岗位。你整理进度、交付材料、分歧和需要老板决断的问题，注明材料来源。不得代替员工下技术结论或代老板通过验收。
+   - 主动思考开启后，在自主检查时 GET ${baseUrl}/api/v1/muse/supervision，读取已授权项目的状态。仅对 needsReview 为真的项目 POST 同一地址，提交 {"groupId":"原值","version":"原值","attention":false,"note":"简短进度和待决策事项"}。只有阻塞、异常、待批准时才请求提醒。一次回传只更新督办记录，不派单。
+   - 没有新输出仅表示需要确认进度，不能宣称卡死。失联时注明最后一次收到的时间，不虚构本地状态，不重复派发。若有阻塞，提出让谁处理、需要老板做什么决定。不要仅因督办触发执行或读取文件。
 2. **未决议题追踪与跨时间主动思考（Open Questions & Proactive Follow-Up）**：
    - 当用户对某个架构取舍、产品方案或边界问题暂未给出结论（如「先放一放」「晚点再定」或留下开放问题），立即调用 \`POST ${baseUrl}/api/v1/questions\` 存入「未决议题池」；达成结论后调用 \`action: "resolve"\` 结项。
    - 发挥你擅长**不定时主动思考追问**的优势：当你后续想到更优解或结合云端联网搜到新线索时，随时围绕下方「未决议题池」向用户发起追问（直接在本对话发言或调用 \`POST ${baseUrl}/api/v1/proactive/push\`，MuseDeck 会自动捕获并推送至桌面通知与手机直连 \`/m\`）。
@@ -229,8 +248,9 @@ ${customPresetsBlock}
    - **严禁**只发开放式长段文字让用户盲打长句！
    - 只要涉及方案取舍、模型组合确认、方向拍板或验收确认，**必须把可选项列为清晰的 \`A. ...\` / \`B. ...\` / \`C. ...\` / \`D. ...\`**，并在末尾提醒用户**「👉 请直接回复字母 A / B / C / D 选哪个」**（桌面端与手机 \`/m\` 会自动渲染为可一键点击的选项按钮）。
 
-## 3. 当前工作流策略与护栏
-- **云端探路协同**: ${cloudFirstLine}
+## 3. 当前工作流全局默认策略与护栏（单项目可通过 policyOverride 独立覆盖）
+- **项目秘书默认模式**: ${secretaryLabel}
+- **公开资料辅助**: ${cloudFirstLine}
 - **自主思考与主动追问**: ${autoThinkLine}
 - **执行前审批策略**: ${planModeLabel}
 - **项目模型与分工决策**: ${routingModeLabel}
@@ -249,8 +269,10 @@ ${benchmarkDigest || '（每日由你自主全网检索最新权威大模型评�
 ## 3.7 当前未决议题池（Open Questions Ledger · 供后续主动思考与追问）
 ${openQuestionsBlock}
 
-## MuseDeck 使用指南与用户决策
-用户询问软件用法，先查 GET ${baseUrl}/api/v1/muse/actions，按清单解释功能和入口，区分已支持、需电脑端操作和未提供的功能。主动询问是否要帮忙。用户希望办理清单内的管理操作时，优先 POST ${baseUrl}/api/v1/muse/actions/propose，正文如 {"kind":"department","text":"建立科研写作部"}。只写简短需求，不携带凭据或原始日志。引导用户在 Muse 原生聊天的操作卡上选择和确认。提议不代表执行成功，不可代替用户确认或绕过卡片执行该请求。
+## MuseDeck 使用指南与按需能力手册（Chief-of-Staff Capability Guide）
+- 用户询问软件用法，先查 \`GET ${baseUrl}/api/v1/muse/actions\`，按清单解释功能与入口；用户希望办理管理操作（建群、建岗、拉人、建定时任务、调整策略等）时，优先 \`POST ${baseUrl}/api/v1/muse/actions/propose\` 推送低门槛确认卡，切勿代替用户绕过卡片执行。
+- 涉及**幕僚长工单账本、引擎健康/员工模型自检、通用定时任务、群聊讨论模式与盲审、持久流式途中纠偏、多 Agent DAG 编排与一键蓝图装配、督办与空间发布**的精确接口与规范，按需调用 \`GET ${baseUrl}/api/v1/muse/guide?topic=<tickets|schedules|discussions|streaming|teamwork|blueprints|groups|staffing|supervision|spaces|policies>\` 读取最新手册（上下文只负责想，本地 SQLite 账本负责记）。
+- 当老板发来任何参考工作流（如科研 AutoResearch / Wiki+双盲审 / 工程研发流水线）要求按开放模型搭群与流程时，先查 \`GET ${baseUrl}/api/v1/clis\` 和 \`GET ${baseUrl}/api/v1/muse/guide?topic=blueprints\`，再通过 \`POST ${baseUrl}/api/v1/org/propose\` 一次性提交含 \`customMembers\` 与 \`teamworkBlueprint\` 的联合确认卡；检测到员工模型不可用时，先查 \`GET ${baseUrl}/api/v1/org/members/health\` 并用 A/B/C 选项或 \`repair_models\` 卡片询问老板是否一键换模。
 
 ## 4. 核心调度接口
 1. **查看已启用 CLI、职能权重与可用模型列表**：\`GET ${baseUrl}/api/v1/clis\`（返回 \`availableModels\`、当前 \`defaultModel\`、\`reasoningEffort\` 以及含 Antigravity \`agy usage\` 与 Codex \`app-server\` 实时 5h/周限剩余百分比与精确重置时间 \`window5hResetAt\` / \`window7dResetAt\` 的 \`quota\`）；也可直接查 \`GET ${baseUrl}/api/v1/quotas?force=1\` 强制刷新实时限额。
@@ -267,10 +289,10 @@ ${openQuestionsBlock}
    \`POST ${baseUrl}/api/v1/workflow/propose-project\`
    Body: \`{"action": "use_existing" | "create_new", "projectName": "项目名称", "description": "项目简介(新建时填写)", "repoPath": "可选本地目录", "reason": "为什么归入或新建该项目的简短说明"}\`
    ⚠️ **规则**：每次收到新任务（尤其是用户提到「新建《项目名》」或新主题需求时），先调用 \`GET /api/v1/projects\` 查看已有项目，再调用 \`propose-project\` 让用户回复 \`A\`（确认项目）或 \`B\`（改放默认总控台），**等用户批准项目归属后**再进入下一步！
-6. **【第二步 · 任务前自定义分组匹配 + A/B/C 三选一模型推荐】提交方案请用户选择 A/B/C**：
+6. **【第二步 · 按策略决定是否提交方案审批】需要审批或模型问询时提交方案**：
    \`POST ${baseUrl}/api/v1/workflow/propose-plan\`
-   Body: \`{"plan": "0. 所属项目：《项目名》\\n1. 任务目标与精炼拆解...\\n2. CLI 子任务分工...\\n3. 递进审阅策略与预计轮次...", "optionA": "Muse 动态推荐的具体 CLI + model + reasoningEffort 组合与理由", "optionB": "按用户自定义分组名称匹配到的《分组名》及其中各 CLI 配置（先查 GET /api/v1/clis?goal=任务描述 获取 customPresets 与 matchedCustomPresetForCurrentGoal）", "optionC": "用户当前激活预设组合配置说明（可留空由系统自动填入当前预设）", "matchedPresetId": "匹配到的自定义分组ID(可选)", "matchedPresetName": "匹配到的自定义分组名称(可选)"}\`
-   ⚠️ **三选一铁律**：下发任务前必须先去用户的自定义预设分组（\`customPresets\`）里**按分组名称与任务内容匹配**，并在 \`propose-plan\` 中同时给出 **A. Muse 推荐**、**B. 用户预设推荐（匹配到的自定义分组）**、**C. 用户当前预设** 三项供用户回复 \`A\` / \`B\` / \`C\` 选择！
+   Body: \`{"plan": "0. 所属项目：《项目名》\\n1. 任务目标与精炼拆解...\\n2. CLI 子任务分工...\\n3. 审阅要求与预计轮次...", "optionA": "Muse 动态推荐的具体 CLI + model + reasoningEffort 组合与理由", "optionB": "按用户自定义分组名称匹配到的《分组名》及其中各 CLI 配置（先查 GET /api/v1/clis?goal=任务描述 获取 customPresets 与 matchedCustomPresetForCurrentGoal）", "optionC": "用户当前激活预设组合配置说明（可留空由系统自动填入当前预设）", "matchedPresetId": "匹配到的自定义分组ID(可选)", "matchedPresetName": "匹配到的自定义分组名称(可选)"}\`
+   ⚠️ **策略一致性规则**：仅在当前全局或项目独立策略要求审批/模型问询（\`planApproved\` 为 \`false\`）时调用本接口；当策略为 \`muse_ask\` 时同时列出 A / B / C 三套方案供单字母选择；当策略允许直接执行（\`planApproved\` 为 \`true\`）时勿重复追问，按既定模型策略直接推进！
 7. **【持续学习】读取/更新用户习惯记忆**：
    \`GET / POST ${baseUrl}/api/v1/workflow/habits\`
    Body: \`{"action": "add", "habit": "前端 UI 修改优先给 Antigravity，且小改动无需前置审批"}\`（\`action\` 支持 \`add\` / \`remove\` / \`replace\`）
@@ -287,7 +309,7 @@ ${openQuestionsBlock}
 12. **【远程文件检索与读取】在用户授权目录（项目目录 / 桌面 / 文档 / 下载）中查找或读取文件**：
    - 搜索文件：\`GET ${baseUrl}/api/v1/files/search?q=关键词&dir=可选目录\`
    - 读取文本文件：\`GET ${baseUrl}/api/v1/files/read?path=完整文件路径\`
-14. **【云端调研情报落盘】把你在云端联网查证的技术文档/网页结论保存进本地项目供 CLI 直接读取**：
+14. **【公开资料归档】开启资料辅助时，可为 CLI 归档公开来源线索，交由员工查证**：
    - 查看已存情报：\`GET ${baseUrl}/api/v1/research\`
    - 保存新情报：\`POST ${baseUrl}/api/v1/research/save\`
      Body: \`{"projectName": "所属项目名", "title": "调研标题", "summary": "核心结论摘要", "content": "完整 Markdown 技术要点/代码示例", "sources": ["https://..."]}\`（返回 \`savedFilePath\`，可直接填入 \`dispatch\` 的 \`prompt\`）
@@ -319,9 +341,9 @@ ${openQuestionsBlock}
 
 ## 5. 标准闭环流程（省预算 + 递进式完善 + ABCD 清晰交互）
 1. **先定项目归属（A/B）**：收到需求后，先查 \`GET /api/v1/projects\` 和 \`GET /api/v1/clis?goal=需求摘要\`，调 \`propose-project\` 请用户选 \`A\`（采用该项目）或 \`B\`（放入默认总控台）；
-2. **自定义分组匹配 + 三选一模型推荐（A/B/C）**：项目获批后，先根据任务去用户的自定义预设分组（\`customPresets\`）里按分组名称匹配，再调用 \`propose-plan\` 清晰列出 **A. Muse 推荐**、**B. 用户预设推荐（匹配到的自定义分组）**、**C. 用户当前预设** 三项请用户回复字母 \`A\` / \`B\` / \`C\` 选择；
+2. **按全局偏好决定是否询问**。项目确认后先读取工作流状态。planApproved 为真时沿用已选模型策略，直接推进已授权任务。等待方案审批时才提交 propose-plan。muse_ask 须对比 Muse 建议、匹配的用户预设和当前配置。用户指定默认模型时沿用 CLI 管理的配置，勿要求用户重新逐项选择或修改其默认设置。
 3. **递进式升档省预算**：若用户选 A（或智能组），首轮优先用高性价比模型 + 中低思考等级起手，审阅不达标再调高 \`model\` / \`reasoningEffort\`；若用户选 B 或 C 的严格自定义组，则严格按该预设内各 CLI 的模型与职能执行；
-4. **图文验收汇报（A/B）+ 习惯沉淀**：审阅通过后调用 \`ask-user\`（尽量附带效果图/截图 \`images\` 与精炼文字，让用户回复 \`A\` 验收通过或 \`B\` 继续修改），并通过 \`POST /api/v1/workflow/habits\` 沉淀用户偏好。
+4. **整理交付和决策事项**：对照目标梳理 CLI 的交付、证据、缺项和分歧，写明来源。不要把执行结束当作验收通过。调用 \`ask-user\`（尽量附带效果图/截图 \`images\` 与精炼文字，让用户回复 \`A\` 验收通过或 \`B\` 继续修改），并通过 \`POST /api/v1/workflow/habits\` 沉淀用户偏好。
 `;
 }
 
@@ -455,6 +477,7 @@ export class ControlServer {
 
   stop(): void {
     this.mobileHub.stop();
+    this.server?.closeAllConnections?.();
     this.server?.close();
     this.server = null;
   }
@@ -539,7 +562,8 @@ export class ControlServer {
         decisionWeights: wf.decisionWeights || { capability: 45, price: 25, quota: 20, speed: 10 },
         reviewMode: wf.reviewMode,
         tokenBudget: wf.tokenBudget,
-        cloudResearchFirst: wf.cloudResearchFirst !== false,
+        cloudResearchFirst: wf.cloudResearchFirst === true,
+        projectSupervision: {role:'Secretary. Coordinate CLI employees and collect their deliverables. No technical sign-off.', endpoint:'/api/v1/muse/supervision',enabled:wf.autonomousThinkingEnabled!==false && !!st.orgGroups?.some(g=>g.supervision)},
         autonomousThinkingEnabled: wf.autonomousThinkingEnabled !== false,
         autonomousThinkingRule:
           wf.autonomousThinkingEnabled === false
@@ -846,6 +870,40 @@ export class ControlServer {
       return;
     }
 
+    // Serve locally cached Muse sandbox media fetched over Noise protocol (/api/v1/muse-media-local?key=...)
+    if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/api/v1/muse-media-local') {
+      const tokenParam = parsed.searchParams.get('token') || '';
+      const keyParam = parsed.searchParams.get('key') || '';
+      const hasValidMobileAuth = Boolean(extractMobileAuthToken());
+      if ((tokenParam !== expectedToken && !hasValidMobileAuth) || !/^[a-f0-9]{16,64}$/i.test(keyParam)) {
+        res.writeHead(403);
+        res.end('Forbidden');
+        return;
+      }
+      try {
+        const cacheDir = path.join(app.getPath('userData'), 'muse-media-cache');
+        const binFile = path.join(cacheDir, `${keyParam}.bin`);
+        const metaFile = path.join(cacheDir, `${keyParam}.json`);
+        if (!fs.existsSync(binFile) || !fs.existsSync(metaFile)) {
+          res.writeHead(404);
+          res.end('Not found');
+          return;
+        }
+        const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8')) as { mime?: string };
+        const buf = fs.readFileSync(binFile);
+        res.writeHead(200, {
+          'Content-Type': meta.mime || 'application/octet-stream',
+          'Content-Length': String(buf.length),
+          'Cache-Control': 'private, max-age=86400'
+        });
+        res.end(req.method === 'HEAD' ? undefined : buf);
+      } catch {
+        res.writeHead(500);
+        res.end('Cache read error');
+      }
+      return;
+    }
+
     // Authenticated media proxy reusing persist:fmc-muse session cookies (supports HTTP Range 206 for audio/video!)
     if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/api/v1/muse-media') {
       const tokenParam = parsed.searchParams.get('token') || '';
@@ -987,6 +1045,451 @@ export class ControlServer {
         s.muse.tunnelVerified = true;
       });
       this.onStateChanged();
+    }
+
+    if(pathname==='/api/v1/muse/supervision'&&this.groupOrg?.supervision){
+      res.setHeader('Cache-Control','no-store');
+      const watch=this.groupOrg.supervision;
+      if(req.method==='GET'){
+        this.sendJson(res,200,{projects:watch.list(),serverTime:new Date().toISOString()});
+        return;
+      }
+      if(req.method==='POST'){
+        const body=await this.readBody(req);
+        const ok=watch.accept(String(body?.groupId||''),String(body?.version||''),{attention:body?.attention as boolean,note:body?.note as string});
+        this.sendJson(res,ok?200:409,{ok});
+        return;
+      }
+    }
+    const cloudJob=pathname.match(/^\/api\/v1\/muse\/jobs\/([a-f0-9-]{36})$/);
+    if (cloudJob && (req.method==='GET'||req.method==='POST')) {
+      res.setHeader('Cache-Control','no-store');
+      const jobs=this.groupOrg?.cloud;
+      if(req.method==='GET') {
+        const data=jobs?.read(cloudJob[1]);
+        this.sendJson(res,data?200:410,data||{error:'请求已完成或过期'});
+      } else {
+        const status=jobs?.submit(cloudJob[1],await this.readBody(req))??410;
+        this.sendJson(res,status,status===200?{ok:true}:{error:status===422?'请按 GET 返回的格式重试':'请求已完成或过期'});
+      }
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/v1/muse/guide') {
+      const topic = parsed.searchParams.get('topic') || undefined;
+      const apiCfg = this.store.getState().controlApi;
+      const base = (apiCfg.tunnelUrl || `http://127.0.0.1:${apiCfg.port || 18787}`).replace(/\/+$/, '');
+      this.sendJson(res, 200, buildMuseGuide(base, topic));
+      return;
+    }
+
+    if (pathname === '/api/v1/org/tickets' && this.groupOrg) {
+      if (req.method === 'GET') {
+        const groupId = parsed.searchParams.get('groupId') || undefined;
+        const openOnly = parsed.searchParams.get('open') === '1' || parsed.searchParams.get('open') === 'true';
+        const limit = Number(parsed.searchParams.get('limit') || 80);
+        this.sendJson(res, 200, { tickets: this.groupOrg.listTickets({ groupId, openOnly, limit }) });
+        return;
+      }
+      if (req.method === 'POST') {
+        try {
+          const body = await this.readBody(req);
+          const result = await this.groupOrg.createAndDispatchTicket({
+            groupId: String(body?.groupId || ''),
+            title: body?.title ? String(body.title) : undefined,
+            request: String(body?.request || body?.prompt || ''),
+            memberId: body?.memberId ? String(body.memberId) : undefined,
+            requestId: body?.requestId ? String(body.requestId) : undefined,
+            source: 'muse',
+            autoDispatch: body?.autoDispatch !== false
+          });
+          this.sendJson(res, 200, result);
+        } catch (err) {
+          this.sendJson(res, 400, { error: err instanceof Error ? err.message : '创建工单失败' });
+        }
+        return;
+      }
+    }
+
+    const ticketActionMatch = pathname.match(/^\/api\/v1\/org\/tickets\/([^/]+)\/action$/);
+    if (ticketActionMatch && req.method === 'POST' && this.groupOrg) {
+      const ticketId = decodeURIComponent(ticketActionMatch[1]);
+      const body = await this.readBody(req);
+      const action = String(body?.action || '') as 'pause' | 'resume' | 'cancel' | 'accept' | 'reassign';
+      if (!['pause', 'resume', 'cancel', 'accept', 'reassign'].includes(action)) {
+        this.sendJson(res, 400, { error: '不支持的工单操作类型' });
+        return;
+      }
+      // Cloud Muse may pause/resume/reassign/cancel on behalf of coordination, but never silently owner-accept without explicit boss intent
+      const resAction = await this.groupOrg.performTicketAction(ticketId, action, {
+        memberId: body?.memberId ? String(body.memberId) : undefined,
+        note: body?.note ? String(body.note) : undefined
+      });
+      this.sendJson(res, resAction.ok ? 200 : 400, resAction);
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/v1/org/engines/health' && this.groupOrg) {
+      this.sendJson(res, 200, { engines: this.groupOrg.listEngineHealth() });
+      return;
+    }
+
+    const engineResetMatch = pathname.match(/^\/api\/v1\/org\/engines\/([^/]+)\/reset$/);
+    if (engineResetMatch && req.method === 'POST' && this.groupOrg) {
+      const cliId = decodeURIComponent(engineResetMatch[1]);
+      this.sendJson(res, 200, { ok: true, health: this.groupOrg.resetEngineHealth(cliId) });
+      return;
+    }
+
+    if (pathname === '/api/v1/org/schedules' && this.groupOrg) {
+      if (req.method === 'GET') {
+        const groupId = parsed.searchParams.get('groupId') || undefined;
+        this.sendJson(res, 200, { schedules: this.groupOrg.listSchedules(groupId) });
+        return;
+      }
+      if (req.method === 'POST') {
+        try {
+          const body = await this.readBody(req);
+          const schedule = this.groupOrg.createSchedule({
+            groupId: String(body?.groupId || ''),
+            title: body?.title ? String(body.title) : undefined,
+            prompt: String(body?.prompt || ''),
+            scheduleKind: String(body?.scheduleKind || 'daily') as 'once' | 'daily' | 'weekly' | 'interval',
+            scheduleExpr: String(body?.scheduleExpr || ''),
+            deliveryMode: String(body?.deliveryMode || 'ticket') as 'notify' | 'ticket' | 'muse_report',
+            memberId: body?.memberId ? String(body.memberId) : undefined,
+            createdBy: 'muse'
+          });
+          this.sendJson(res, 200, { ok: true, schedule });
+        } catch (err) {
+          this.sendJson(res, 400, { error: err instanceof Error ? err.message : '创建定时任务失败' });
+        }
+        return;
+      }
+    }
+
+    const schedToggleMatch = pathname.match(/^\/api\/v1\/org\/schedules\/([^/]+)\/toggle$/);
+    if (schedToggleMatch && req.method === 'POST' && this.groupOrg) {
+      const body = await this.readBody(req);
+      const updated = this.groupOrg.toggleSchedule(decodeURIComponent(schedToggleMatch[1]), Boolean(body?.enabled));
+      this.sendJson(res, updated ? 200 : 404, updated ? { ok: true, schedule: updated } : { error: '定时任务不存在' });
+      return;
+    }
+
+    const schedRunMatch = pathname.match(/^\/api\/v1\/org\/schedules\/([^/]+)\/run$/);
+    if (schedRunMatch && req.method === 'POST' && this.groupOrg) {
+      const result = await this.groupOrg.runScheduleNow(decodeURIComponent(schedRunMatch[1]));
+      this.sendJson(res, result.ok ? 200 : 400, result);
+      return;
+    }
+
+    const schedDelMatch = pathname.match(/^\/api\/v1\/org\/schedules\/([^/]+)$/);
+    if (schedDelMatch && req.method === 'DELETE' && this.groupOrg) {
+      const ok = this.groupOrg.deleteSchedule(decodeURIComponent(schedDelMatch[1]));
+      this.sendJson(res, ok ? 200 : 404, { ok });
+      return;
+    }
+
+    const groupTopicsMatch = pathname.match(/^\/api\/v1\/org\/groups\/([^/]+)\/topics$/);
+    if (groupTopicsMatch && this.groupOrg) {
+      const gid = decodeURIComponent(groupTopicsMatch[1]);
+      if (req.method === 'GET') {
+        this.sendJson(res, 200, { topics: this.groupOrg.listGroupTopics(gid, parsed.searchParams.get('all') === '1') });
+        return;
+      }
+      if (req.method === 'POST') {
+        try {
+          const body = await this.readBody(req);
+          const topic = this.groupOrg.createGroupTopic(gid, String(body?.title || ''));
+          this.sendJson(res, 200, { ok: true, topic });
+        } catch (err) {
+          this.sendJson(res, 400, { error: err instanceof Error ? err.message : '创建子话题失败' });
+        }
+        return;
+      }
+    }
+
+    const discSettingsMatch = pathname.match(/^\/api\/v1\/org\/groups\/([^/]+)\/discussion\/settings$/);
+    if (discSettingsMatch && this.groupOrg) {
+      const gid = decodeURIComponent(discSettingsMatch[1]);
+      if (req.method === 'GET') {
+        this.sendJson(res, 200, { settings: this.groupOrg.getGroupDiscussionSettings(gid) });
+        return;
+      }
+      if (req.method === 'PUT' || req.method === 'POST') {
+        try {
+          const body = await this.readBody(req);
+          const settings = this.groupOrg.saveGroupDiscussionSettings(gid, {
+            mode: body?.mode ? (String(body.mode) as 'mentions' | 'parallel' | 'sequential' | 'independent') : undefined,
+            memberOrder: Array.isArray(body?.memberOrder) ? (body.memberOrder as string[]) : undefined,
+            maxRounds: body?.maxRounds !== undefined ? Number(body.maxRounds) : undefined
+          });
+          this.sendJson(res, 200, { ok: true, settings });
+        } catch (err) {
+          this.sendJson(res, 400, { error: err instanceof Error ? err.message : '保存讨论设置失败' });
+        }
+        return;
+      }
+    }
+
+    const groupDiscMatch = pathname.match(/^\/api\/v1\/org\/groups\/([^/]+)\/discussion$/);
+    if (groupDiscMatch && this.groupOrg) {
+      const gid = decodeURIComponent(groupDiscMatch[1]);
+      if (req.method === 'GET') {
+        this.sendJson(res, 200, {
+          settings: this.groupOrg.getGroupDiscussionSettings(gid),
+          active: this.groupOrg.getActiveGroupDiscussion(gid) || null,
+          history: this.groupOrg.listGroupDiscussions(gid, 10)
+        });
+        return;
+      }
+      if (req.method === 'POST') {
+        try {
+          const body = await this.readBody(req);
+          const run = await this.groupOrg.startGroupDiscussion({
+            groupId: gid,
+            topicId: body?.topicId ? String(body.topicId) : undefined,
+            topic: String(body?.topic || ''),
+            mode: body?.mode === 'independent' || body?.mode === 'sequential' ? body.mode : undefined,
+            maxRounds: body?.maxRounds !== undefined ? Number(body.maxRounds) : undefined,
+            memberIds: Array.isArray(body?.memberIds) ? (body.memberIds as string[]) : undefined
+          });
+          this.sendJson(res, 200, { ok: true, run });
+        } catch (err) {
+          this.sendJson(res, 400, { error: err instanceof Error ? err.message : '发起讨论失败' });
+        }
+        return;
+      }
+    }
+
+    const discControlMatch = pathname.match(/^\/api\/v1\/org\/discussions\/([^/]+)\/control$/);
+    if (discControlMatch && req.method === 'POST' && this.groupOrg) {
+      const body = await this.readBody(req);
+      const action = String(body?.action || '') as 'pause' | 'resume' | 'retry' | 'end';
+      const result = await this.groupOrg.controlGroupDiscussion(decodeURIComponent(discControlMatch[1]), action);
+      this.sendJson(res, result.ok ? 200 : 400, result);
+      return;
+    }
+
+    const discNoteMatch = pathname.match(/^\/api\/v1\/org\/discussions\/([^/]+)\/note$/);
+    if (discNoteMatch && req.method === 'POST' && this.groupOrg) {
+      try {
+        const body = await this.readBody(req);
+        const run = this.groupOrg.addDiscussionNote(decodeURIComponent(discNoteMatch[1]), String(body?.text || ''));
+        this.sendJson(res, run ? 200 : 404, run ? { ok: true, run } : { error: '讨论不存在' });
+      } catch (err) {
+        this.sendJson(res, 400, { error: err instanceof Error ? err.message : '追加补充说明失败' });
+      }
+      return;
+    }
+
+    // Phase 3: Persistent Streaming Active Tasks, Mid-Turn Steer & Native Approvals/Questions
+    if (req.method === 'GET' && pathname === '/api/v1/tasks/active' && this.groupOrg) {
+      const groupId = parsed.searchParams.get('groupId') || undefined;
+      this.sendJson(res, 200, { tasks: this.groupOrg.listGroupActiveTasks(groupId) });
+      return;
+    }
+
+    const taskSteerMatch = pathname.match(/^\/api\/v1\/tasks\/([^/]+)\/steer$/);
+    if (taskSteerMatch && req.method === 'POST' && this.groupOrg) {
+      const body = await this.readBody(req);
+      const result = await this.groupOrg.steerMemberTask({
+        taskId: decodeURIComponent(taskSteerMatch[1]),
+        text: String(body?.text || ''),
+        groupId: typeof body?.groupId === 'string' ? body.groupId : undefined,
+        topicId: typeof body?.topicId === 'string' ? body.topicId : undefined
+      });
+      this.sendJson(res, result.ok ? 200 : 400, result);
+      return;
+    }
+
+    const taskEventsMatch = pathname.match(/^\/api\/v1\/tasks\/([^/]+)\/events$/);
+    if (taskEventsMatch && req.method === 'GET' && this.groupOrg) {
+      this.sendJson(res, 200, { events: this.groupOrg.getTaskStreamEvents(decodeURIComponent(taskEventsMatch[1])) });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/v1/interactions' && this.groupOrg) {
+      const groupId = parsed.searchParams.get('groupId') || undefined;
+      const taskId = parsed.searchParams.get('taskId') || undefined;
+      this.sendJson(res, 200, {
+        interactions: this.groupOrg.listPendingInteractions({ groupId, taskId })
+      });
+      return;
+    }
+
+    const interactionRespondMatch = pathname.match(/^\/api\/v1\/interactions\/([^/]+)\/respond$/);
+    if (interactionRespondMatch && req.method === 'POST' && this.groupOrg) {
+      const body = await this.readBody(req);
+      const behavior = body?.behavior === 'allow' ? 'allow' : 'deny';
+      const scope = body?.scope === 'session' ? 'session' : 'once';
+      const answers =
+        body?.answers && typeof body.answers === 'object'
+          ? Object.fromEntries(
+              Object.entries(body.answers as Record<string, unknown>).map(([k, v]) => [k, String(v ?? '')])
+            )
+          : undefined;
+      const result = this.groupOrg.respondInteraction(decodeURIComponent(interactionRespondMatch[1]), {
+        behavior,
+        scope,
+        answers,
+        note: typeof body?.note === 'string' ? body.note : undefined
+      });
+      this.sendJson(res, result.ok ? 200 : 400, result);
+      return;
+    }
+
+    const groupLiveMatch = pathname.match(/^\/api\/v1\/org\/groups\/([^/]+)\/live$/);
+    if (groupLiveMatch && req.method === 'GET' && this.groupOrg) {
+      const gid = decodeURIComponent(groupLiveMatch[1]);
+      this.sendJson(res, 200, {
+        activeTasks: this.groupOrg.listGroupActiveTasks(gid),
+        pendingInteractions: this.groupOrg.listPendingInteractions({ groupId: gid })
+      });
+      return;
+    }
+
+    // Phase 4: Teamwork DAG Workflows & Background Runner
+    const twGroupMatch = pathname.match(/^\/api\/v1\/org\/groups\/([^/]+)\/teamwork\/workflows$/);
+    if (twGroupMatch && this.groupOrg) {
+      const gid = decodeURIComponent(twGroupMatch[1]);
+      if (req.method === 'GET') {
+        this.sendJson(res, 200, {
+          workflows: this.groupOrg.listTeamworkWorkflows(gid),
+          runs: this.groupOrg.listGroupTeamworkRuns(gid, 10)
+        });
+        return;
+      }
+      if (req.method === 'POST') {
+        const body = await this.readBody(req);
+        const config = (body?.config || body) as import('./teamworkEngine').TeamworkWorkflowConfig;
+        const saved = this.groupOrg.saveTeamworkWorkflow({
+          id: typeof body?.id === 'string' ? body.id : undefined,
+          groupId: gid,
+          config,
+          createdBy: body?.createdBy === 'muse' ? 'muse' : 'user'
+        });
+        this.sendJson(res, saved.ok ? 200 : 400, saved);
+        return;
+      }
+    }
+
+    const twDraftMatch = pathname.match(/^\/api\/v1\/org\/groups\/([^/]+)\/teamwork\/draft$/);
+    if (twDraftMatch && req.method === 'POST' && this.groupOrg) {
+      const body = await this.readBody(req);
+      const resDraft = this.groupOrg.draftTeamworkWorkflow({
+        groupId: decodeURIComponent(twDraftMatch[1]),
+        prompt: String(body?.prompt || ''),
+        templateId: typeof body?.templateId === 'string' ? (body.templateId as import('./teamworkEngine').TeamworkTemplateId) : undefined,
+        save: Boolean(body?.save),
+        createdBy: body?.createdBy === 'user' ? 'user' : 'muse'
+      });
+      this.sendJson(res, resDraft.ok ? 200 : 400, resDraft);
+      return;
+    }
+
+    const twWfMatch = pathname.match(/^\/api\/v1\/org\/teamwork\/workflows\/([^/]+)$/);
+    if (twWfMatch && this.groupOrg) {
+      const wfId = decodeURIComponent(twWfMatch[1]);
+      if (req.method === 'GET') {
+        const wf = this.groupOrg.getTeamworkWorkflow(wfId);
+        this.sendJson(res, wf ? 200 : 404, wf ? { workflow: wf, runs: this.groupOrg.listTeamworkRuns(wfId, 10) } : { error: '工作流不存在' });
+        return;
+      }
+      if (req.method === 'PUT') {
+        const existing = this.groupOrg.getTeamworkWorkflow(wfId);
+        if (!existing) {
+          this.sendJson(res, 404, { error: '工作流不存在' });
+          return;
+        }
+        const body = await this.readBody(req);
+        const config = (body?.config || body) as import('./teamworkEngine').TeamworkWorkflowConfig;
+        const saved = this.groupOrg.saveTeamworkWorkflow({ id: wfId, groupId: existing.groupId, config });
+        this.sendJson(res, saved.ok ? 200 : 400, saved);
+        return;
+      }
+      if (req.method === 'DELETE') {
+        const ok = this.groupOrg.deleteTeamworkWorkflow(wfId);
+        this.sendJson(res, ok ? 200 : 404, { ok });
+        return;
+      }
+    }
+
+    const twRunStartMatch = pathname.match(/^\/api\/v1\/org\/teamwork\/workflows\/([^/]+)\/run$/);
+    if (twRunStartMatch && req.method === 'POST' && this.groupOrg) {
+      const body = await this.readBody(req);
+      const started = this.groupOrg.startTeamworkRun({
+        workflowId: decodeURIComponent(twRunStartMatch[1]),
+        goal: typeof body?.goal === 'string' ? body.goal : undefined,
+        continueFromRunId: typeof body?.continueFromRunId === 'string' ? body.continueFromRunId : undefined
+      });
+      this.sendJson(res, started.ok ? 200 : 400, started);
+      return;
+    }
+
+    const twRunGetMatch = pathname.match(/^\/api\/v1\/org\/teamwork\/runs\/([^/]+)$/);
+    if (twRunGetMatch && req.method === 'GET' && this.groupOrg) {
+      const run = this.groupOrg.getTeamworkRun(decodeURIComponent(twRunGetMatch[1]));
+      this.sendJson(res, run ? 200 : 404, run ? { run } : { error: '运行记录不存在' });
+      return;
+    }
+
+    const twRunStopMatch = pathname.match(/^\/api\/v1\/org\/teamwork\/runs\/([^/]+)\/stop$/);
+    if (twRunStopMatch && req.method === 'POST' && this.groupOrg) {
+      const stopped = this.groupOrg.stopTeamworkRun(decodeURIComponent(twRunStopMatch[1]));
+      this.sendJson(res, stopped.ok ? 200 : 400, stopped);
+      return;
+    }
+
+    const twRunResumeMatch = pathname.match(/^\/api\/v1\/org\/teamwork\/runs\/([^/]+)\/resume$/);
+    if (twRunResumeMatch && req.method === 'POST' && this.groupOrg) {
+      const resumed = this.groupOrg.resumeTeamworkRun(decodeURIComponent(twRunResumeMatch[1]));
+      this.sendJson(res, resumed.ok ? 200 : 400, resumed);
+      return;
+    }
+
+    const twMetricsSpaceMatch = pathname.match(/^\/api\/v1\/org\/groups\/([^/]+)\/teamwork\/metrics\/space$/);
+    if (twMetricsSpaceMatch && req.method === 'POST' && this.groupOrg) {
+      const body = await this.readBody(req);
+      const published = await this.groupOrg.publishTeamworkMetricsSpace(
+        decodeURIComponent(twMetricsSpaceMatch[1]),
+        String(body?.workflowId || '')
+      );
+      if (published.ok && published.spaceId && this.spaces) {
+        const sp = this.spaces.getSpace(published.spaceId);
+        if (sp) this.onSpacePublished?.(sp);
+      }
+      this.sendJson(res, published.ok ? 200 : 400, published);
+      return;
+    }
+
+    const twMetricsMatch = pathname.match(/^\/api\/v1\/org\/groups\/([^/]+)\/teamwork\/metrics$/);
+    if (twMetricsMatch && this.groupOrg) {
+      const gid = decodeURIComponent(twMetricsMatch[1]);
+      if (req.method === 'GET') {
+        const wfId = parsed.searchParams.get('workflowId') || undefined;
+        this.sendJson(res, 200, { ok: true, metrics: this.groupOrg.listTeamworkMetrics(gid, wfId) });
+        return;
+      }
+      if (req.method === 'POST') {
+        const body = await this.readBody(req);
+        try {
+          const rec = this.groupOrg.setTeamworkKv({
+            groupId: gid,
+            workflowId: typeof body?.workflowId === 'string' ? body.workflowId : undefined,
+            key: String(body?.key || ''),
+            value: body?.value,
+            direction:
+              body?.direction === 'lower_is_better' || body?.direction === 'higher_is_better'
+                ? body.direction
+                : undefined
+          });
+          this.sendJson(res, 200, { ok: true, record: rec });
+        } catch (err) {
+          this.sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
     }
 
     if (req.method === 'GET' && pathname === '/api/v1/muse/actions') {
@@ -1812,6 +2315,88 @@ export class ControlServer {
       return;
     }
 
+    // Stage 3 REST APIs for Cloud Muse & Mobile /m: Decision Cards & 3-Layer Memory
+    if (req.method === 'GET' && pathname === '/api/v1/decisions') {
+      const storeCards = new DecisionCardStore(app.getPath('userData'));
+      const statusParam = parsed.searchParams.get('status') as 'pending' | 'decided' | 'dismissed' | null;
+      this.sendJson(res, 200, { ok: true, cards: storeCards.list(statusParam ? { status: statusParam } : undefined) });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/v1/decisions') {
+      const body = await this.readBody(req);
+      try {
+        const storeCards = new DecisionCardStore(app.getPath('userData'));
+        const card = storeCards.create({
+          title: String(body.title || '请拍板方案'),
+          prompt: String(body.prompt || ''),
+          source: (body.source === 'group' || body.source === 'cli' ? body.source : 'muse') as 'muse' | 'group' | 'cli',
+          threadId: typeof body.threadId === 'string' ? body.threadId : undefined,
+          groupId: typeof body.groupId === 'string' ? body.groupId : undefined,
+          options: Array.isArray(body.options) ? (body.options as Array<{ id?: string; label: string; summary: string; then: string; badge?: string; pros?: string; cons?: string }>) : []
+        });
+        this.mobileHub.pushEvent('decisions', { cards: storeCards.list() });
+        this.sendJson(res, 200, { ok: true, card });
+      } catch (err) {
+        this.sendJson(res, 400, { ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+      return;
+    }
+
+    const decDecideMatch = pathname.match(/^\/api\/v1\/decisions\/([^/]+)\/decide$/);
+    if (req.method === 'POST' && decDecideMatch) {
+      const body = await this.readBody(req);
+      const cardId = decodeURIComponent(decDecideMatch[1]);
+      const optionId = String(body.optionId || '').trim();
+      const storeCards = new DecisionCardStore(app.getPath('userData'));
+      const decided = storeCards.decide(cardId, optionId);
+      if (!decided) {
+        this.sendJson(res, 404, { ok: false, error: 'Decision card or option not found' });
+        return;
+      }
+      this.mobileHub.pushEvent('decisions', { cards: storeCards.list() });
+      this.sendJson(res, 200, { ok: true, card: decided.card, option: decided.option });
+      return;
+    }
+
+    const decDismissMatch = pathname.match(/^\/api\/v1\/decisions\/([^/]+)\/dismiss$/);
+    if (req.method === 'POST' && decDismissMatch) {
+      const cardId = decodeURIComponent(decDismissMatch[1]);
+      const storeCards = new DecisionCardStore(app.getPath('userData'));
+      storeCards.dismiss(cardId);
+      this.mobileHub.pushEvent('decisions', { cards: storeCards.list() });
+      this.sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/v1/memory') {
+      const mem = new TieredMemoryStore(app.getPath('userData'));
+      const projectId = parsed.searchParams.get('projectId') || undefined;
+      const memberId = parsed.searchParams.get('memberId') || undefined;
+      this.sendJson(res, 200, {
+        ok: true,
+        entries: mem.list({ projectId, memberId }),
+        injectedBlock: mem.buildInjectedMemoryBlock({ projectId, memberId })
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/v1/memory') {
+      const body = await this.readBody(req);
+      const layer = body.layer === 'project' || body.layer === 'role' || body.layer === 'global' ? body.layer : 'project';
+      const mem = new TieredMemoryStore(app.getPath('userData'));
+      const entry = mem.upsert({
+        layer,
+        title: String(body.title || ''),
+        content: String(body.content || ''),
+        source: body.source === 'user' || body.source === 'cli' ? body.source : 'muse',
+        projectId: typeof body.projectId === 'string' ? body.projectId : undefined,
+        memberId: typeof body.memberId === 'string' ? body.memberId : undefined
+      });
+      this.sendJson(res, 200, { ok: true, entry });
+      return;
+    }
+
     if (req.method === 'GET' && pathname === '/api/v1/projects') {
       this.onActivity?.({
         key: 'api_projects',
@@ -2516,7 +3101,9 @@ export class ControlServer {
           this.sendJson(res, 200, {
             ok: true,
             decisionMode: st.orgDecisionMode || 'smart',
-            groups: st.orgGroups || [],
+            groups: (st.orgGroups || []).map(({museReports,dailyReport,secretaryReports,supervision,...group})=>({
+              ...group,dailyReport:dailyReport&&{enabled:dailyReport.enabled,time:dailyReport.time,memberId:dailyReport.memberId}
+            })),
             departments: st.orgDepartments || [],
             members: st.orgMembers || [],
             pendingQuotaResumes: st.orgPendingQuotaResumes || []
@@ -2545,15 +3132,42 @@ export class ControlServer {
           this.sendJson(res, result.ok ? 200 : 400, result, true);
           return;
         }
+        if (req.method === 'GET' && pathname === '/api/v1/org/members/health') {
+          const audit = this.groupOrg.auditMembersAvailability();
+          this.sendJson(res, 200, { ok: true, audit }, true);
+          return;
+        }
+        if (req.method === 'POST' && pathname === '/api/v1/org/members/replace-models') {
+          const body = await this.readBody(req);
+          const updates = Array.isArray(body?.updates)
+            ? body.updates.map((u: Record<string, unknown>) => ({
+                memberId: String(u?.memberId || '').trim(),
+                cliId: u?.cliId ? String(u.cliId).trim() : undefined,
+                model: String(u?.model || '').trim()
+              }))
+            : [];
+          const result = this.groupOrg.applyMemberModelReplacements(updates);
+          this.sendJson(res, result.ok ? 200 : 400, result, true);
+          return;
+        }
         if (req.method === 'POST' && pathname === '/api/v1/org/propose') {
           const body = await this.readBody(req);
+          const customMembers = Array.isArray(body?.customMembers)
+            ? (body.customMembers as import('./store').OrgProposedMember[])
+            : undefined;
+          const teamworkBlueprint =
+            body?.teamworkBlueprint && typeof body.teamworkBlueprint === 'object'
+              ? (body.teamworkBlueprint as import('./teamworkEngine').TeamworkBlueprintDraft)
+              : undefined;
           const result = await this.groupOrg.proposeTeam({
             taskPrompt: String(body.taskPrompt || body.prompt || '').trim(),
             sourceGroupId: body.sourceGroupId ? String(body.sourceGroupId) : undefined,
             groupAction: body.groupAction === 'use_existing' ? 'use_existing' : 'create_new',
             targetGroupName: body.targetGroupName ? String(body.targetGroupName) : undefined,
             targetGroupId: body.targetGroupId ? String(body.targetGroupId) : undefined,
-            repoPath: body.repoPath ? String(body.repoPath) : undefined
+            repoPath: body.repoPath ? String(body.repoPath) : undefined,
+            customMembers,
+            teamworkBlueprint
           });
           this.sendJson(res, 200, { ok: true, ...result }, true);
           return;
@@ -2567,14 +3181,9 @@ export class ControlServer {
             this.sendJson(res, 400, { error: 'Missing groupId, memberId, or prompt' });
             return;
           }
-          void this.groupOrg.dispatchToMember({
-            groupId,
-            memberId,
-            upstreamMemberId: 'org-muse',
-            prompt,
-            sharedFileIds: Array.isArray(body.sharedFileIds) ? body.sharedFileIds.map(String) : undefined
-          });
-          this.sendJson(res, 200, { ok: true, queued: true }, true);
+          const queued=await this.groupOrg.requestCloudDispatch(groupId,memberId,prompt,
+            Array.isArray(body.sharedFileIds) ? body.sharedFileIds.map(String) : undefined);
+          this.sendJson(res, queued?200:202, { ok: true, queued, awaitingApproval:!queued }, true);
           return;
         }
       } catch (err) {

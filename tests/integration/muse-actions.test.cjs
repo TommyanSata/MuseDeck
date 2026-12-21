@@ -118,6 +118,13 @@ test('Muse actions: real store, consent, multi-device claim, settings, staff and
     await confirm(change, 'mobile:1');
     assert.equal(state().cliConfigs.codex.defaultModel, 'second');
     assert.equal(state().cliConfigs.codex.apiKey, key);
+    const before={...state().workflow};
+    const proposal=(await req({op:'open',kind:'workflow',text:'采用秘书建议'},'mobile:1')).ticket;
+    assert.deepEqual(state().workflow,before);
+    await confirm(proposal,'mobile:1');
+    assert.equal(state().workflow.projectSecretary,'materials');
+    assert.equal(state().workflow.modelRoutingMode,'muse_auto');
+    assert.equal(state().workflow.tokenBudget,before.tokenBudget);
     const stale = (await submit(await open('workflow'), { rounds: '12' })).ticket;
     const display = (await submit(await open('display'), { size: 'large' })).ticket;
     await confirm(display);

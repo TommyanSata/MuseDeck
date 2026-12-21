@@ -1,8 +1,12 @@
 import {
   AggregatedMessage,
   CliQuotaSnapshot,
+  DispatchTicketRecord,
+  EngineHealthItem,
   MuseActivityTrace,
   MuseChatMessage,
+  MuseThreadBinding,
+  MuseThreadRuntimeStatus,
   OpenQuestionItem,
   OrgChatGroup,
   OrgChatMessage,
@@ -14,6 +18,7 @@ import {
   OrgSharedFile,
   PermissionLevel,
   PublishedMdDocItem,
+  ScheduledJobRecord,
   SystemHealthStatus,
   WorkflowRunState
 } from '../types';
@@ -63,14 +68,37 @@ export interface MobileOrgPatch {
   orgMessages?: OrgChatMessage[];
   orgSharedFiles?: OrgSharedFile[];
   orgPendingQuotaResumes?: OrgPendingQuotaResume[];
+  orgTickets?: DispatchTicketRecord[];
+  engineHealth?: EngineHealthItem[];
+  orgSchedules?: ScheduledJobRecord[];
+  orgTopicsByGroup?: Record<string, import('../types').GroupTopicRecord[]>;
+  orgDiscussionSettingsByGroup?: Record<string, import('../types').GroupDiscussionSettings>;
+  orgActiveDiscussionsByGroup?: Record<string, import('../types').DiscussionRunRecord | null>;
+  activeTasks?: import('../types').ActiveStreamingTaskItem[];
+  pendingInteractions?: import('../types').PendingInteractionItem[];
+  orgTeamworkWorkflowsByGroup?: Record<string, import('../types').TeamworkWorkflowRecord[]>;
+  orgTeamworkRunsByGroup?: Record<string, import('../types').TeamworkRunRecord[]>;
   cliQuotas?: Record<string, CliQuotaSnapshot>;
   pendingMuseProposal?: OrgRosterProposal | null;
   orgDecisionMode?: OrgDecisionMode;
+  globalWorkflowPolicy?: {
+    planApprovalMode?: import('../types').PlanApprovalMode;
+    modelRoutingMode?: import('../types').ModelRoutingMode;
+    reviewMode?: import('../types').WorkflowReviewMode;
+    projectSecretary?: 'off' | 'status' | 'materials';
+    maxAutoRounds?: number;
+    tokenBudget?: number;
+  };
   autonomousThinkingEnabled?: boolean;
   availableClis?: MobileCliOption[];
   museWebOrigin?: string;
   museAvatarUrl?: string;
   museAvatarKind?: 'image' | 'video';
+  museThreads?: Record<string, MuseThreadBinding>;
+  museThreadRuntime?: MuseThreadRuntimeStatus | null;
+  unreadSystemAlertCount?: number;
+  showSystemMessagesInChat?: boolean;
+  researchNotes?: import('../types').ResearchNoteItem[];
   systemHealth?: SystemHealthStatus | null;
 }
 

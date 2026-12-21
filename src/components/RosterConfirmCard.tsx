@@ -1,3 +1,4 @@
+import {LaunchOptions, ModelCheck, useLaunch} from './ProjectLaunch';
 import { modelsFor } from '../staffing';
 import React, { useState } from 'react';
 import { Building2, Check, Crown, FolderOpen, Plus, Trash2, Users, X } from 'lucide-react';
@@ -32,8 +33,10 @@ export const RosterConfirmCard: React.FC<RosterConfirmCardProps> = ({
   const [groupAction, setGroupAction] = useState<'create_new' | 'use_existing'>(proposal.groupAction);
   const [targetGroupName, setTargetGroupName] = useState(proposal.targetGroupName);
   const [targetGroupId, setTargetGroupId] = useState(proposal.targetGroupId || '');
-  const [repoPath, setRepoPath] = useState(proposal.repoPath || state.projects[0]?.repoPath || '');
+  const [repoPath, setRepoPath] = useState(proposal.groupAction==='create_new'?proposal.repoPath||'':'');
   const [rows, setRows] = useState<OrgProposedMember[]>(proposal.members);
+  const launch=useLaunch(proposal,groupAction==='create_new');
+  const [problem,setProblem]=useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const isConfirmed = proposal.status === 'confirmed';
@@ -53,7 +56,7 @@ export const RosterConfirmCard: React.FC<RosterConfirmCardProps> = ({
         tempId: `custom-${Date.now()}`,
         nickname: `协同专员 ${prev.length + 1}`,
         cliId: first?.id || 'codex',
-        model: first?.config.defaultModel || first?.models[0] || '',
+        model: first?.config.allowedModels?.[0] || first?.config.defaultModel || first?.models[0] || '',
         reasoningEffort: 'medium',
         persona: '配合项目群成员完成指定任务并回传结果',
         taskBrief: proposal.taskPrompt,
@@ -86,10 +89,12 @@ export const RosterConfirmCard: React.FC<RosterConfirmCardProps> = ({
   };
 
   const handleConfirm = async () => {
-    if (rows.length === 0 || submitting) return;
+    if ((!rows.length && !launch.createOnly) || submitting) return;
+    setProblem('');
     setSubmitting(true);
     try {
       const res = await window.fmc.orgConfirmRoster({
+        ...launch.payload(rows),
         proposalId: proposal.proposalId,
         sourceGroupId,
         messageId,
@@ -100,6 +105,8 @@ export const RosterConfirmCard: React.FC<RosterConfirmCardProps> = ({
         members: rows
       });
       onConfirmed(res.group, res.state);
+    } catch (e) {
+      setProblem(String(e));
     } finally {
       setSubmitting(false);
     }
@@ -178,11 +185,12 @@ export const RosterConfirmCard: React.FC<RosterConfirmCardProps> = ({
                 const hit = projectGroups.find((g) => g.id === gid);
                 if (hit) {
                   setTargetGroupName(hit.name);
-                  if (hit.repoPath) setRepoPath(hit.repoPath);
+                  setRepoPath("");
                 }
               }}
               className="min-w-0 flex-1 rounded-lg border border-[#e2e5ec] bg-white px-2.5 py-1.5 text-[12px] text-[#0f172a] outline-none focus:border-[#0f172a]"
             >
+              <option value="">选择已有项目群</option>
               {projectGroups.map((g) => (
                 <option key={g.id} value={g.id}>
                   {g.name}
@@ -195,12 +203,13 @@ export const RosterConfirmCard: React.FC<RosterConfirmCardProps> = ({
         <div className="flex items-center gap-1.5">
           <input
             disabled={isConfirmed}
-            value={repoPath}
+            readOnly={groupAction!=='create_new'}
+            value={groupAction==='create_new'?repoPath:projectGroups.find(g=>g.id===targetGroupId)?.repoPath||''}
             onChange={(e) => setRepoPath(e.target.value)}
-            placeholder="项目工作目录"
+            placeholder={'自动创建 · '+(proposal.projectRoot||'默认目录')+' / '+targetGroupName}
             className="min-w-0 flex-1 rounded-lg border border-[#e2e5ec] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#334155] outline-none focus:border-[#0f172a]"
           />
-          {!isConfirmed && (
+          {!isConfirmed && groupAction==="create_new" && (
             <button
               type="button"
               onClick={async () => {
@@ -215,6 +224,8 @@ export const RosterConfirmCard: React.FC<RosterConfirmCardProps> = ({
         </div>
       </div>
 
+      {!isConfirmed && <LaunchOptions p={proposal} rows={rows} change={setRows} people={allMembers} options={launch}/>}
+      {problem&&<div role="alert" className="text-xs text-red-600">{problem}</div>}
       {/* Step 2: Member Roster Rows */}
       <div className="space-y-1.5">
         {rows.map((row, idx) => {
@@ -244,7 +255,7 @@ export const RosterConfirmCard: React.FC<RosterConfirmCardProps> = ({
                     const nextCli = clis.find((c) => c.id === e.target.value);
                     updateRow(idx, {
                       cliId: e.target.value,
-                      model: nextCli?.config.defaultModel || nextCli?.models[0] || ''
+                      model: nextCli?.config.allowedModels?.[0] || nextCli?.config.defaultModel || nextCli?.models[0] || ''
                     });
                   }}
                   className="rounded-lg border border-[#e2e5ec] bg-white px-2 py-1 text-[11.5px] text-[#334155] outline-none focus:border-[#0f172a]"
@@ -290,6 +301,7 @@ export const RosterConfirmCard: React.FC<RosterConfirmCardProps> = ({
                   </button>
                 )}
               </div>
+              {!isConfirmed && <ModelCheck cliId={row.cliId} model={row.model} reasoningEffort={row.reasoningEffort} />}
               {row.reason && <div className="text-[11px] text-[#64748b]">分工说明：{row.reason}</div>}
             </div>
           );
@@ -329,12 +341,12 @@ export const RosterConfirmCard: React.FC<RosterConfirmCardProps> = ({
 
           <button
             type="button"
-            disabled={submitting || rows.length === 0}
+            disabled={submitting || (!launch.createOnly && !rows.length)}
             onClick={() => void handleConfirm()}
             className="inline-flex items-center gap-1.5 rounded-xl bg-[#0f172a] px-4 py-1.5 text-[12px] font-semibold text-white shadow-2xs transition-colors hover:bg-[#1e293b] disabled:opacity-50"
           >
             <Building2 className="h-3.5 w-3.5" />
-            {submitting ? '正在建群并派发...' : `确认阵容并 @分派 (${rows.length}人)`}
+            {submitting ? '正在建群并派发...' : launch.createOnly ? '确认建群，不派单' : `确认阵容并 @分派 (${rows.length}人)`}
           </button>
         </div>
       )}

@@ -1,7 +1,8 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { Building2, Sparkles, X, Plus, MessageCircle, Pencil } from 'lucide-react';
+import { Building2, Sparkles, X, Plus, MessageCircle, Pencil, Trash2 } from 'lucide-react';
 import type { DetectedCli, FmcState, OrgChatGroup, OrgMember, BenchmarkCache } from '../types';
 import { modelsFor, suggestPosts, parseProposal, type Post } from '../staffing';
+import { getMemberVisualState } from './OrgAvatar';
 
 interface Props {
   open: boolean;
@@ -49,24 +50,45 @@ export function DepartmentTree({
             [d.name, m.teamName, m.nickname, m.model, m.persona].join(' ').toLowerCase().includes(query)
         );
         if (!people.length && (query || !d.id)) return null;
-        const row = (m: OrgMember) => (
-          <button
-            key={m.id}
-            title={m.persona + ' · 点击私聊'}
-            onClick={() => chat(m)}
-            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-indigo-50"
-          >
-            <i
-              className={
-                'h-1.5 w-1.5 shrink-0 rounded-full ' +
-                (m.status === 'busy' ? 'bg-amber-500' : m.status === 'error' ? 'bg-red-500' : 'bg-emerald-500')
-              }
-            />
-            <span className="flex-1 truncate">{m.nickname}</span>
-            <small>{m.isDepartmentLead ? '部长' : m.isTeamLead ? '组长' : ''}</small>
-            <MessageCircle size={12} />
-          </button>
-        );
+        const row = (m: OrgMember) => {
+          const vis = getMemberVisualState(m);
+          const tipParts = [
+            m.persona,
+            vis.isBusy
+              ? '状态：繁忙工作中'
+              : vis.isUnavailable
+                ? `模型不可用：${vis.reason || '需更换模型'}${vis.suggestedModel ? `（建议换为 ${vis.suggestedCliId}/${vis.suggestedModel}）` : ''}`
+                : vis.isDegraded
+                  ? `受限：${vis.reason || vis.longLabel}`
+                  : '状态：休闲待命',
+            '点击私聊'
+          ].filter(Boolean);
+          return (
+            <button
+              key={m.id}
+              title={tipParts.join(' · ')}
+              onClick={() => chat(m)}
+              className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-indigo-50"
+            >
+              <i className={`h-1.5 w-1.5 shrink-0 rounded-full ${vis.dotClass}`} />
+              <span className={`flex-1 truncate ${vis.isUnavailable ? 'text-slate-400' : ''}`}>
+                {m.nickname}
+              </span>
+              {vis.isUnavailable ? (
+                <span className="shrink-0 rounded bg-slate-200/90 px-1 py-0.2 text-[9.5px] font-semibold text-slate-600">
+                  不可用
+                </span>
+              ) : vis.isDegraded ? (
+                <span className="shrink-0 rounded bg-amber-100 px-1 py-0.2 text-[9.5px] font-semibold text-amber-700">
+                  {vis.shortLabel}
+                </span>
+              ) : (
+                <small>{m.isDepartmentLead ? '部长' : m.isTeamLead ? '组长' : ''}</small>
+              )}
+              <MessageCircle size={12} />
+            </button>
+          );
+        };
         return (
           <details key={d.id + Boolean(query)} open={query ? true : undefined} className="mb-1 text-slate-600">
             <summary className="cursor-pointer rounded-lg px-2 py-2 font-medium hover:bg-slate-100">
@@ -251,7 +273,7 @@ function Directory({ state, clis, onClose, onStateChange, onOpenGroup }: Props) 
     }
     if (
       !confirm(
-        '将用户画像、项目名称与简介、岗位名称、已启用模型与能力摘要发给当前 Muse 对话。请确认这些字段未包含敏感信息。继续吗？'
+        '将用户画像、项目名称与简介、岗位名称、已启用模型与能力摘要发给 Muse「系统运维」支线（不会混入日常主对话）。请确认这些字段未包含敏感信息。继续吗？'
       )
     )
       return;
@@ -278,13 +300,15 @@ function Directory({ state, clis, onClose, onStateChange, onOpenGroup }: Props) 
           '[{"department":"部门","team":"小组","nickname":"岗位","persona":"方法","cliId":"候选ID","model":"候选模型","reason":"匹配依据"}]' +
           token +
           '\n' +
-          JSON.stringify(payload)
+          JSON.stringify(payload),
+        undefined,
+        { threadId: 'system', category: 'role', logTitle: '部门与岗位规划' }
       );
       if (!sent.ok) throw Error(sent.message);
       for (let i = 0; i < 45 && active.current; i++) {
         await new Promise((r) => setTimeout(r, 2000));
         if (!active.current) return;
-        const msgs = (await window.fmc.readMuseMessages()).messages;
+        const msgs = (await window.fmc.readMuseMessages('system')).messages;
         const reply = msgs.filter((m) => m.role === 'muse' && m.text.includes(token)).pop();
         if (!reply) continue;
         const rows = parseProposal(reply.text, token, available);
@@ -395,6 +419,19 @@ function Directory({ state, clis, onClose, onStateChange, onOpenGroup }: Props) 
                       </button>
                       <button title="编辑" onClick={() => edit(m)}>
                         <Pencil size={14} />
+                      </button>
+                      <button
+                        title="删除并归档此员工"
+                        className="text-slate-400 hover:text-rose-600"
+                        onClick={() =>
+                          void run(async () => {
+                            if (!confirm(`从通讯录和项目群移除「${m.nickname}」？历史对话会保留，之后可随时恢复。`)) return;
+                            onStateChange(await window.fmc.archiveEmployee(m.id));
+                            if (selected === m.id) setDraft(undefined);
+                          })
+                        }
+                      >
+                        <Trash2 size={14} />
                       </button>
                       <button
                         title="私聊"
@@ -551,12 +588,12 @@ function Directory({ state, clis, onClose, onStateChange, onOpenGroup }: Props) 
                     移出部门
                   </button>
                 )}
-                {selected && !selected.startsWith('omem-cli-') && (
+                {selected && (
                   <button
                     className={button + ' ml-2 text-rose-600'}
                     onClick={() =>
                       void run(async () => {
-                        if (!confirm('从通讯录和项目移除此岗位？保留历史对话，可恢复到独立员工。')) return;
+                        if (!confirm('从通讯录和项目移除此岗位？保留历史对话，可随时恢复。')) return;
                         onStateChange(await window.fmc.archiveEmployee(selected));
                         setDraft(undefined);
                       })

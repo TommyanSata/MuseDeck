@@ -7781,6 +7781,131 @@ app.whenReady().then(async () => {
       return { ok: true, enabled };
     },
     getSystemHealth: () => keepAwake?.pollHealth() || null,
+    workflowMarketOverview: () => {
+      const market = initWorkflowMarket();
+      const listed = market.list();
+      return {
+        templates: [...listed.builtin, ...listed.library],
+        drafts: listed.drafts,
+        runs: listed.runs
+      };
+    },
+    workflowMarketPlan: async ({ goal, templateId, projectGroupId, permissionCeiling }) => {
+      const market = initWorkflowMarket();
+      const listed = market.list();
+      const allTemplates = [...listed.builtin, ...listed.library];
+      const st = store.getState();
+      const requestedPermission = permissionCeiling || st.permissionLevel || 'default';
+      if (templateId) {
+        const tpl = allTemplates.find((t) => t.id === templateId);
+        if (!tpl) return { ok: false, error: '未找到指定工作流模板' };
+        return market.createDraft({
+          templateId: tpl.id,
+          yaml: tpl.yaml,
+          planSource: 'template',
+          goal: goal || tpl.description || '手机端发起工作流',
+          projectGroupId,
+          requestedPermission
+        });
+      }
+      const q = goal.toLowerCase();
+      const scored = allTemplates
+        .map((tpl) => {
+          const hay = [tpl.name, tpl.description, tpl.when || '', ...(tpl.tags || [])].join(' ').toLowerCase();
+          let score = 0;
+          for (const token of q.split(/[\s,，。；;、/]+/).filter((w) => w.length >= 2)) {
+            if (hay.includes(token)) score += 2;
+          }
+          return { tpl, score };
+        })
+        .sort((a, b) => b.score - a.score);
+      const top = scored[0]?.tpl || allTemplates[0];
+      if (!top) return { ok: false, error: '工作流市场暂无可用模板' };
+      const created = market.createDraft({
+        templateId: top.id,
+        yaml: top.yaml,
+        planSource: 'ai_matched',
+        goal,
+        projectGroupId,
+        requestedPermission
+      });
+      return {
+        ...created,
+        planSource: 'ai_matched',
+        matchedReason: `已为你匹配「${top.name}」`
+      };
+    },
+    workflowMarketApproveDraft: async (draftId, projectGroupId, expectedRevision) => {
+      const market = initWorkflowMarket();
+      const draft = market.list().drafts.find((d) => d.id === draftId);
+      if (!draft) return { ok: false, error: '未找到待审批草案' };
+      if (expectedRevision !== undefined && draft.revision !== expectedRevision) {
+        return { ok: false, error: `草案版本已变更（当前 v${draft.revision}），请刷新后重试` };
+      }
+      let targetGroupId = projectGroupId || draft.projectGroupId || '';
+      let createdGroupId: string | null = null;
+      if (!targetGroupId) {
+        const memberIds = Array.from(
+          new Set(
+            Object.values(draft.stepBindings || {})
+              .map((b) => b.memberId)
+              .filter((id): id is string => Boolean(id && id !== '__muse__'))
+          )
+        );
+        const created = groupOrg.createProjectGroup({
+          name: `${draft.spec.short_name || draft.spec.name} · ${draft.goal.slice(0, 14) || '新流程'}`,
+          description: draft.goal,
+          memberIds,
+          enableMuseThread: true,
+          includeMuseKickoff: false
+        });
+        targetGroupId = created.id;
+        createdGroupId = created.id;
+      }
+      const res = market.approveDraft(draftId, targetGroupId, expectedRevision);
+      if (!res.ok) {
+        if (createdGroupId) {
+          try {
+            groupOrg.deleteGroup(createdGroupId);
+          } catch {
+            // ignore rollback
+          }
+        }
+        return res;
+      }
+      broadcast('state:changed', store.getState());
+      broadcast('workflowRuns:changed', market.listRuns());
+      return { ...res, projectGroupId: targetGroupId };
+    },
+    workflowMarketDeleteDraft: (draftId) => {
+      const market = initWorkflowMarket();
+      return market.deleteDraft(draftId);
+    },
+    workflowMarketAdvanceStep: (runId, stepId, outcome, summary) => {
+      const market = initWorkflowMarket();
+      const res = market.advanceRunStep(runId, stepId, {
+        outputSummary: summary,
+        branchLabel: outcome === 'send_back' ? 'send_back' : undefined,
+        reviewNote: outcome === 'send_back' ? summary || '手机端打回返工' : undefined
+      });
+      if (res.ok) broadcast('workflowRuns:changed', market.listRuns());
+      return res;
+    },
+    workflowMarketCancelRun: (runId) => {
+      const market = initWorkflowMarket();
+      const res = market.cancelRun(runId);
+      if (res.ok && res.cancelledTaskIds?.length) {
+        for (const tid of res.cancelledTaskIds) {
+          try {
+            runner.cancel(tid);
+          } catch {
+            // ignore
+          }
+        }
+      }
+      if (res.ok) broadcast('workflowRuns:changed', market.listRuns());
+      return res;
+    },
     mutateOpenQuestion: async (payload) => {
       if (mutateOpenQuestionBridge) return mutateOpenQuestionBridge(payload);
       return store.getState();

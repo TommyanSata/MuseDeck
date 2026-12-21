@@ -1,3 +1,4 @@
+import {LaunchOptions, ModelCheck, useLaunch} from '../components/ProjectLaunch';
 import React, { useState } from 'react';
 import { Building2, Check, Crown, Loader2, Plus, Trash2, Users, X } from 'lucide-react';
 import {
@@ -40,7 +41,10 @@ export const MobileRosterCard: React.FC<MobileRosterCardProps> = ({
   const [groupAction, setGroupAction] = useState<'create_new' | 'use_existing'>(proposal.groupAction);
   const [targetGroupName, setTargetGroupName] = useState(proposal.targetGroupName);
   const [targetGroupId, setTargetGroupId] = useState(proposal.targetGroupId || '');
+  const [repoPath,setRepoPath]=useState(proposal.groupAction==='create_new'?proposal.repoPath||'':'');
   const [rows, setRows] = useState<OrgProposedMember[]>(proposal.members || []);
+  const launch=useLaunch(proposal,groupAction==='create_new');
+  const [problem,setProblem]=useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const isConfirmed = proposal.status === 'confirmed';
@@ -62,7 +66,7 @@ export const MobileRosterCard: React.FC<MobileRosterCardProps> = ({
         tempId: `mob-${Date.now()}`,
         nickname: `协同专员 ${prev.length + 1}`,
         cliId: first.id,
-        model: first.defaultModel || first.models[0] || '',
+        model: first.models[0] || first.defaultModel || '',
         reasoningEffort: 'medium',
         persona: '配合项目群成员完成指定任务并回传结果',
         taskBrief: proposal.taskPrompt,
@@ -95,29 +99,33 @@ export const MobileRosterCard: React.FC<MobileRosterCardProps> = ({
   };
 
   const handleConfirm = async () => {
-    if (rows.length === 0 || submitting) return;
+    if ((!rows.length && !launch.createOnly) || submitting) return;
+    setProblem('');
     setSubmitting(true);
     try {
       const res = await apiFetch<MobileOrgPatch & { group?: OrgChatGroup }>('/api/mobile/org/confirm-roster', {
         method: 'POST',
         body: JSON.stringify({
+          ...launch.payload(rows),
           proposalId: proposal.proposalId,
           sourceGroupId,
           messageId,
           groupAction,
           targetGroupName: targetGroupName.trim() || proposal.targetGroupName,
           targetGroupId: groupAction === 'use_existing' ? targetGroupId || sourceGroupId : undefined,
-          repoPath: proposal.repoPath,
+          repoPath: groupAction==='create_new'?repoPath.trim():undefined,
           members: rows
         })
       });
       if (res.ok) {
         onOrgPatch(res);
         if (res.group) onConfirmed(res.group);
-        showToast(`已确认阵容并 @分派 ${rows.length} 位成员`);
+        showToast(launch.createOnly?"已建群":`已确认阵容并 @分派 ${rows.length} 位成员`);
       } else {
         showToast(res.error || '确认分派失败');
       }
+    } catch (e) {
+      setProblem(String(e));
     } finally {
       setSubmitting(false);
     }
@@ -201,6 +209,7 @@ export const MobileRosterCard: React.FC<MobileRosterCardProps> = ({
               }}
               className="min-w-0 flex-1 rounded-lg border border-[#e2e5ec] bg-white px-2.5 py-1.5 text-[12px] text-[#0f172a] outline-none"
             >
+              <option value="">选择已有项目群</option>
               {projectGroups.map((g) => (
                 <option key={g.id} value={g.id}>
                   {g.name}
@@ -211,6 +220,10 @@ export const MobileRosterCard: React.FC<MobileRosterCardProps> = ({
         </div>
       </div>
 
+      {!isConfirmed && groupAction==='create_new' && <input value={repoPath} onChange={e=>setRepoPath(e.target.value)}
+        className="w-full min-w-0 rounded-xl border p-2 text-xs" placeholder={'自动创建 · '+(proposal.projectRoot||'默认目录')+' / '+targetGroupName}/>}
+      {!isConfirmed && <LaunchOptions mobile={apiFetch} p={proposal} rows={rows} change={setRows} people={orgMembers} options={launch}/>}
+      {problem&&<div role="alert" className="text-xs text-red-600">{problem}</div>}
       {/* Step 2: Member Roster */}
       <div className="space-y-2">
         {rows.map((row, idx) => {
@@ -254,7 +267,7 @@ export const MobileRosterCard: React.FC<MobileRosterCardProps> = ({
                     const nextCli = cliPool.find((c) => c.id === e.target.value);
                     updateRow(idx, {
                       cliId: e.target.value,
-                      model: nextCli?.defaultModel || nextCli?.models[0] || ''
+                      model: nextCli?.models[0] || nextCli?.defaultModel || ''
                     });
                   }}
                   className="col-span-4 rounded-lg border border-[#e2e5ec] bg-white px-1.5 py-1 text-[11px] text-[#334155]"
@@ -290,6 +303,7 @@ export const MobileRosterCard: React.FC<MobileRosterCardProps> = ({
                   <option value="xhigh">Max</option>
                 </select>
               </div>
+              {!isConfirmed && <ModelCheck cliId={row.cliId} model={row.model} reasoningEffort={row.reasoningEffort} mobile={apiFetch}/>}
               {row.reason && <div className="text-[10.5px] text-[#64748b]">分工：{row.reason}</div>}
             </div>
           );
@@ -329,7 +343,7 @@ export const MobileRosterCard: React.FC<MobileRosterCardProps> = ({
 
           <button
             type="button"
-            disabled={submitting || rows.length === 0}
+            disabled={submitting || (!launch.createOnly && !rows.length)}
             onClick={() => void handleConfirm()}
             className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#0f172a] py-2.5 text-[12.5px] font-semibold text-white shadow-2xs active:bg-[#1e293b] disabled:opacity-50"
           >
@@ -338,7 +352,7 @@ export const MobileRosterCard: React.FC<MobileRosterCardProps> = ({
             ) : (
               <Building2 className="h-3.5 w-3.5" />
             )}
-            {submitting ? '正在建群并 @分派...' : `确认阵容并 @分派 (${rows.length}人)`}
+            {submitting ? '正在建群并 @分派...' : launch.createOnly ? '确认建群，不派单' : `确认阵容并 @分派 (${rows.length}人)`}
           </button>
         </div>
       )}

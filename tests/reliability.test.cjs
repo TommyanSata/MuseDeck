@@ -16,12 +16,21 @@ function fixture(t, name) {
   });
   const app = { getPath: () => dir, getVersion: () => 'test' };
   const exports = {};
-  new Function('require', 'exports', js)(id => {
-    if (id === './messageHistory') {
-      const history = {};
-      new Function('require', 'exports', ts.transpile(fs.readFileSync(path.join(__dirname, '../electron/messageHistory.ts'), 'utf8'), { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true }))(require, history);
-      return history;
-    }
+  const localCache = new Map();
+  const loadLocal = (modPath) => {
+    const clean = modPath.replace(/^\.\//, '');
+    if (localCache.has(clean)) return localCache.get(clean);
+    const tsFile = path.join(__dirname, '../electron', `${clean}.ts`);
+    if (!fs.existsSync(tsFile)) return require(modPath);
+    const modExports = {};
+    localCache.set(clean, modExports);
+    const modJs = ts.transpile(fs.readFileSync(tsFile, 'utf8'), {
+      module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true
+    });
+    new Function('require', 'exports', modJs)(customRequire, modExports);
+    return modExports;
+  };
+  const customRequire = (id) => {
     if (id === 'electron') return { app };
     if (id === './cliScanner') return { CLI_REGISTRY: [] };
     if (id === './appUpdater') {
@@ -30,8 +39,10 @@ function fixture(t, name) {
         fetchTrustedMobileApk: async () => ({ ok: false, error: 'stub' })
       };
     }
+    if (id.startsWith('./')) return loadLocal(id);
     return require(id);
-  }, exports);
+  };
+  new Function('require', 'exports', js)(customRequire, exports);
   return { dir, ...exports };
 }
 

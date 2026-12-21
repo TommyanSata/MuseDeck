@@ -85,19 +85,20 @@ export const ProjectBrainModal: React.FC<ProjectBrainModalProps> = ({
 
   const cliMembers = (state.orgMembers || []).filter((m) => m.kind === 'cli');
 
-  const loadAll = async () => {
+  const loadAll = async (checkExternal = false) => {
     if (!projectId) return;
     setLoading(true);
     try {
-      const [snap, extDelta] = await Promise.all([
-        window.fmc.getProjectBrain(projectId),
-        window.fmc.detectProjectExternalDelta(projectId)
-      ]);
+      const snap = await window.fmc.getProjectBrain(projectId);
       if (snap) {
         setBrain(snap);
         setEditDraft(snap.docs[selectedDocKey] || '');
       }
-      setDelta(extDelta);
+      if (checkExternal) {
+        setDelta(await window.fmc.detectProjectExternalDelta(projectId));
+      } else {
+        setDelta(null);
+      }
     } finally {
       setLoading(false);
     }

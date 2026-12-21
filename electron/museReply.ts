@@ -1,6 +1,119 @@
 // No Electron dependencies: also used for legacy mobile caches.
+// Browser-safe thread constants & system message classifier (shared with electron/museThreads.ts and src/).
+export const MAIN_MUSE_THREAD_ID = 'main';
+export const SYSTEM_MUSE_THREAD_ID = 'system';
+export function getProjectMuseThreadId(groupId?: string | null): string {
+  const clean = (groupId || '').trim();
+  if (!clean || clean === 'ogrp-proj-default') return MAIN_MUSE_THREAD_ID;
+  return `proj:${clean}`;
+}
+export function classifyMuseSystemMessage(m: {
+  role: string;
+  text?: string;
+  hasMediaOrActions?: boolean;
+}): { isSystem: true; category: string; label: string } | null {
+  const raw = (m.text || '').trim();
+  if (!raw) return null;
+  if (m.role === 'user') {
+    if (raw.startsWith('【MuseDeck 云端协作')) {
+      return { isSystem: true, category: 'cloud_job', label: raw.split('】')[0].slice(1) };
+    }
+    if (
+      /^【(?:MuseDeck|FMC)\s*(?:调度协议|初始站点权限|连通性|自动同步)/i.test(raw) ||
+      raw.includes('# MuseDeck 本地多智能体调度协议') ||
+      raw.includes('# FMC 本地多智能体调度协议') ||
+      raw.startsWith('【首次连通与站点访问权限预检】')
+    ) {
+      const revM = raw.match(/Rev\s*#(\d+)/i);
+      const isPerm = raw.includes('权限') || raw.includes('预检');
+      return {
+        isSystem: true,
+        category: isPerm ? 'permission' : 'protocol',
+        label: isPerm
+          ? '已静默完成站点权限与连通性预检'
+          : `已静默同步调度协议与接口凭证${revM ? ` (Rev #${revM[1]})` : ''}`
+      };
+    }
+    if (raw.startsWith('【项目交接】') || (raw.startsWith('【项目：') && raw.includes('MuseDeck 调度协议'))) {
+      const revM = raw.match(/Rev\s*#(\d+)/i);
+      return {
+        isSystem: true,
+        category: 'protocol',
+        label: `已发送项目交接开场白与协议握手${revM ? ` (Rev #${revM[1]})` : ''}`
+      };
+    }
+    if (/^【(?:FMC\s*)?工作流自动回执/.test(raw)) {
+      const roundM = raw.match(/第\s*\d+\/\d+\s*轮完成/);
+      return {
+        isSystem: true,
+        category: 'workflow',
+        label: `已向 Muse 静默回传本地 CLI 执行结果与 Diff${roundM ? ` · ${roundM[0]}` : ''}`
+      };
+    }
+    if (raw.startsWith('【用户已批准项目归属】') || raw.startsWith('【用户已确认项目归属】'))
+      return { isSystem: true, category: 'workflow', label: '已向 Muse 同步确认项目归属' };
+    if (raw.startsWith('【用户已批准执行方案】') || raw.startsWith('【用户已选择 '))
+      return { isSystem: true, category: 'workflow', label: '已向 Muse 同步批准执行方案' };
+    if (raw.startsWith('【用户对项目归属提出修改】'))
+      return { isSystem: true, category: 'workflow', label: '已向 Muse 同步项目归属修改要求' };
+    if (raw.startsWith('【用户对执行方案提出修改意见】'))
+      return { isSystem: true, category: 'workflow', label: '已向 Muse 同步执行方案修改意见' };
+    if (raw.startsWith('【用户验收反馈】') || raw.startsWith('【用户验收修改意见'))
+      return { isSystem: true, category: 'workflow', label: '已向 Muse 同步验收修改反馈' };
+    if (raw.startsWith('【MuseDeck 通知】'))
+      return { isSystem: true, category: 'workflow', label: '已向 Muse 同步工作流预算与状态更新' };
+    if (/^【项目群「[^」]+」协同完成】/.test(raw))
+      return { isSystem: true, category: 'workflow', label: raw.split('】')[0].slice(1) };
+    if (raw.startsWith('【企业项目入驻建档通知】'))
+      return { isSystem: true, category: 'workflow', label: '已向 Muse 发送项目入驻建档通知' };
+    if (raw.includes('/api/v1/clis/apply-recommendations'))
+      return { isSystem: true, category: 'role', label: '已向 Muse 请求定制专属 CLI 职能智能推荐' };
+    if (raw.startsWith('【MuseDeck 云端权威榜单刷新任务】') || raw.includes('/api/v1/benchmarks/update'))
+      return { isSystem: true, category: 'benchmark', label: '已向 Muse 请求云端刷新权威评测榜单' };
+    if (
+      raw.startsWith('【⚡ CLI 额度触顶') ||
+      raw.startsWith('【额度恢复自动续跑') ||
+      raw.startsWith('【额度冷却结束') ||
+      raw.startsWith('【群聊限额自动续跑已排程】')
+    )
+      return { isSystem: true, category: 'quota', label: '检测到 CLI 限额，已同步接力 / 自动续跑' };
+    return null;
+  }
+  if (m.role === 'muse' && !m.hasMediaOrActions && raw.length < 360) {
+    if (/^Rev\s*#\d+\s*(?:已覆盖|已更新|记下了|已就绪|已收到|收到)/i.test(raw)) {
+      const revM = raw.match(/Rev\s*#(\d+)/i);
+      return {
+        isSystem: true,
+        category: 'protocol',
+        label: `Muse 已静默更新协议记忆${revM ? ` (Rev #${revM[1]})` : ''}`
+      };
+    }
+    if (/^(?:已自主检索并同步最新大模型榜单|握手成功|已就绪)[。！!]?$/i.test(raw)) {
+      return {
+        isSystem: true,
+        category: raw.includes('榜单') ? 'benchmark' : 'protocol',
+        label: `Muse 回执：${raw}`
+      };
+    }
+  }
+  return null;
+}
+
 // Match only the site's per-message toolbar controls, never the reply text.
-export const museToolbarLabel = /^(?:留下心情|更多选项|更多選項|Leave a reaction|Add reaction|More options)$/i;
+export const museToolbarLabel =
+  /^(?:留下心情|更多选项|更多選項|共享页面|共享頁面|Share page|Leave a reaction|Add reaction|More options)$/i;
+
+// Match buttons whose sole purpose on the Muse page is opening/enlarging an image in a lightbox.
+export const museImageOpenLabel =
+  /^(?:(?:打开|打開|查看|放大|预览|預覽|展开|展開|点击(?:查看|打开|放大)?)\s*(?:生成的|完整|原始|大)?\s*(?:图片|圖片|图像|圖像|照片|图表|圖表|大图|大圖)|(?:生成的图片|生成的圖片|图片预览|圖片預覽)|(?:open|view|expand|enlarge|preview|zoom(?:\s+in\s+on)?)\s+(?:generated\s+|full(?:[- ]size)?\s+|original\s+|larger\s+)?(?:image|photo|picture|chart|figure))\s*[:：\-—·]?\s*/i;
+
+export function isMuseImageOpenLabel(label: string): boolean {
+  return museImageOpenLabel.test((label || '').trim());
+}
+
+export function stripMuseImageOpenPrefix(label: string): string {
+  return (label || '').trim().replace(museImageOpenLabel, '').trim();
+}
 
 type Reply = {
   role: string;
@@ -9,14 +122,32 @@ type Reply = {
   spaceCard?: { title: string };
   podcastCard?: { title: string };
   images?: Array<{ src: string; alt?: string }>;
-  actions?: Array<{ label: string }>;
+  actions?: Array<{ label: string; thumb?: string }>;
 };
 export function cleanMuseReply<T extends Reply>(message: T): T {
   if (message.role !== 'muse') return message;
   if (message.actions?.length) {
-    const actions = message.actions.filter((a) => !museToolbarLabel.test(a.label.trim()));
-    if (actions.length !== message.actions.length)
-      message = { ...message, actions: actions.length ? actions : undefined };
+    const existingSrc = new Set((message.images || []).map((im) => im.src));
+    const promotedImages: Array<{ src: string; alt?: string }> = [];
+    const actions = message.actions.filter((a) => {
+      const label = (a.label || '').trim();
+      if (museToolbarLabel.test(label)) return false;
+      if (a.thumb && isMuseImageOpenLabel(label)) {
+        if (!existingSrc.has(a.thumb)) {
+          existingSrc.add(a.thumb);
+          promotedImages.push({ src: a.thumb, alt: stripMuseImageOpenPrefix(label) || undefined });
+        }
+        return false;
+      }
+      return true;
+    });
+    if (actions.length !== message.actions.length) {
+      message = {
+        ...message,
+        actions: actions.length ? actions : undefined,
+        images: promotedImages.length ? [...(message.images || []), ...promotedImages] : message.images,
+      };
+    }
   }
   const card = message.mdCard || message.spaceCard;
   if (!card && !message.images?.length) return message;

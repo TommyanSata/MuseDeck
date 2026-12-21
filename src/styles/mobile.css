@@ -1,0 +1,104 @@
+/* ============================================================================
+ * MuseDeck Mobile Shell — Kettu-inspired Warm Editorial Surfaces & Touch Polish
+ * Mirrors Kettu's phone.css touch ergonomics while staying 100% synced with
+ * desktop tokens.css (light warm paper + dark obsidian + atomic theme switch).
+ * ============================================================================ */
+
+#mobile-root {
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+  background: var(--bg-desk);
+  color: var(--text-primary);
+}
+
+/* Prevent iOS Safari / WKWebView auto-zoom on form controls < 16px */
+@media (max-width: 719px) {
+  #mobile-root input:not([type='checkbox']):not([type='radio']):not([type='range']),
+  #mobile-root textarea,
+  #mobile-root select {
+    font-size: 16px;
+  }
+
+  /* Hide desktop keyboard shortcut badges on phones */
+  #mobile-root kbd {
+    display: none;
+  }
+}
+
+/* Frosted editorial header & bottom tab bar */
+.md-mobile-header {
+  background: color-mix(in srgb, var(--bg-desk) 88%, transparent);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.md-mobile-tabbar {
+  background: color-mix(in srgb, var(--bg-floating) 90%, transparent);
+  backdrop-filter: blur(20px) saturate(1.45);
+  -webkit-backdrop-filter: blur(20px) saturate(1.45);
+  border-top: 1px solid var(--border-subtle);
+  box-shadow: 0 -4px 20px -8px rgba(15, 23, 42, 0.08);
+}
+
+[data-theme='dark'] .md-mobile-tabbar {
+  box-shadow: 0 -6px 24px -8px rgba(0, 0, 0, 0.5);
+}
+
+/* Elevated composer pill (desktop-parity rounded card) */
+.md-mobile-composer {
+  background: var(--bg-floating);
+  border: 1px solid var(--border-default);
+  border-radius: 20px;
+  box-shadow: 0 2px 10px -4px rgba(15, 23, 42, 0.07);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.md-mobile-composer:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border-strong));
+  box-shadow: 0 4px 16px -6px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+/* Native-feeling Bottom Sheet */
+@keyframes md-sheet-slide-up {
+  from {
+    transform: translateY(100%);
+    opacity: 0.7;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.md-bottom-sheet {
+  background: var(--bg-floating);
+  border-top: 1px solid var(--border-subtle);
+  border-top-left-radius: 22px;
+  border-top-right-radius: 22px;
+  box-shadow: 0 -12px 40px -10px rgba(15, 23, 42, 0.22);
+  animation: md-sheet-slide-up 210ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+[data-reduce-motion='true'] .md-bottom-sheet {
+  animation: none;
+}
+
+/* Semantic surface helpers so legacy hardcoded colors harmonize across light/dark */
+.md-mobile-surface {
+  background: var(--bg-desk);
+  color: var(--text-primary);
+}
+
+.md-mobile-card {
+  background: var(--bg-floating);
+  border: 1px solid var(--border-subtle);
+  border-radius: 16px;
+}
+
+/* Minimum 44px touch targets for interactive mobile buttons */
+.md-touch-btn {
+  min-height: 40px;
+  min-width: 40px;
+  touch-action: manipulation;
+}

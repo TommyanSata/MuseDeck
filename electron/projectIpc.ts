@@ -1,3 +1,4 @@
+import { projectDirectory } from './projectLaunch';
 import { ipcMain } from 'electron';
 import crypto from 'crypto';
 import path from 'path';
@@ -46,7 +47,7 @@ export function registerProjectIpc(
       const proj = store.addProject({
         name: input.name,
         description: input.description,
-        repoPath: input.repoPath,
+        repoPath: projectDirectory(store.getState(), input.name, input.repoPath),
         createdBy: input.createdBy || 'user'
       });
       groupOrg?.syncProjectsAndMembers(true);

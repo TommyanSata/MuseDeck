@@ -35,6 +35,7 @@ export interface WorkflowConfig {
   decisionWeights?: DecisionPriorityWeights;
   userHabits?: string[];
   autoFetchBenchmarks?: boolean;
+  projectSecretary?: 'off'|'status'|'materials';
   cloudResearchFirst?: boolean;
   autonomousThinkingEnabled?: boolean;
   proactivePushEnabled?: boolean;
@@ -94,6 +95,8 @@ export interface CliUserConfig {
   limit30dTokens?: number;
   avatarUrl?: string;
   extraArgs: string;
+  /** 'auto' uses persistent streaming protocols (Codex app-server / Claude stream-json / ACP) with automatic fallback; 'process' forces legacy one-shot spawn. */
+  streamingProtocol?: 'auto' | 'process';
 }
 
 export type MobileAccessMode = 'mobile_web';
@@ -163,6 +166,14 @@ export interface MuseConfig {
   unreadProactiveCount?: number;
   lastProactiveText?: string;
   lastProactiveAt?: string;
+  /** Multi-thread Side Chat bindings keyed by threadId ('main' | 'system' | 'proj:<groupId>') */
+  threads?: Record<string, import('./museThreads').MuseThreadBinding>;
+  /** Count of unread warn/error entries in userData/muse-system-logs.json */
+  unreadSystemAlertCount?: number;
+  /** Whether to show hidden system/protocol messages inline in chat (default false) */
+  showSystemMessagesInChat?: boolean;
+  /** Transport channel preference: 'auto' (Noise protocol first, fallback WebView), 'protocol', or 'webview' */
+  transportMode?: 'auto' | 'protocol' | 'webview';
 }
 
 export interface SshTunnelConfig {
@@ -202,6 +213,25 @@ export interface ProjectGroup {
 export type OrgDecisionMode = 'smart' | 'habit' | 'custom';
 export type OrgMemberKind = 'user' | 'muse' | 'cli';
 export type OrgMemberStatus = 'idle' | 'busy' | 'error';
+export type OrgMemberAvailabilityState = 'available' | 'degraded' | 'unavailable';
+export type OrgMemberAvailabilityReason =
+  | 'ok'
+  | 'cli_not_installed'
+  | 'cli_disabled'
+  | 'cli_login_required'
+  | 'cli_cooldown'
+  | 'quota_exhausted'
+  | 'model_not_in_pool'
+  | 'model_unsupported';
+
+export interface OrgMemberAvailability {
+  state: OrgMemberAvailabilityState;
+  reasonCode: OrgMemberAvailabilityReason;
+  reason?: string;
+  suggestedCliId?: string;
+  suggestedModel?: string;
+  checkedAt: string;
+}
 
 export interface OrgMember {
   teamName?: string;
@@ -217,6 +247,8 @@ export interface OrgMember {
   departmentId?: string;
   isDepartmentLead?: boolean;
   status: OrgMemberStatus;
+  availability?: OrgMemberAvailability;
+  lastFailureNote?: string;
   currentTaskSummary?: string;
   createdAt: string;
   updatedAt: string;
@@ -240,6 +272,11 @@ export interface OrgDepartment {
 export type OrgChatGroupKind = 'project' | 'department' | 'member_dm';
 
 export interface OrgChatGroup {
+  policyOverride?: import('./projectPolicy').ProjectPolicyOverride;
+  secretaryReports?: {at:string; goal:string; summary:string; cloud:boolean; materials:{name:string;completed:boolean;answer:string}[]}[];
+  supervision?:import('./projectSupervision').Watch;
+  museReports?: {reviewNote?:string; authored?:boolean; reviewed?:boolean; topic?:string; date:string; text:string; at:string; failed:boolean}[];
+  dailyReport?: { cloud?:boolean; feedback?:string; time: string; memberId: string; prompt: string; lastDate?: string; enabled: boolean };
   id: string;
   kind: OrgChatGroupKind;
   name: string;
@@ -251,6 +288,12 @@ export interface OrgChatGroup {
   /** Members explicitly removed by user so auto-sync will not silently re-add them */
   excludedMemberIds?: string[];
   status: 'idle' | 'pending_confirm' | 'active';
+  /** Bound Muse Side Chat threadId ('proj:<groupId>') for non-default project groups */
+  museThreadId?: string;
+  /** Whether the user opted into a dedicated Muse Side Chat when creating this project */
+  museThreadWanted?: boolean;
+  /** Remembered active tab inside a project group ('muse' | 'group') */
+  lastActiveView?: 'muse' | 'group';
   lastMessagePreview: string;
   lastMessageAt: string;
   createdAt: string;
@@ -265,6 +308,7 @@ export interface OrgProposedMember {
   model: string;
   reasoningEffort: ReasoningEffort;
   persona: string;
+  roleBoundary?: string;
   departmentId?: string;
   isDepartmentLead?: boolean;
   taskBrief: string;
@@ -272,6 +316,11 @@ export interface OrgProposedMember {
 }
 
 export interface OrgRosterProposal {
+  defaultMembers?:OrgProposedMember[];
+  policy?: import('./projectPolicy').ProjectPolicy;
+  teamworkBlueprint?: import('./teamworkEngine').TeamworkBlueprintDraft;
+  projectRoot?: string;
+  dailyTime?: string;
   proposalId: string;
   taskTitle: string;
   taskPrompt: string;
@@ -290,6 +339,7 @@ export interface OrgRosterProposal {
 export interface OrgChatMessage {
   id: string;
   groupId: string;
+  topicId?: string;
   senderId: string;
   senderName: string;
   senderKind: OrgMemberKind;
@@ -378,6 +428,7 @@ export interface CustomAcpAgentConfig {
 }
 
 export interface AppSettings {
+  projectRoot?: string;
   fontSize: 'small' | 'normal' | 'large' | 'xlarge';
   fontFamily: 'system' | 'yahei' | 'inter' | 'mono';
   monoFont: 'system' | 'cascadia' | 'jetbrains' | 'consolas';
@@ -386,6 +437,10 @@ export interface AppSettings {
   checkUpdateOnStartup?: boolean;
   keepAwakeOnTunnel?: boolean;
   museDisplayMode: MuseDisplayMode;
+  themeMode?: 'system' | 'light' | 'dark';
+  reduceMotion?: boolean;
+  sidebarLayout?: 'classic' | 'activity';
+  showMuseMascot?: boolean;
 }
 
 export interface OrgPendingQuotaResume {
@@ -483,7 +538,7 @@ function defaultState(): FmcState {
       decisionWeights: { capability: 45, price: 25, quota: 20, speed: 10 },
       userHabits: [],
       autoFetchBenchmarks: true,
-      cloudResearchFirst: true,
+      cloudResearchFirst: false,
       autonomousThinkingEnabled: true,
       proactivePushEnabled: true,
       quietHoursEnabled: true,

@@ -147,16 +147,18 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
       ].join('\n');
       await onSendReviewComments(compiled);
       setComments([]);
+    } catch (e) {
+      setError(String(e));
     } finally {
       setSendingComments(false);
     }
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-[#f8f9fb]">
+    <div className="flex min-h-0 flex-1 flex-col bg-[var(--canvas)]">
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e5e7ee] bg-white/95 px-4 py-2.5 backdrop-blur-md">
-        <div className="flex items-center gap-1 rounded-xl border border-[#e5e7ee] bg-[#f1f4f8] p-0.5 text-[11px] font-medium">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--bg-floating)] px-4 py-2.5 backdrop-blur-md">
+        <div className="flex items-center gap-1 rounded-xl border border-[var(--line)] bg-[var(--bg-subtle)] p-0.5 text-[11px] font-medium">
           {(
             [
               ['uncommitted', '未提交改动'],
@@ -169,7 +171,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
               type="button"
               onClick={() => setMode(id)}
               className={`rounded-lg px-2.5 py-1 transition-all ${
-                mode === id ? 'bg-white font-semibold text-[#0f172a] shadow-row' : 'text-[#64748b] hover:text-[#0f172a]'
+                mode === id ? 'bg-[var(--bg-floating)] font-semibold text-[var(--ink)] shadow-row' : 'text-[var(--muted)] hover:text-[var(--ink)]'
               }`}
             >
               {label}
@@ -179,7 +181,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
 
         <div className="flex items-center gap-2">
           {summary && (
-            <span className="rounded-lg border border-[#e5e7ee] bg-[#f8f9fb] px-2 py-0.5 font-mono text-[11px] text-[#475569] tabular-nums">
+            <span className="rounded-lg border border-[var(--line)] bg-[var(--bg-subtle)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)] tabular-nums">
               {summary}
             </span>
           )}
@@ -189,7 +191,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
               void loadCheckpoints();
               void loadDiff(mode, selectedTaskId);
             }}
-            className="rounded-xl border border-[#e2e5ec] bg-white p-1.5 text-[#475569] shadow-2xs transition-colors hover:border-[#cbd5e1] hover:bg-[#f8fafc] hover:text-[#0f172a]"
+            className="rounded-xl border border-[var(--line)] bg-[var(--bg-floating)] p-1.5 text-[var(--text-secondary)] shadow-2xs transition-colors hover:border-[var(--line)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink)]"
             title="刷新 Diff 与快照"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -199,16 +201,16 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
 
       {/* Checkpoint Selector + One-Click Revert Bar */}
       {mode === 'turn' && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#e5e7ee] bg-[#f6f7fa] px-4 py-2 text-[11.5px]">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--bg-subtle)] px-4 py-2 text-[11.5px]">
           <div className="flex min-w-0 flex-1 items-center gap-2">
-            <History className="h-3.5 w-3.5 shrink-0 text-[#64748b]" />
+            <History className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
             {checkpoints.length === 0 ? (
-              <span className="text-[#64748b]">暂无隐藏 Git 回合快照（执行新任务时自动拍摄，不污染 Git 提交）</span>
+              <span className="text-[var(--muted)]">暂无隐藏 Git 回合快照（执行新任务时自动拍摄，不污染 Git 提交）</span>
             ) : (
               <select
                 value={selectedTaskId}
                 onChange={(e) => setSelectedTaskId(e.target.value)}
-                className="max-w-md flex-1 truncate rounded-xl border border-[#e2e5ec] bg-white px-2.5 py-1 text-[11.5px] text-[#0f172a] shadow-2xs outline-none focus:border-[#0f172a]"
+                className="max-w-md flex-1 truncate rounded-xl border border-[var(--line)] bg-[var(--bg-floating)] px-2.5 py-1 text-[11.5px] text-[var(--ink)] shadow-2xs outline-none focus:border-[var(--line)]"
               >
                 {checkpoints.map((cp) => (
                   <option key={cp.taskId} value={cp.taskId}>
@@ -247,12 +249,12 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
             {error}
           </div>
         ) : files.length === 0 ? (
-          <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[#dfe3ec] bg-white/75 py-14 text-center text-[12.5px] text-[#64748b]">
-            <div className="mb-2.5 flex h-11 w-11 items-center justify-center rounded-2xl bg-[#f1f5f9] text-[#94a3b8]">
+          <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--line)] bg-[var(--bg-floating)] py-14 text-center text-[12.5px] text-[var(--muted)]">
+            <div className="mb-2.5 flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--bg-subtle)] text-[var(--muted)]">
               <FileCode2 className="h-5 w-5" />
             </div>
-            <div className="font-medium text-[#334155]">{loading ? '正在解析代码差异...' : '当前视图暂无代码变更'}</div>
-            <div className="mt-1 text-[11px] text-[#94a3b8]">
+            <div className="font-medium text-[var(--ink)]">{loading ? '正在解析代码差异...' : '当前视图暂无代码变更'}</div>
+            <div className="mt-1 text-[11px] text-[var(--muted)]">
               提示：有代码变动时点击任意行号即可添加「行内批注」并一键发给成员修改
             </div>
           </div>
@@ -260,20 +262,20 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
           files.map((f) => {
             const isCollapsed = Boolean(collapsed[f.path]);
             return (
-              <div key={f.path} className="overflow-hidden rounded-2xl border border-[#e5e7ee] bg-white shadow-card">
+              <div key={f.path} className="overflow-hidden rounded-2xl border border-[var(--line)] bg-[var(--bg-floating)] shadow-card">
                 <button
                   type="button"
                   onClick={() => setCollapsed((prev) => ({ ...prev, [f.path]: !prev[f.path] }))}
-                  className="flex w-full items-center justify-between gap-2 border-b border-[#eef0f4] bg-[#f8f9fb] px-3.5 py-2.5 text-left transition-colors hover:bg-[#f1f4f8]"
+                  className="flex w-full items-center justify-between gap-2 border-b border-[var(--line)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--bg-subtle)]"
                 >
                   <div className="flex min-w-0 items-center gap-2">
                     {isCollapsed ? (
-                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#64748b]" />
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
                     ) : (
-                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#64748b]" />
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
                     )}
-                    <span className="truncate font-mono text-[11.5px] font-semibold text-[#0f172a]">{f.path}</span>
-                    <span className="shrink-0 rounded-full border border-[#e2e5ec] bg-white px-1.5 py-0.2 text-[9.5px] font-semibold uppercase tracking-wide text-[#475569]">
+                    <span className="truncate font-mono text-[11.5px] font-semibold text-[var(--ink)]">{f.path}</span>
+                    <span className="shrink-0 rounded-full border border-[var(--line)] bg-[var(--bg-floating)] px-1.5 py-0.2 text-[9.5px] font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
                       {f.status}
                     </span>
                   </div>
@@ -293,21 +295,21 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                           key={idx}
                           className={`group flex items-stretch ${
                             ln.type === 'add'
-                              ? 'bg-emerald-50/75 text-emerald-950'
+                              ? 'bg-[var(--ok-bg)] text-[var(--ok-ink)]'
                               : ln.type === 'del'
-                                ? 'bg-red-50/75 text-red-950'
+                                ? 'bg-[var(--danger-bg)] text-[var(--danger-ink)]'
                                 : ln.type === 'hunk'
                                   ? 'bg-indigo-50/65 text-indigo-700 font-semibold'
-                                  : 'bg-white text-[#334155]'
+                                  : 'bg-[var(--bg-floating)] text-[var(--ink)]'
                           }`}
                         >
                           <div
                             className={`flex w-16 shrink-0 select-none items-center justify-end gap-1 border-r px-1.5 text-[10px] tabular-nums ${
                               ln.type === 'add'
-                                ? 'border-emerald-200/70 bg-emerald-100/40 text-emerald-700/80'
+                                ? 'border-[var(--ok-border)] bg-[var(--ok-bg)] text-[var(--ok-ink)]'
                                 : ln.type === 'del'
-                                  ? 'border-red-200/70 bg-red-100/40 text-red-700/80'
-                                  : 'border-[#eef0f4] bg-[#fafbfc] text-[#94a3b8]'
+                                  ? 'border-[var(--danger-border)] bg-[var(--danger-bg)] text-[var(--danger-ink)]'
+                                  : 'border-[var(--line)] bg-[var(--bg-subtle)] text-[var(--muted)]'
                             }`}
                           >
                             {isCommentable && (
@@ -332,12 +334,12 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                           <div className="w-4 shrink-0 select-none text-center font-semibold opacity-70">
                             {ln.type === 'add' ? '+' : ln.type === 'del' ? '-' : ''}
                           </div>
-                          <pre className="flex-1 whitespace-pre px-1.5">{ln.text}</pre>
+                          <pre data-selectable className="flex-1 whitespace-pre px-1.5">{ln.text}</pre>
                         </div>
                       );
                     })}
                     {f.lines.length > 400 && (
-                      <div className="border-t border-[#eef0f4] bg-[#f8f9fb] px-3.5 py-1.5 text-[10.5px] text-[#64748b]">
+                      <div className="border-t border-[var(--line)] bg-[var(--bg-subtle)] px-3.5 py-1.5 text-[10.5px] text-[var(--muted)]">
                         … 已折叠剩余 {f.lines.length - 400} 行
                       </div>
                     )}
@@ -376,7 +378,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
                 }
               }}
               placeholder="输入针对该行的修改意见（Enter 添加批注芯片）..."
-              className="flex-1 rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-[12px] text-[#0f172a] shadow-2xs outline-none focus:border-indigo-500"
+              className="flex-1 rounded-xl border border-indigo-200 bg-[var(--bg-floating)] px-3 py-1.5 text-[12px] text-[var(--ink)] shadow-2xs outline-none focus:border-indigo-500"
             />
             <button
               type="button"
@@ -391,7 +393,7 @@ export const DiffReviewPanel: React.FC<DiffReviewPanelProps> = ({
 
       {/* Accumulated Review Comment Chips */}
       {comments.length > 0 && onSendReviewComments && (
-        <div className="shrink-0 border-t border-[#e5e7ee] bg-white px-4 py-3 space-y-2 shadow-[0_-4px_12px_-8px_rgba(15,23,42,0.08)]">
+        <div className="shrink-0 border-t border-[var(--line)] bg-[var(--bg-floating)] px-4 py-3 space-y-2 shadow-[0_-4px_12px_-8px_rgba(15,23,42,0.08)]">
           <div className="flex flex-wrap gap-1.5">
             {comments.map((c) => (
               <span

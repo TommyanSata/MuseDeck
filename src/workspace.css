@@ -1,3 +1,5 @@
+@import './styles/mobile.css';
+
 :root {
   --surface:var(--bg-floating); --canvas:var(--bg-sheet); --nav:var(--bg-sidebar); --line:var(--border-default);
   --ink:var(--text-primary); --muted:var(--text-muted); --accent:#594fd8; --tint:#eeedff;

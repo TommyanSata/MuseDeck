@@ -1,3 +1,5 @@
+import {SecretaryChoice} from './ProjectLaunch';
+import {ProjectRootPicker} from './ProjectLaunch';
 import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
@@ -155,8 +157,9 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
     ...DEFAULT_WEIGHTS,
     ...(state.workflow?.decisionWeights || {})
   });
+  const [projectSecretary,setProjectSecretary]=useState(state.workflow?.projectSecretary||'off');
   const [cloudResearchFirst, setCloudResearchFirst] = useState<boolean>(
-    state.workflow?.cloudResearchFirst !== false
+    state.workflow?.cloudResearchFirst === true
   );
   const [proactivePushEnabled, setProactivePushEnabled] = useState<boolean>(
     state.workflow?.proactivePushEnabled !== false
@@ -258,6 +261,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
       reviewMode,
       tokenBudget,
       decisionWeights: weights,
+      projectSecretary,
       cloudResearchFirst,
       proactivePushEnabled,
       quietHoursEnabled
@@ -796,6 +800,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                   </p>
                 </div>
 
+                <ProjectRootPicker value={state.settings?.projectRoot} save={root=>window.fmc.updateSettings({projectRoot:root})}/>
                 {/* HERO: Muse Smart CLI Role Recommendation */}
                 <section className="rounded-2xl border-2 border-[#18181b] bg-white p-5 shadow-2xs">
                   <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1118,7 +1123,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                     <div className="mt-2 flex flex-wrap gap-1.5">
                       {(
                         [
-                          { id: 'muse_review', label: 'Muse 先审阅再问我' },
+                          { id: 'muse_review', label: 'Muse 核对交付再问我' },
                           { id: 'direct_user', label: '跑完直接问我' },
                           { id: 'auto_sprint', label: '自动闭环冲刺' }
                         ] as const
@@ -1159,6 +1164,9 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                         ))}
                       </div>
                     </div>
+                    <div className="mt-4"><SecretaryChoice value={projectSecretary} change={setProjectSecretary} recommend={()=>{
+                      setPlanMode('adaptive');setRoutingMode('muse_auto');setReviewMode('muse_review');setProjectSecretary('materials');
+                    }}/></div>
                     <div className="mt-2.5 flex flex-wrap gap-3 border-t border-[#f1f1f3] pt-2 text-[11px] text-[#52525b]">
                       <label className="inline-flex cursor-pointer items-center gap-1.5">
                         <input
@@ -1167,7 +1175,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                           onChange={(e) => setCloudResearchFirst(e.target.checked)}
                           className="accent-[#18181b]"
                         />
-                        云端探路省本地额度
+                        允许 Muse 辅助收集公开资料线索
                       </label>
                       <label className="inline-flex cursor-pointer items-center gap-1.5">
                         <input

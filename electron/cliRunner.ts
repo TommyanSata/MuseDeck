@@ -8,7 +8,29 @@ import { app } from 'electron';
 import { runAcpPrompt } from './acpAdapter';
 import { CheckpointManager } from './checkpointManager';
 import { CLI_REGISTRY, defaultProtocolForCli, locateCommand, resolveProtocolEndpoints } from './cliScanner';
-import { AggregatedMessage, FmcStore } from './store';
+import {
+  StreamingAdapterRegistry,
+  type ExecutionProtocol,
+  type InteractionRequestPayload,
+  type InteractionResolution,
+  type PendingInteraction,
+  type SteerTurnResult,
+  type StreamingSessionHandle,
+  type TaskStreamEvent
+} from './cliStreamingAdapters';
+import { classifyEngineFailure, type EngineFailureCategory } from './engineErrors';
+import { levelToRank, rankToLevel, type UnifiedPermissionRank } from './permissionLadder';
+import { AggregatedMessage, FmcStore, type PermissionLevel } from './store';
+import { checkAllowedPathsViolations } from './workflowYaml';
+
+export type {
+  ExecutionProtocol,
+  InteractionResolution,
+  PendingInteraction,
+  PendingInteractionQuestion,
+  SteerTurnResult,
+  TaskStreamEvent
+} from './cliStreamingAdapters';
 
 const execFileAsync = promisify(execFile);
 
@@ -25,6 +47,12 @@ export interface DispatchRequest {
   useWorktree?: boolean;
   orgMemberId?: string;
   orgGroupId?: string;
+  /** Narrow-only permission override (e.g. from a WorkflowStepRun ceiling); never escalates above global permissionLevel. */
+  permissionOverride?: PermissionLevel;
+  /** Relative file/folder whitelist enforced on changedFiles after task completion. */
+  allowedPaths?: string[];
+  workflowRunId?: string;
+  workflowStepId?: string;
 }
 
 export interface TaskChangedFile {
@@ -35,6 +63,8 @@ export interface TaskChangedFile {
 }
 
 export interface RunningTaskInfo {
+  lastOutputAt?:string;
+  answer?: string;
   taskId: string;
   projectId: string;
   agentId: string;
@@ -50,10 +80,23 @@ export interface RunningTaskInfo {
   worktreeBranch?: string;
   diffStat?: string;
   changedFiles?: TaskChangedFile[];
+  pathViolations?: string[];
+  workflowRunId?: string;
+  workflowStepId?: string;
   reportPath?: string;
   quotaExhausted?: boolean;
   quotaReason?: string;
   quotaRetryAfterMs?: number;
+  failureCategory?: EngineFailureCategory;
+  failureSummary?: string;
+  resetHint?: string;
+  isStaleSession?: boolean;
+  orgGroupId?: string;
+  orgMemberId?: string;
+  protocol?: ExecutionProtocol;
+  supportsSteer?: boolean;
+  liveActivity?: string;
+  steerHistory?: Array<{ id: string; text: string; at: string; outcome: string }>;
   startedAt: string;
   finishedAt?: string;
   exitCode?: number | null;
@@ -63,38 +106,18 @@ export function detectQuotaExhaustion(
   output: string,
   exitCode?: number | null
 ): { exhausted: boolean; reason: string; retryAfterMs?: number } {
-  const tail = (output || '').slice(-4000);
-  const fatalRegex =
-    /(?:usage[_ ]limit|rate[_ ]limit[_ ]exceeded|rate limit reached|you've hit your limit|hit your usage limit|exceeded your current quota|insufficient[_ ]quota|insufficient balance|credit balance is too low|billing hard limit|429\s+too many requests|resource_exhausted|quota exceeded|额度已用完|额度不足|余额不足|达到.*(?:使用|调用)?限额|触发限流)/i;
-  const match = tail.match(fatalRegex);
-  if (!match) return { exhausted: false, reason: '' };
-
-  // Avoid false positives when a CLI succeeded (exitCode 0) and merely printed code mentioning "rate limit"
-  if (exitCode === 0 && (output || '').length > 520) {
+  const classified = classifyEngineFailure(output, exitCode);
+  if (classified.category !== 'engine-quota' && classified.category !== 'engine-rate-limit') {
     return { exhausted: false, reason: '' };
   }
-
-  let retryAfterMs: number | undefined;
-  const minMatch = tail.match(/(?:try again|resets?|retry|wait)\s+in\s+(\d+)\s*(?:m|min|mins|minutes?)\b/i);
-  const secMatch = tail.match(/(?:try again|resets?|retry|wait)\s+in\s+(\d+)\s*(?:s|sec|secs|seconds?)\b/i);
-  const hrMatch = tail.match(/(?:try again|resets?|retry|wait)\s+in\s+(\d+)\s*(?:h|hr|hrs|hours?)\b/i);
-  if (hrMatch) {
-    retryAfterMs = Math.min(60 * 60_000, Math.max(60_000, Number(hrMatch[1]) * 60 * 60_000));
-  } else if (minMatch) {
-    retryAfterMs = Math.min(60 * 60_000, Math.max(60_000, Number(minMatch[1]) * 60_000));
-  } else if (secMatch) {
-    retryAfterMs = Math.min(60 * 60_000, Math.max(45_000, Number(secMatch[1]) * 1000));
-  }
-
-  const line =
-    tail
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .find((l) => fatalRegex.test(l)) || match[0];
-
+  const retryAfterMs = classified.resetAtMs
+    ? Math.min(24 * 60 * 60_000, Math.max(45_000, classified.resetAtMs - Date.now()))
+    : classified.category === 'engine-rate-limit'
+      ? classified.cooldownMs
+      : undefined;
   return {
     exhausted: true,
-    reason: line.slice(0, 180),
+    reason: classified.reasonLine.slice(0, 180),
     retryAfterMs
   };
 }
@@ -105,6 +128,14 @@ export class CliRunner {
   private onUiUpdate: (event: string, payload: unknown) => void;
   private tasks = new Map<string, RunningTaskInfo>();
   private procs = new Map<string, ChildProcess>();
+  private handles = new Map<string, StreamingSessionHandle>();
+  private taskEvents = new Map<string, TaskStreamEvent[]>();
+  private pendingInteractions = new Map<
+    string,
+    { info: PendingInteraction; resolve: (res: InteractionResolution) => void }
+  >();
+  private fallbackBinaries = new Map<string, number>();
+  private streaming = new StreamingAdapterRegistry();
   private checkpoints?: CheckpointManager;
 
   constructor(store: FmcStore, onUiUpdate: (event: string, payload: unknown) => void) {
@@ -132,6 +163,254 @@ export class CliRunner {
     return Array.from(this.tasks.values()).sort((a, b) =>
       b.startedAt.localeCompare(a.startedAt)
     );
+  }
+
+  listActiveTasks(filter?: { groupId?: string; memberId?: string }): RunningTaskInfo[] {
+    return Array.from(this.tasks.values())
+      .filter((t) => {
+        if (t.status !== 'running') return false;
+        if (filter?.groupId && t.orgGroupId !== filter.groupId) return false;
+        if (filter?.memberId && t.orgMemberId !== filter.memberId) return false;
+        return true;
+      })
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+  }
+
+  getTaskEvents(taskId: string): TaskStreamEvent[] {
+    return [...(this.taskEvents.get(taskId) || [])];
+  }
+
+  private recordTaskEvent(taskInfo: RunningTaskInfo, ev: TaskStreamEvent): void {
+    let arr = this.taskEvents.get(taskInfo.taskId);
+    if (!arr) {
+      arr = [];
+      this.taskEvents.set(taskInfo.taskId, arr);
+    }
+    // Coalesce consecutive streaming text/thinking deltas so the event ring stays compact
+    const prev = arr[arr.length - 1];
+    if (
+      prev &&
+      ev.delta &&
+      (ev.type === 'assistant_text' || ev.type === 'thinking') &&
+      prev.type === ev.type &&
+      prev.delta
+    ) {
+      prev.text = ((prev.text || '') + (ev.text || '')).slice(-4000);
+      prev.at = ev.at;
+    } else {
+      arr.push(ev);
+      if (arr.length > 120) arr.splice(0, arr.length - 120);
+    }
+    if (ev.type === 'thinking') {
+      taskInfo.liveActivity = '深度思考中...';
+    } else if (ev.type === 'tool_use') {
+      taskInfo.liveActivity = `执行工具 · ${ev.toolName || 'tool'}${ev.summary ? ` (${ev.summary.slice(0, 48)})` : ''}`;
+    } else if (ev.type === 'tool_result') {
+      taskInfo.liveActivity = ev.isError
+        ? `工具返回异常 · ${ev.toolName || 'tool'}`
+        : `整理工具结果 · ${ev.toolName || 'tool'}`;
+    } else if (ev.type === 'assistant_text') {
+      taskInfo.liveActivity = '正在流式生成回复...';
+    } else if (ev.type === 'plan_update') {
+      taskInfo.liveActivity = `更新执行计划（${ev.steps?.length || 0} 步）`;
+    } else if (ev.type === 'steer_sent') {
+      taskInfo.liveActivity = '已收到途中纠偏，正在调整...';
+    } else if (ev.type === 'interaction_requested') {
+      taskInfo.liveActivity = ev.summary || '等待老板确认...';
+    }
+    this.onUiUpdate('task:stream', {
+      taskId: taskInfo.taskId,
+      groupId: taskInfo.orgGroupId,
+      memberId: taskInfo.orgMemberId,
+      agentId: taskInfo.agentId,
+      protocol: taskInfo.protocol,
+      supportsSteer: taskInfo.supportsSteer,
+      liveActivity: taskInfo.liveActivity,
+      event: ev
+    });
+  }
+
+  listPendingInteractions(filter?: { groupId?: string; taskId?: string; memberId?: string }): PendingInteraction[] {
+    return Array.from(this.pendingInteractions.values())
+      .map((e) => e.info)
+      .filter((i) => {
+        if (i.status !== 'pending') return false;
+        if (filter?.groupId && i.groupId !== filter.groupId) return false;
+        if (filter?.taskId && i.taskId !== filter.taskId) return false;
+        if (filter?.memberId && i.memberId !== filter.memberId) return false;
+        return true;
+      })
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  respondInteraction(
+    interactionId: string,
+    resolution: InteractionResolution
+  ): { ok: boolean; interaction?: PendingInteraction; error?: string } {
+    const entry = this.pendingInteractions.get(interactionId);
+    if (!entry || entry.info.status !== 'pending') {
+      return { ok: false, error: '该审批或提问卡片已处理或已失效' };
+    }
+    this.pendingInteractions.delete(interactionId);
+    const info = entry.info;
+    info.status = 'resolved';
+    if (info.kind === 'question') {
+      const answeredCount = resolution.answers ? Object.keys(resolution.answers).length : 0;
+      info.resolutionSummary =
+        resolution.behavior === 'allow' ? `已提交回答（${answeredCount} 项）` : '已取消提问';
+    } else {
+      info.resolutionSummary =
+        resolution.behavior === 'allow'
+          ? resolution.scope === 'session'
+            ? '本会话已放行'
+            : '已允许本次执行'
+          : '已拒绝执行';
+    }
+    const task = this.tasks.get(info.taskId);
+    if (task && task.status === 'running') {
+      this.recordTaskEvent(task, {
+        type: 'interaction_resolved',
+        at: new Date().toISOString(),
+        interactionId: info.id,
+        toolName: info.toolName,
+        summary: info.resolutionSummary
+      });
+    }
+    this.onUiUpdate('interaction:resolved', info);
+    entry.resolve(resolution);
+    return { ok: true, interaction: info };
+  }
+
+  private cancelTaskInteractions(taskId: string): void {
+    for (const [id, entry] of Array.from(this.pendingInteractions.entries())) {
+      if (entry.info.taskId !== taskId) continue;
+      this.pendingInteractions.delete(id);
+      entry.info.status = 'cancelled';
+      entry.info.resolutionSummary = '任务已结束，交互自动取消';
+      this.onUiUpdate('interaction:resolved', entry.info);
+      entry.resolve({ behavior: 'deny', note: 'Task cancelled or finished' });
+    }
+  }
+
+  private requestInteraction(
+    taskInfo: RunningTaskInfo,
+    memberName: string | undefined,
+    req: InteractionRequestPayload
+  ): Promise<InteractionResolution> {
+    return new Promise<InteractionResolution>((resolve) => {
+      if (taskInfo.status !== 'running' || req.abortSignal?.aborted) {
+        resolve({ behavior: 'deny' });
+        return;
+      }
+      const id = `int-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+      const info: PendingInteraction = {
+        id,
+        taskId: taskInfo.taskId,
+        agentId: taskInfo.agentId,
+        projectId: taskInfo.projectId,
+        groupId: taskInfo.orgGroupId,
+        memberId: taskInfo.orgMemberId,
+        memberName,
+        kind: req.kind,
+        toolName: req.toolName,
+        title: req.title,
+        summary: req.summary,
+        command: req.command,
+        cwd: req.cwd,
+        questions: req.questions,
+        rawInput: req.rawInput,
+        allowSessionScope: req.allowSessionScope,
+        createdAt: new Date().toISOString(),
+        status: 'pending'
+      };
+      const onAbort = () => {
+        if (!this.pendingInteractions.has(id)) return;
+        this.pendingInteractions.delete(id);
+        info.status = 'cancelled';
+        info.resolutionSummary = '任务已结束，交互自动关闭';
+        this.onUiUpdate('interaction:resolved', info);
+        resolve({ behavior: 'deny' });
+      };
+      if (req.abortSignal) {
+        req.abortSignal.addEventListener('abort', onAbort, { once: true });
+      }
+      this.pendingInteractions.set(id, {
+        info,
+        resolve: (decision) => {
+          if (req.abortSignal) {
+            req.abortSignal.removeEventListener('abort', onAbort);
+          }
+          resolve(decision);
+        }
+      });
+      this.recordTaskEvent(taskInfo, {
+        type: 'interaction_requested',
+        at: info.createdAt,
+        interactionId: info.id,
+        toolName: info.toolName,
+        summary: info.kind === 'question' ? '等待老板回答提问...' : `等待审批 · ${info.toolName}`
+      });
+      this.onUiUpdate('interaction:requested', info);
+    });
+  }
+
+  async steerTask(taskId: string, text: string): Promise<SteerTurnResult> {
+    const clean = (text || '').trim();
+    if (!clean) {
+      return { ok: false, outcome: 'rejected', reason: '请输入纠偏指令' };
+    }
+    const task = this.tasks.get(taskId);
+    if (!task || task.status !== 'running') {
+      return { ok: false, outcome: 'stale', reason: '该任务已结束，请直接发起新任务或追问' };
+    }
+    const handle = this.handles.get(taskId);
+    if (!handle || !handle.supportsSteer) {
+      return {
+        ok: false,
+        outcome: 'unsupported',
+        protocol: task.protocol || 'process',
+        reason: '当前 CLI 运行在传统一次性进程模式，暂不支持途中无缝插话；可中止后重新派发。'
+      };
+    }
+    const res = await handle.steer(clean);
+    if (!task.steerHistory) task.steerHistory = [];
+    task.steerHistory.push({
+      id: res.steerId || `st-${Date.now().toString(36)}`,
+      text: clean.slice(0, 240),
+      at: new Date().toISOString(),
+      outcome: res.outcome
+    });
+    if (task.steerHistory.length > 20) {
+      task.steerHistory = task.steerHistory.slice(-20);
+    }
+    return res;
+  }
+
+  dispose(): void {
+    for (const id of Array.from(this.pendingInteractions.keys())) {
+      const entry = this.pendingInteractions.get(id);
+      if (entry) {
+        this.pendingInteractions.delete(id);
+        entry.resolve({ behavior: 'deny', note: 'Runner disposed' });
+      }
+    }
+    for (const h of this.handles.values()) {
+      try {
+        h.dispose();
+      } catch {
+        // ignore
+      }
+    }
+    this.handles.clear();
+    this.streaming.dispose();
+    for (const proc of this.procs.values()) {
+      try {
+        if (!proc.killed) proc.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+    }
+    this.procs.clear();
   }
 
   listRunningTasksForRepo(repoPath: string): RunningTaskInfo[] {
@@ -323,6 +602,102 @@ export class CliRunner {
       return reportPath;
     } catch {
       return undefined;
+    }
+  }
+
+  private cliEnvironment(agentId:string,cliCfg?:import('./store').CliUserConfig) {
+    const def = CLI_REGISTRY.find(c=>c.id===agentId);
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    if (cliCfg?.authMode === 'api_key') {
+      if (cliCfg.apiKey && def?.apiKeyEnv) {
+        env[def.apiKeyEnv] = cliCfg.apiKey;
+      }
+      if (agentId === 'codex' && cliCfg.apiKey) {
+        env.FMC_CODEX_API_KEY = cliCfg.apiKey;
+      }
+      if (agentId === 'claude' && cliCfg.apiKey) {
+        env.ANTHROPIC_AUTH_TOKEN = cliCfg.apiKey;
+      }
+      if (cliCfg.baseUrl && def?.baseUrlEnv) {
+        const protocol = cliCfg.apiProtocol || defaultProtocolForCli(agentId);
+        const { baseUrl: resolvedBase } = resolveProtocolEndpoints(protocol, cliCfg.baseUrl, agentId);
+        env[def.baseUrlEnv] = resolvedBase;
+      }
+    }
+
+    return env;
+  }
+
+  private probing = new Set<string>();
+  private modelChecks = new Map<string,{at:number;status:'passed'|'unsupported'}>();
+
+  private testKey(id:string,model:string) {
+    const cfg=this.store.getState().cliConfigs[id];
+    return crypto.createHash('sha256').update(JSON.stringify([id,model,cfg?.authMode,cfg?.baseUrl,cfg?.apiKey])).digest('hex');
+  }
+
+  modelStatus(id:string,model:string) {
+    const check=this.modelChecks.get(this.testKey(id,model));
+    return check && Date.now()-check.at < 30*60*1000 ? check.status : undefined;
+  }
+
+  private rememberModel(key:string,log:string,passed:boolean) {
+    if (passed || /not supported when using Codex with a ChatGPT account|model.*(?:not found|unsupported|not supported|does not exist)/i.test(log))
+      this.modelChecks.set(key,{at:Date.now(),status:passed?'passed':'unsupported'});
+  }
+
+  async testModel(input:{cliId:string;model:string;reasoningEffort?:import('./store').ReasoningEffort}) {
+    const {cliId,model,reasoningEffort} = input;
+    const state = this.store.getState();
+    const cfg = state.cliConfigs[cliId];
+    const fail = (message:string)=>({ok:false,message});
+    if (!cfg?.enabled) return fail('请先启用并保存该 CLI');
+    if (!['codex','claude','gemini','antigravity','pi','muse-code'].includes(cliId) ||
+      state.customAcpAgents?.some(a=>a.id===cliId)) return fail('该执行器暂不支持独立模型测试');
+    if (!model || !/^[a-zA-Z0-9][\w.:/@+-]{0,159}$/.test(model) ||
+        (cfg.allowedModels?.length && !cfg.allowedModels.includes(model))) return fail('请从已保存的模型池中选择模型');
+    if (reasoningEffort && !['default','low','medium','high','xhigh'].includes(reasoningEffort)) return fail('无效思考等级');
+    if (this.probing.has(cliId)) return fail('该 CLI 正在测试中');
+    const checkKey = this.testKey(cliId,model);
+    this.probing.add(cliId);
+    let cwd = '';
+    try {
+      const marker = 'MDOK'+crypto.randomBytes(4).toString('hex');
+      const prompt = 'Reply with only '+marker+'. Do not use tools or access files.';
+      const {cmd,args} = this.buildCommand(cliId,prompt,model,'',cfg,'ask_review',reasoningEffort);
+      const executable = await locateCommand(cmd);
+      if (!executable) return fail('找不到该 CLI，请检查安装与 PATH');
+      const launch = await resolveWindowsCmdTarget(executable);
+      const spawnArgs = [...launch.prefixArgs, ...args];
+      if (launch.shell && spawnArgs.some(a=>/[&|<>^%!\r\n"]/.test(a))) return fail('当前参数不适合批处理启动器，请改用可执行文件');
+      cwd = fs.mkdtempSync(path.join(os.tmpdir(),'musedeck-test-'));
+      const result = await new Promise<{code:number|null;out:string;err:string;timeout:boolean}>((resolve,reject)=>{
+        const child = spawn(launch.shell ? '"'+launch.command+'"' : launch.command,
+          launch.shell ? spawnArgs.map(a=>a.includes(' ') ? '"'+a+'"' : a) : spawnArgs,
+          {cwd,env:this.cliEnvironment(cliId,cfg),windowsHide:true,shell:launch.shell,stdio:['pipe','pipe','pipe']});
+        let out='',err='',timeout=false;
+        const timer = setTimeout(()=>{
+          timeout=true;
+          if (process.platform==='win32' && child.pid)
+            execFile('taskkill',['/pid',String(child.pid),'/T','/F'],{windowsHide:true},()=>child.kill());
+          else child.kill('SIGKILL');
+        },60000);
+        child.stdin.on('error',()=>{});
+        child.stdin.end(cliId==='codex'?prompt:'');
+        child.stdout.setEncoding('utf8');
+        child.stderr.setEncoding('utf8');
+        child.stdout.on('data',b=>{out=(out+b).slice(-12000);});
+        child.stderr.on('data',b=>{err=(err+b).slice(-12000);});
+        child.once('error',e=>{clearTimeout(timer);reject(e);});
+        child.once('close',code=>{clearTimeout(timer);resolve({code,out,err,timeout});});
+      });
+      const verdict=modelTestResult(result,marker);
+      this.rememberModel(checkKey,result.err+'\n'+result.out,verdict.ok);
+      return verdict;
+    } catch { return fail('测试未能启动，请检查 CLI、配置和临时目录'); }
+    finally {
+      this.probing.delete(cliId);
+      if (cwd) fs.rm(cwd,{recursive:true,force:true,maxRetries:2},()=>{});
     }
   }
 
@@ -618,30 +993,26 @@ export class CliRunner {
       prompt: req.prompt,
       worktreePath,
       worktreeBranch,
-      startedAt: new Date().toISOString()
+      orgGroupId: req.orgGroupId,
+      orgMemberId: req.orgMemberId,
+      protocol: 'process',
+      supportsSteer: false,
+      liveActivity: '正在启动执行环境...',
+      startedAt: new Date().toISOString(),
+      workflowRunId: req.workflowRunId,
+      workflowStepId: req.workflowStepId
     };
     taskInfo.originalRepo = repoPath;
     taskInfo.nativeSession = externalSessionId;
     this.tasks.set(taskId, taskInfo);
 
-    // 4. Build environment with optional custom API Key / Base URL
-    const env: NodeJS.ProcessEnv = { ...process.env };
-    if (cliCfg?.authMode === 'api_key') {
-      if (cliCfg.apiKey && def?.apiKeyEnv) {
-        env[def.apiKeyEnv] = cliCfg.apiKey;
-      }
-      if (req.agentId === 'codex' && cliCfg.apiKey) {
-        env.FMC_CODEX_API_KEY = cliCfg.apiKey;
-      }
-      if (req.agentId === 'claude' && cliCfg.apiKey) {
-        env.ANTHROPIC_AUTH_TOKEN = cliCfg.apiKey;
-      }
-      if (cliCfg.baseUrl && def?.baseUrlEnv) {
-        const protocol = cliCfg.apiProtocol || defaultProtocolForCli(req.agentId);
-        const { baseUrl: resolvedBase } = resolveProtocolEndpoints(protocol, cliCfg.baseUrl, req.agentId);
-        env[def.baseUrlEnv] = resolvedBase;
-      }
-    }
+    // 4. Build environment with optional custom API Key / Base URL & narrow-only effective permission
+    const env = this.cliEnvironment(req.agentId, cliCfg);
+    const globalRank = levelToRank(state.permissionLevel || 'auto');
+    const overrideRank = req.permissionOverride ? levelToRank(req.permissionOverride) : 4;
+    const effectivePermissionLevel: PermissionLevel = readOnly
+      ? 'ask_review'
+      : rankToLevel(Math.min(globalRank, overrideRank) as UnifiedPermissionRank);
 
     const customAcp = (state.customAcpAgents || []).find((a) => a.id === req.agentId);
     const { cmd, args } = customAcp
@@ -652,7 +1023,7 @@ export class CliRunner {
           model,
           readOnly ? '' : cliCfg?.extraArgs || '',
           cliCfg,
-          readOnly ? 'ask_review' : state.permissionLevel || 'auto',
+          effectivePermissionLevel,
           req.reasoningEffort,
           externalSessionId
         );
@@ -662,6 +1033,8 @@ export class CliRunner {
       const msg = `未在系统 PATH 检测到命令 "${cmd}"（${customAcp?.name || def?.name || req.agentId} 尚未安装）。\n请先前往左侧「应用 / CLI 雷达」安装或检查自定义 ACP 命令路径。`;
       taskInfo.status = 'error';
       taskInfo.output = msg;
+      taskInfo.failureCategory = 'engine-cli';
+      taskInfo.failureSummary = `未在系统 PATH 检测到命令 "${cmd}"`;
       taskInfo.finishedAt = new Date().toISOString();
       this.store.updateMessage(outputMsg.id, {
         role: 'error',
@@ -689,6 +1062,7 @@ export class CliRunner {
     let lastPush = 0;
     let lastDiskFlush = Date.now();
     const appendOutput = (chunk: string) => {
+      taskInfo.lastOutputAt = new Date().toISOString();
       taskInfo.output += chunk;
       const now = Date.now();
       if (now - lastPush > 80) {
@@ -714,18 +1088,38 @@ export class CliRunner {
       }
     };
 
+    const checkKey=this.testKey(req.agentId,model);
     const finalizeTask = async (code: number | null) => {
       this.procs.delete(taskId);
+      this.handles.delete(taskId);
+      this.cancelTaskInteractions(taskId);
+      taskInfo.supportsSteer = false;
+      taskInfo.liveActivity = undefined;
       if (taskInfo.status === 'cancelled') return;
       taskInfo.exitCode = code;
-      const quotaCheck = detectQuotaExhaustion(taskInfo.output, code);
-      if (quotaCheck.exhausted) {
+      if (code!==0) this.rememberModel(checkKey,taskInfo.output,false);
+      const classified = classifyEngineFailure(taskInfo.output, code);
+      const isQuotaOrRate = classified.category === 'engine-quota' || classified.category === 'engine-rate-limit';
+      if (isQuotaOrRate) {
         taskInfo.status = 'error';
         taskInfo.quotaExhausted = true;
-        taskInfo.quotaReason = quotaCheck.reason;
-        taskInfo.quotaRetryAfterMs = quotaCheck.retryAfterMs;
+        taskInfo.quotaReason = classified.reasonLine;
+        taskInfo.quotaRetryAfterMs = classified.resetAtMs
+          ? Math.min(24 * 60 * 60_000, Math.max(45_000, classified.resetAtMs - Date.now()))
+          : classified.category === 'engine-rate-limit'
+            ? classified.cooldownMs
+            : undefined;
+        taskInfo.failureCategory = classified.category;
+        taskInfo.failureSummary = classified.userSummary;
+        taskInfo.resetHint = classified.resetHint;
+      } else if (code === 0) {
+        taskInfo.status = 'done';
       } else {
-        taskInfo.status = code === 0 ? 'done' : 'error';
+        taskInfo.status = 'error';
+        taskInfo.failureCategory = classified.category;
+        taskInfo.failureSummary = classified.userSummary;
+        taskInfo.resetHint = classified.resetHint;
+        taskInfo.isStaleSession = classified.isStaleSession;
       }
       taskInfo.finishedAt = new Date().toISOString();
       if (!readOnly) await this.checkpoints?.capturePostTurn(taskId);
@@ -734,8 +1128,22 @@ export class CliRunner {
       const changedFiles = readOnly ? [] : this.collectChangedFiles(effectiveCwd, taskStartedAtMs);
       taskInfo.changedFiles = changedFiles.length > 0 ? changedFiles : undefined;
 
+      if (req.allowedPaths && req.allowedPaths.length > 0 && changedFiles.length > 0) {
+        const violations = checkAllowedPathsViolations(
+          changedFiles.map((f) => f.relPath),
+          req.allowedPaths
+        );
+        if (violations.length > 0) {
+          taskInfo.pathViolations = violations;
+          taskInfo.status = 'error';
+          taskInfo.failureCategory = 'unknown';
+          taskInfo.failureSummary = `改动越出步骤 allowed_paths 白名单：${violations.slice(0, 5).join(', ')}`;
+          taskInfo.output = `${taskInfo.output.trim()}\n\n[工作流路径白名单拦截] 以下文件超出允许修改范围（${req.allowedPaths.join(', ')}）：\n${violations.map((v) => `- ${v}`).join('\n')}`;
+        }
+      }
+
       const finalText = taskInfo.output.trim() || `(进程已退出，exit code = ${code})`;
-      const native = taskInfo.output.match(/^session id:\s*([a-f0-9-]{32,40})/im)?.[1];
+      const native = taskInfo.nativeSession || taskInfo.output.match(/^session id:\s*([a-f0-9-]{32,40})/im)?.[1];
       if (native && !externalSessionId && req.agentId === 'codex') brain?.registerOwnedSession(project.id,native);
       if (!readOnly && !privateChat) taskInfo.reportPath = this.writeHandoffReport(effectiveCwd, taskInfo, finalText);
       const updated = this.store.updateMessage(outputMsg.id, {
@@ -748,70 +1156,174 @@ export class CliRunner {
       this.onUiUpdate('task:finished', taskInfo);
     };
 
+    const memberDisplayName = actor ? `${actor.nickname}${model ? ` (${model})` : ''}` : def?.name || req.agentId;
+
     // Universal ACP runner branch (for any user-registered ACP agent)
     if (customAcp) {
       const acpEnv = { ...env, ...(customAcp.env || {}) };
+      taskInfo.protocol = 'acp';
+      taskInfo.supportsSteer = true;
       void runAcpPrompt({
         command: resolvedExec,
         args,
         cwd: effectiveCwd,
         env: acpEnv,
         prompt: req.prompt,
-        permissionLevel: state.permissionLevel || 'auto',
-        onDelta: (delta) => appendOutput(delta),
-        onProcess: (proc) => this.procs.set(taskId, proc)
+        permissionLevel: effectivePermissionLevel,
+        model,
+        resumeSessionId: externalSessionId,
+        onDelta: (delta) => {
+          taskInfo.answer = ((taskInfo.answer || '') + delta).slice(-48000);
+          appendOutput(delta);
+        },
+        onProcess: (proc) => this.procs.set(taskId, proc),
+        onStreamEvent: (ev) => this.recordTaskEvent(taskInfo, ev),
+        onInteractionRequest: (iReq) => this.requestInteraction(taskInfo, memberDisplayName, iReq),
+        onHandle: (handle) => {
+          this.handles.set(taskId, handle);
+          taskInfo.protocol = handle.protocol;
+          taskInfo.supportsSteer = handle.supportsSteer;
+        }
       }).then((res) => {
+        if (res.sessionId) taskInfo.nativeSession = res.sessionId;
         if (!taskInfo.output.trim() && res.output) {
           taskInfo.output = res.output;
         }
+        taskInfo.answer = res.output || taskInfo.output;
         void finalizeTask(res.exitCode);
       });
       return taskInfo;
     }
 
-    const child = spawn(resolvedExec, args, {
-      cwd: effectiveCwd,
-      env: { ...env, PYTHONUTF8: '1', FORCE_COLOR: '0' },
-      shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(resolvedExec),
-      stdio: [req.agentId === 'codex' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
-      windowsHide: true
-    });
-    this.procs.set(taskId, child);
-    if (req.agentId === 'codex' && child.stdin) {
-      child.stdin.on('error', () => { /* process exit reports a broken pipe */ });
-      child.stdin.end(req.prompt, 'utf8');
+    const launch = await resolveWindowsCmdTarget(resolvedExec);
+    const spawnLegacyProcess = () => {
+      taskInfo.protocol = 'process';
+      taskInfo.supportsSteer = false;
+      taskInfo.liveActivity = '正在执行本地 CLI 任务...';
+      const child = spawn(launch.command, [...launch.prefixArgs, ...args], {
+        cwd: effectiveCwd,
+        env: { ...env, PYTHONUTF8: '1', FORCE_COLOR: '0' },
+        shell: launch.shell,
+        stdio: [req.agentId === 'codex' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+        windowsHide: true
+      });
+      this.procs.set(taskId, child);
+      if (req.agentId === 'codex' && child.stdin) {
+        child.stdin.on('error', () => { /* process exit reports a broken pipe */ });
+        child.stdin.end(req.prompt, 'utf8');
+      }
+
+      child.stdout?.setEncoding('utf8');
+      child.stdout?.on('data', (chunk: string) => {
+        taskInfo.answer = ((taskInfo.answer || '') + chunk).slice(-48000);
+        appendOutput(chunk);
+      });
+      child.stderr?.on('data', (buf: Buffer) => appendOutput(buf.toString('utf-8')));
+
+      child.on('error', (err) => {
+        taskInfo.status = 'error';
+        taskInfo.output += `\n[启动失败] ${err.message}\n请检查该 CLI 是否已安装并在系统 PATH 中。`;
+        taskInfo.finishedAt = new Date().toISOString();
+        const updated = this.store.updateMessage(outputMsg.id, {
+          content: taskInfo.output,
+          status: 'error',
+          role: 'error'
+        });
+        if (updated) this.onUiUpdate('message:updated', updated);
+        this.onUiUpdate('task:finished', taskInfo);
+        this.procs.delete(taskId);
+      });
+
+      child.on('close', (code) => {
+        void finalizeTask(code);
+      });
+    };
+
+    // Phase 3: Persistent streaming protocol branch (Codex app-server / Claude stream-json / Antigravity & OpenCode ACP)
+    // Automatically falls back to legacy process mode if handshake fails BEFORE prompt submission!
+    const fallbackExpiry = this.fallbackBinaries.get(`${req.agentId}:${resolvedExec}`);
+    const fallbackCached = Boolean(fallbackExpiry && Date.now() < fallbackExpiry);
+    const streamingProtocol = fallbackCached ? null : this.streaming.resolveBuiltinProtocol(req.agentId, cliCfg);
+    if (streamingProtocol) {
+      taskInfo.protocol = streamingProtocol;
+      taskInfo.supportsSteer = true;
+      taskInfo.liveActivity = `已接入 ${streamingProtocol} 持久流式通道...`;
+      void this.streaming
+        .runBuiltinStreaming(streamingProtocol, {
+          taskId,
+          agentId: req.agentId,
+          executable: resolvedExec,
+          launch,
+          cwd: effectiveCwd,
+          env,
+          prompt: req.prompt,
+          model,
+          reasoningEffort: req.reasoningEffort,
+          permissionLevel: effectivePermissionLevel,
+          readOnly: readOnly || effectivePermissionLevel === 'ask_review',
+          cliCfg,
+          externalSessionId,
+          threadScopeKey: effectiveSessionId,
+          onDelta: (chunk) => appendOutput(chunk),
+          onAnswerDelta: (chunk) => {
+            taskInfo.answer = ((taskInfo.answer || '') + chunk).slice(-48000);
+          },
+          onStreamEvent: (ev) => this.recordTaskEvent(taskInfo, ev),
+          onInteractionRequest: (iReq) => this.requestInteraction(taskInfo, memberDisplayName, iReq),
+          onHandle: (handle) => {
+            this.handles.set(taskId, handle);
+            taskInfo.protocol = handle.protocol;
+            taskInfo.supportsSteer = handle.supportsSteer;
+          },
+          onNativeSession: (sid) => {
+            taskInfo.nativeSession = sid;
+          }
+        })
+        .then((res) => {
+          if (taskInfo.status === 'cancelled') return;
+          if (res.preCommitFallback) {
+            this.handles.delete(taskId);
+            // Cache unsupported binary for 10 min so subsequent calls skip handshake overhead
+            this.fallbackBinaries.set(`${req.agentId}:${resolvedExec}`, Date.now() + 10 * 60_000);
+            spawnLegacyProcess();
+            return;
+          }
+          if (res.nativeSessionId) taskInfo.nativeSession = res.nativeSessionId;
+          if (!taskInfo.output.trim() && res.output) taskInfo.output = res.output;
+          if (!taskInfo.answer?.trim() && res.answer) taskInfo.answer = res.answer;
+          void finalizeTask(res.exitCode);
+        })
+        .catch(() => {
+          if (taskInfo.status === 'cancelled') return;
+          this.handles.delete(taskId);
+          if (!taskInfo.output.trim()) {
+            spawnLegacyProcess();
+          } else {
+            void finalizeTask(1);
+          }
+        });
+      return taskInfo;
     }
 
-    child.stdout?.on('data', (buf: Buffer) => appendOutput(buf.toString('utf-8')));
-    child.stderr?.on('data', (buf: Buffer) => appendOutput(buf.toString('utf-8')));
-
-    child.on('error', (err) => {
-      taskInfo.status = 'error';
-      taskInfo.output += `\n[启动失败] ${err.message}\n请检查该 CLI 是否已安装并在系统 PATH 中。`;
-      taskInfo.finishedAt = new Date().toISOString();
-      const updated = this.store.updateMessage(outputMsg.id, {
-        content: taskInfo.output,
-        status: 'error',
-        role: 'error'
-      });
-      if (updated) this.onUiUpdate('message:updated', updated);
-      this.onUiUpdate('task:finished', taskInfo);
-      this.procs.delete(taskId);
-    });
-
-    child.on('close', (code) => {
-      void finalizeTask(code);
-    });
-
+    spawnLegacyProcess();
     return taskInfo;
   }
 
   cancel(taskId: string): boolean {
     const proc = this.procs.get(taskId);
+    const handle = this.handles.get(taskId);
     const info = this.tasks.get(taskId);
     if (!info) return false;
+    const alreadySettled = info.status === 'cancelled' || info.status === 'done' || info.status === 'error';
     info.status = 'cancelled';
+    info.supportsSteer = false;
+    info.liveActivity = undefined;
     info.finishedAt = new Date().toISOString();
+    this.cancelTaskInteractions(taskId);
+    if (handle) {
+      this.handles.delete(taskId);
+      void handle.interrupt().catch(() => {});
+    }
     if (proc && !proc.killed) {
       proc.kill('SIGTERM');
     }
@@ -821,6 +1333,52 @@ export class CliRunner {
       content: `${info.output}\n\n[已手动中止]`
     });
     if (updated) this.onUiUpdate('message:updated', updated);
+    if (!alreadySettled) {
+      this.onUiUpdate('task:finished', info);
+    }
     return true;
   }
+}
+
+export async function resolveWindowsCmdTarget(
+  executable: string,
+  findNode: () => Promise<string> = () => locateCommand('node')
+): Promise<{ command: string; prefixArgs: string[]; shell: boolean }> {
+  if (process.platform !== 'win32' || !/\.(bat|cmd)$/i.test(executable)) {
+    return { command: executable, prefixArgs: [], shell: false };
+  }
+  try {
+    const stat = fs.statSync(executable, { throwIfNoEntry: false });
+    if (stat && stat.isFile() && stat.size <= 16384) {
+      const content = fs.readFileSync(executable, 'utf8');
+      const match = content.match(/"(?:%dp0%[\\/]+|%~dp0[\\/]*)([^"\r\n]+\.(?:cjs|mjs|js))"/i);
+      if (match) {
+        const scriptPath = path.resolve(path.dirname(executable), match[1]);
+        if (fs.existsSync(scriptPath)) {
+          const localNode = path.join(path.dirname(executable), 'node.exe');
+          const nodeExe = fs.existsSync(localNode) ? localNode : await findNode();
+          if (nodeExe) {
+            return { command: nodeExe, prefixArgs: [scriptPath], shell: false };
+          }
+        }
+      }
+    }
+  } catch {
+    // Fall back to cmd.exe wrapper if the batch file cannot be unwrapped safely.
+  }
+  return { command: executable, prefixArgs: [], shell: true };
+}
+
+export function modelTestResult(r:{code:number|null;out:string;err:string;timeout:boolean},marker:string) {
+  const log = r.err+'\n'+r.out;
+  if (!r.timeout && r.code===0 && r.out.split(/\r?\n/).some(l=>l.trim()===marker))
+    return {ok:true,message:/rmcp.*(error|closed)/i.test(log)?'模型已响应，另有 MCP 连接异常':'调用成功，模型已返回测试口令'};
+  const message = /not supported when using Codex with a ChatGPT account/i.test(log)
+    ? '当前 ChatGPT 登录方式不支持该模型，请换模型或检查认证方式'
+    : /model.*(not found|unsupported|not supported|does not exist)/i.test(log) ? '模型不存在或当前账号无权使用'
+    : /429|quota exceeded|rate limit|usage limit/i.test(log) ? '额度不足或被限流'
+    : /401|403|unauthorized|not logged in|login required/i.test(log) ? '请检查 CLI 登录状态和授权'
+    : r.timeout ? '测试超过 60 秒，请检查网络或登录状态'
+    : '未收到有效测试回复，请检查模型、CLI 和网络';
+  return {ok:false,message};
 }

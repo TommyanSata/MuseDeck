@@ -113,7 +113,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         group: '快捷导航与工具',
         label: '管理部门与员工私聊',
         subtitle: '配置部门主管级联带队或选择员工发起私聊',
-        icon: <Building2 className="h-4 w-4 text-[#52525b]" />,
+        icon: <Building2 className="h-4 w-4 text-[var(--text-secondary)]" />,
         onSelect: () => {
           onOpenDepartments();
           onClose();
@@ -124,7 +124,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         group: '快捷导航与工具',
         label: '应用 / CLI 雷达（含自定义 ACP Agent）',
         subtitle: '管理 Codex / Claude / Antigravity / Muse Code / ACP',
-        icon: <Terminal className="h-4 w-4 text-[#52525b]" />,
+        icon: <Terminal className="h-4 w-4 text-[var(--text-secondary)]" />,
         onSelect: () => {
           onSwitchTab('clis');
           onClose();
@@ -135,7 +135,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         group: '快捷导航与工具',
         label: '手机直连 & 公网隧道',
         subtitle: '查看 Tailscale 443 / 手机扫码配对 / 固定配对码',
-        icon: <Radio className="h-4 w-4 text-[#52525b]" />,
+        icon: <Radio className="h-4 w-4 text-[var(--text-secondary)]" />,
         onSelect: () => {
           onSwitchTab('bridge');
           onClose();
@@ -146,7 +146,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         group: '快捷导航与工具',
         label: '软件设置',
         subtitle: '权限模式 / 防休眠 / Muse 自主榜单 / MCP / 更新',
-        icon: <Settings className="h-4 w-4 text-[#52525b]" />,
+        icon: <Settings className="h-4 w-4 text-[var(--text-secondary)]" />,
         onSelect: () => {
           onSwitchTab('settings');
           onClose();
@@ -154,11 +154,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       }
     ];
 
-    const groups = (state.orgGroups || []).map<CommandItem>((g) => ({
+    const groups = (state.orgGroups || [])
+      .filter((g) => g.projectId !== 'proj-default' && g.id !== 'ogrp-proj-default')
+      .map<CommandItem>((g) => ({
       id: `grp-${g.id}`,
       group:
         g.kind === 'department' ? '部门群' : g.kind === 'member_dm' ? '私聊' : '项目群',
-      label: g.projectId === 'proj-default' ? `${g.name}（公司大群）` : g.name,
+      label: g.name,
       subtitle: g.lastMessagePreview || g.description || `${g.memberIds.length} 人`,
       icon:
         g.kind === 'department' ? (
@@ -166,7 +168,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         ) : g.kind === 'member_dm' ? (
           <MessageSquare className="h-4 w-4 text-emerald-600" />
         ) : (
-          <Users className="h-4 w-4 text-[#18181b]" />
+          <Users className="h-4 w-4 text-[var(--ink)]" />
         ),
       onSelect: () => {
         onSelectGroup(g);
@@ -202,10 +204,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     >
       <div
         onMouseDown={(e) => e.stopPropagation()}
-        className="flex max-h-[68vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-[#dfe3ec] bg-white shadow-popover"
+        className="flex max-h-[68vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-[var(--line)] bg-[var(--bg-floating)] shadow-popover"
       >
-        <div className="flex items-center gap-2.5 border-b border-[#e5e7ee] bg-white px-4 py-3.5">
-          <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[#f1f5f9] text-[#475569]">
+        <div className="flex items-center gap-2.5 border-b border-[var(--line)] bg-[var(--bg-floating)] px-4 py-3.5">
+          <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
             <Search className="h-3.5 w-3.5" />
           </div>
           <input
@@ -227,15 +229,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               }
             }}
             placeholder="搜索项目群、部门群、私聊，或执行快捷命令（如：排障 / MCP / 独立窗口）..."
-            className="flex-1 bg-transparent text-[13.5px] text-[#0f172a] placeholder-[#94a3b8] outline-none"
+            className="flex-1 bg-transparent text-[13.5px] text-[var(--ink)] placeholder-[#94a3b8] outline-none"
           />
-          <kbd className="rounded-md border border-[#e2e5ec] bg-[#f8f9fb] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#64748b] shadow-2xs">
+          <kbd className="rounded-md border border-[var(--line)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[var(--muted)] shadow-2xs">
             ESC
           </kbd>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg p-1 text-[#94a3b8] transition-colors hover:bg-[#f1f5f9] hover:text-[#0f172a]"
+            className="rounded-lg p-1 text-[var(--muted)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink)]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -247,9 +249,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           </div>
         )}
 
-        <div className="flex-1 overflow-y-auto bg-[#fafbfc] p-2">
+        <div className="flex-1 overflow-y-auto bg-[var(--bg-subtle)] p-2">
           {items.length === 0 ? (
-            <div className="py-10 text-center text-[12.5px] text-[#64748b]">未找到匹配的群聊或快捷指令</div>
+            <div className="py-10 text-center text-[12.5px] text-[var(--muted)]">未找到匹配的群聊或快捷指令</div>
           ) : (
             <div className="space-y-1">
               {items.map((item, idx) => {
@@ -260,8 +262,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                     onMouseEnter={() => setActiveIdx(idx)}
                     className={`relative flex items-center justify-between gap-2 rounded-xl px-3 py-2 transition-all ${
                       selected
-                        ? 'bg-white shadow-row ring-1 ring-[#e2e5ec]'
-                        : 'hover:bg-white/75'
+                        ? 'bg-[var(--bg-floating)] shadow-row ring-1 ring-[var(--line)]'
+                        : 'hover:bg-[var(--bg-floating)]'
                     }`}
                   >
                     {selected && (
@@ -275,21 +277,21 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                       <span
                         className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors ${
                           selected
-                            ? 'border-[#e2e5ec] bg-[#f8f9fb]'
-                            : 'border-transparent bg-[#f1f5f9]/80'
+                            ? 'border-[var(--line)] bg-[var(--bg-subtle)]'
+                            : 'border-transparent bg-[var(--bg-subtle)]'
                         }`}
                       >
                         {item.icon}
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
-                          <span className="truncate text-[13px] font-semibold text-[#0f172a]">{item.label}</span>
-                          <span className="shrink-0 rounded-full bg-[#eef0f5] px-1.5 py-0.5 text-[9.5px] font-medium text-[#64748b]">
+                          <span className="truncate text-[13px] font-semibold text-[var(--ink)]">{item.label}</span>
+                          <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--muted)]">
                             {item.group}
                           </span>
                         </div>
                         {item.subtitle && (
-                          <div className="truncate text-[11px] text-[#64748b]">{item.subtitle}</div>
+                          <div className="truncate text-[11px] text-[var(--muted)]">{item.subtitle}</div>
                         )}
                       </div>
                     </button>
@@ -298,7 +300,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                       <button
                         type="button"
                         onClick={item.onPopout}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[#e2e5ec] bg-white px-2 py-1 text-[10.5px] font-medium text-[#475569] shadow-2xs transition-colors hover:border-[#0f172a] hover:bg-[#0f172a] hover:text-white"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--line)] bg-[var(--bg-floating)] px-2 py-1 text-[10.5px] font-medium text-[var(--text-secondary)] shadow-2xs transition-colors hover:border-[var(--line)] hover:bg-[#0f172a] hover:text-white"
                         title="直接以独立窗口打开"
                       >
                         <ExternalLink className="h-3 w-3" />
@@ -312,15 +314,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-[#e5e7ee] bg-white px-4 py-2 text-[11px] text-[#64748b]">
+        <div className="flex items-center justify-between border-t border-[var(--line)] bg-[var(--bg-floating)] px-4 py-2 text-[11px] text-[var(--muted)]">
           <span className="inline-flex items-center gap-1.5">
-            <kbd className="rounded border border-[#e2e5ec] bg-[#f8f9fb] px-1 py-0.2 font-mono text-[10px]">↑↓</kbd>
+            <kbd className="rounded border border-[var(--line)] bg-[var(--bg-subtle)] px-1 py-0.2 font-mono text-[10px]">↑↓</kbd>
             移动
-            <kbd className="ml-1 rounded border border-[#e2e5ec] bg-[#f8f9fb] px-1 py-0.2 font-mono text-[10px]">↵</kbd>
+            <kbd className="ml-1 rounded border border-[var(--line)] bg-[var(--bg-subtle)] px-1 py-0.2 font-mono text-[10px]">↵</kbd>
             执行
           </span>
           <span className="inline-flex items-center gap-1">
-            <kbd className="rounded border border-[#e2e5ec] bg-[#f8f9fb] px-1.5 py-0.2 font-mono text-[10px]">Ctrl+K</kbd>
+            <kbd className="rounded border border-[var(--line)] bg-[var(--bg-subtle)] px-1.5 py-0.2 font-mono text-[10px]">Ctrl+K</kbd>
             随时呼出命令面板
           </span>
         </div>

@@ -1,3 +1,5 @@
+import {modelsFor} from '../staffing';
+import {ModelCheck,ModelPoolCheck} from './ProjectLaunch';
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
@@ -1249,6 +1251,7 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
                       </button>
                     </div>
 
+                    <ModelPoolCheck key={editingCli.id} cliId={editingCli.id} models={modelsFor(editingCli)}/>
                     {scanHint && <p className="mt-1.5 text-[11px] text-[#52525b]">{scanHint}</p>}
 
                     {(() => {
@@ -1383,6 +1386,8 @@ export const CliManagerView: React.FC<CliManagerViewProps> = ({
                     <option key={m} value={m} />
                   ))}
                 </datalist>
+                <ModelCheck cliId={editingCli.id} model={draft.defaultModel.trim()} reasoningEffort={draft.reasoningEffort}/>
+                <p className="text-[11px] text-slate-500">使用已保存的认证和当前选中模型，不加载项目或附加参数。</p>
                 {scanHint && <p className="mt-1 text-[11px] text-[#71717a]">{scanHint}</p>}
                 {scannedModels.length > 0 && (
                   <div className="mt-2 flex max-h-32 flex-wrap gap-1.5 overflow-y-auto rounded-xl bg-[#fafafa] p-2 ring-1 ring-[#f1f1f3]">

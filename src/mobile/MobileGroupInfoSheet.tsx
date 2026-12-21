@@ -1,3 +1,7 @@
+import {DailySettings, ProjectPolicySettings, WatchSettings} from '../components/ProjectLaunch';
+import { TicketLedgerPanel } from '../components/TicketLedgerPanel';
+import { GroupDiscussionSettingsCard } from '../components/GroupDiscussionPanel';
+import { TeamworkMobilePanel } from '../components/TeamworkMobilePanel';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
@@ -28,7 +32,7 @@ import {
   ProjectBrainDocKey,
   ProjectBrainSnapshot
 } from '../types';
-import { formatOrgMemberDisplay, OrgMemberAvatar } from '../components/OrgAvatar';
+import { formatOrgMemberDisplay, getMemberVisualState, OrgMemberAvatar } from '../components/OrgAvatar';
 import { MobileApiFetchFn, MobileCliOption, MobileOrgPatch } from './types';
 
 interface MobileGroupInfoSheetProps {
@@ -39,6 +43,15 @@ interface MobileGroupInfoSheetProps {
   sharedFiles: OrgSharedFile[];
   availableClis: MobileCliOption[];
   orgDecisionMode: OrgDecisionMode;
+  orgTickets?: import('../types').DispatchTicketRecord[];
+  engineHealth?: import('../types').EngineHealthItem[];
+  orgSchedules?: import('../types').ScheduledJobRecord[];
+  discussionSettings?: import('../types').GroupDiscussionSettings;
+  activeDiscussion?: import('../types').DiscussionRunRecord | null;
+  topics?: import('../types').GroupTopicRecord[];
+  teamworkWorkflows?: import('../types').TeamworkWorkflowRecord[];
+  teamworkRuns?: import('../types').TeamworkRunRecord[];
+  globalWorkflowPolicy?: MobileOrgPatch['globalWorkflowPolicy'];
   muse?: MuseConfig;
   showMemberStrip: boolean;
   onToggleMemberStrip: (next: boolean) => void;
@@ -74,6 +87,14 @@ export const MobileGroupInfoSheet: React.FC<MobileGroupInfoSheetProps> = ({
   sharedFiles,
   availableClis,
   orgDecisionMode,
+  orgTickets = [],
+  engineHealth = [],
+  orgSchedules = [],
+  discussionSettings,
+  activeDiscussion = null,
+  teamworkWorkflows = [],
+  teamworkRuns = [],
+  globalWorkflowPolicy,
   muse,
   showMemberStrip,
   onToggleMemberStrip,
@@ -405,11 +426,31 @@ export const MobileGroupInfoSheet: React.FC<MobileGroupInfoSheetProps> = ({
                     <span className="mt-1.5 w-[60px] truncate text-center text-[11px] font-medium text-[#475569]">
                       {m.nickname}
                     </span>
-                    {m.status === 'busy' && (
-                      <span className="mt-0.5 rounded-full bg-red-50 px-1.5 text-[9px] font-semibold text-red-600">
-                        繁忙
-                      </span>
-                    )}
+                    {(() => {
+                      const vis = getMemberVisualState(m);
+                      if (vis.isBusy) {
+                        return (
+                          <span className="mt-0.5 rounded-full bg-red-50 px-1.5 text-[9px] font-semibold text-red-600">
+                            繁忙
+                          </span>
+                        );
+                      }
+                      if (vis.isUnavailable) {
+                        return (
+                          <span className="mt-0.5 rounded-full bg-slate-200 px-1.5 text-[9px] font-semibold text-slate-600">
+                            不可用
+                          </span>
+                        );
+                      }
+                      if (vis.isDegraded) {
+                        return (
+                          <span className="mt-0.5 rounded-full bg-amber-100 px-1.5 text-[9px] font-semibold text-amber-700">
+                            {vis.shortLabel}
+                          </span>
+                        );
+                      }
+                      return null;
+                    })()}
                   </button>
                 </div>
               );
@@ -471,6 +512,201 @@ export const MobileGroupInfoSheet: React.FC<MobileGroupInfoSheetProps> = ({
           </div>
         </section>
 
+        {group.kind === 'project' && (
+          <div className="px-3">
+            <TeamworkMobilePanel
+              groupId={group.id}
+              workflows={teamworkWorkflows}
+              runs={teamworkRuns}
+              onDraft={async (prompt, templateId) => {
+                const r = await apiFetch<MobileOrgPatch>('/api/mobile/org/teamwork/draft', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ groupId: group.id, prompt, templateId, save: true })
+                });
+                if (r.ok) {
+                  onOrgPatch(r);
+                  showToast('✨ Muse 已生成编排工作流');
+                } else {
+                  showToast(r.error || '起草失败');
+                }
+              }}
+              onRun={async (workflowId, goal, continueFromRunId) => {
+                const r = await apiFetch<MobileOrgPatch>('/api/mobile/org/teamwork/run', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ workflowId, goal, continueFromRunId })
+                });
+                if (r.ok) {
+                  onOrgPatch(r);
+                  showToast('▶ 工作流已在主机后台启动');
+                } else {
+                  showToast(r.error || '启动失败');
+                }
+              }}
+              onStop={async (runId) => {
+                const r = await apiFetch<MobileOrgPatch>('/api/mobile/org/teamwork/stop', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ runId })
+                });
+                if (r.ok) {
+                  onOrgPatch(r);
+                  showToast('已停止工作流');
+                }
+              }}
+              onResume={async (runId) => {
+                const r = await apiFetch<MobileOrgPatch>('/api/mobile/org/teamwork/resume', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ runId })
+                });
+                if (r.ok) {
+                  onOrgPatch(r);
+                  showToast('🔁 已从断点续跑工作流');
+                } else {
+                  showToast(r.error || '续跑失败');
+                }
+              }}
+              onPublishMetricsSpace={async (workflowId) => {
+                const r = await apiFetch<{ ok: boolean; error?: string }>('/api/mobile/org/teamwork/metrics/space', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ groupId: group.id, workflowId })
+                });
+                showToast(r.ok ? '📊 已生成指标看板，请在「空间」查看' : r.error || '发布失败');
+              }}
+              onDelete={async (workflowId) => {
+                const r = await apiFetch<MobileOrgPatch>('/api/mobile/org/teamwork/delete', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ workflowId })
+                });
+                if (r.ok) {
+                  onOrgPatch(r);
+                  showToast('已删除工作流');
+                }
+              }}
+            />
+          </div>
+        )}
+
+        {group.kind === 'project' && (
+          <div className="px-3">
+            <GroupDiscussionSettingsCard
+              groupId={group.id}
+              members={groupMembers}
+              settings={
+                discussionSettings || {
+                  groupId: group.id,
+                  mode: 'mentions',
+                  memberOrder: [],
+                  maxRounds: 3,
+                  updatedAt: 0
+                }
+              }
+              activeRun={activeDiscussion}
+              onSave={async (patch) => {
+                const r = await apiFetch<MobileOrgPatch>('/api/mobile/org/discussion/settings', {
+                  method: 'POST',
+                  body: JSON.stringify({ groupId: group.id, ...patch })
+                });
+                if (!r.ok) throw new Error(r.error || '保存讨论模式失败');
+                onOrgPatch(r);
+              }}
+              onStart={async (input) => {
+                const r = await apiFetch<MobileOrgPatch>('/api/mobile/org/discussion/start', {
+                  method: 'POST',
+                  body: JSON.stringify({ groupId: group.id, ...input })
+                });
+                if (!r.ok) throw new Error(r.error || '发起讨论失败');
+                onOrgPatch(r);
+              }}
+              onControl={async (discussionId, action) => {
+                const r = await apiFetch<MobileOrgPatch>('/api/mobile/org/discussion/control', {
+                  method: 'POST',
+                  body: JSON.stringify({ discussionId, action })
+                });
+                if (!r.ok) throw new Error(r.error || '控制讨论失败');
+                onOrgPatch(r);
+              }}
+            />
+          </div>
+        )}
+        {group.kind==='project' && <ProjectPolicySettings key={'policy'+group.id} group={group} globalPolicy={globalWorkflowPolicy} save={async override=>{
+          const r=await apiFetch<MobileOrgPatch>('/api/mobile/org/group-policy',{method:'POST',body:JSON.stringify({groupId:group.id,policyOverride:override})});
+          if(!r.ok) throw Error(r.error||'无法保存');
+          onOrgPatch(r);
+        }}/>}
+        {group.kind === 'project' && (
+          <div className="px-3">
+            <TicketLedgerPanel
+              groupId={group.id}
+              members={groupMembers}
+              tickets={orgTickets}
+              engineHealth={engineHealth}
+              schedules={orgSchedules}
+              onTicketAction={async (ticketId, action, opts) => {
+                const r = await apiFetch<MobileOrgPatch>('/api/mobile/org/tickets/action', {
+                  method: 'POST',
+                  body: JSON.stringify({ ticketId, action, ...(opts || {}) })
+                });
+                if (!r.ok) throw new Error(r.error || '工单操作失败');
+                onOrgPatch(r);
+              }}
+              onResetEngine={async (cliId) => {
+                const r = await apiFetch<MobileOrgPatch>('/api/mobile/org/engines/reset', {
+                  method: 'POST',
+                  body: JSON.stringify({ cliId })
+                });
+                if (!r.ok) throw new Error(r.error || '重置引擎失败');
+                onOrgPatch(r);
+              }}
+              onCreateSchedule={async (input) => {
+                const r = await apiFetch<MobileOrgPatch>('/api/mobile/org/schedules/create', {
+                  method: 'POST',
+                  body: JSON.stringify(input)
+                });
+                if (!r.ok) throw new Error(r.error || '创建定时任务失败');
+                onOrgPatch(r);
+              }}
+              onToggleSchedule={async (jobId, enabled) => {
+                const r = await apiFetch<MobileOrgPatch>('/api/mobile/org/schedules/toggle', {
+                  method: 'POST',
+                  body: JSON.stringify({ jobId, enabled })
+                });
+                if (!r.ok) throw new Error(r.error || '切换定时状态失败');
+                onOrgPatch(r);
+              }}
+              onRunScheduleNow={async (jobId) => {
+                const r = await apiFetch<MobileOrgPatch>('/api/mobile/org/schedules/run', {
+                  method: 'POST',
+                  body: JSON.stringify({ jobId })
+                });
+                if (!r.ok) throw new Error(r.error || '试跑定时任务失败');
+                onOrgPatch(r);
+              }}
+              onDeleteSchedule={async (jobId) => {
+                const r = await apiFetch<MobileOrgPatch>('/api/mobile/org/schedules/delete', {
+                  method: 'POST',
+                  body: JSON.stringify({ jobId })
+                });
+                if (!r.ok) throw new Error(r.error || '删除定时任务失败');
+                onOrgPatch(r);
+              }}
+            />
+          </div>
+        )}
+        {group.kind==='project' && <WatchSettings key={'watch'+group.id} group={group} save={async (minutes,share)=>{
+          const r=await apiFetch<MobileOrgPatch>('/api/mobile/org/supervision',{method:'POST',body:JSON.stringify({id:group.id,minutes,share})});
+          if(!r.ok) throw Error(r.error||'无法保存');
+          onOrgPatch(r);
+        }}/>}
+        {group.kind==='project' && <DailySettings key={group.id} group={group} people={groupMembers} save={async job=>{
+          const r=await apiFetch<MobileOrgPatch>('/api/mobile/org/daily-report',{method:'POST',body:JSON.stringify({groupId:group.id,enabled:!!job,...job})});
+          if(!r.ok) throw Error(r.error||'无法保存');
+          onOrgPatch(r);
+        }}/>}
         {/* Block 2: Group Basic Info & Settings */}
         <section className="divide-y divide-[#f1f3f7] bg-white">
           <button

@@ -12,6 +12,167 @@ export const WORKFLOW_PERMISSION_CAPS: readonly WorkflowStepPermissionCap[] = [
   'accept-edits',
   'auto'
 ];
+
+export const WORKFLOW_PERMISSION_RANK: Record<WorkflowStepPermissionCap, number> = {
+  'read-only': 1,
+  ask: 2,
+  'accept-edits': 3,
+  auto: 4
+};
+
+export function mapRequestedPermissionToWorkflowCap(requested?: string): WorkflowStepPermissionCap {
+  if (requested === 'read-only') return 'read-only';
+  if (requested === 'ask_review' || requested === 'ask') return 'ask';
+  if (requested === 'default' || requested === 'accept-edits') return 'accept-edits';
+  return 'auto';
+}
+
+/** Compute the narrow-only permission ceiling for a step: min(templateStepCap, requestedPermissionCap). */
+export function resolveStepPermissionCeiling(
+  step: WorkflowStepDef,
+  requestedPermission?: string
+): WorkflowStepPermissionCap {
+  const tplCap: WorkflowStepPermissionCap = step.options?.permission || 'auto';
+  const reqCap = mapRequestedPermissionToWorkflowCap(requestedPermission);
+  return WORKFLOW_PERMISSION_RANK[tplCap] <= WORKFLOW_PERMISSION_RANK[reqCap] ? tplCap : reqCap;
+}
+
+/** Serialize a ParsedWorkflowSpec (merged with optional approved stepBindings) back into valid format:2 YAML with full field fidelity. */
+export function serializeWorkflowSpecToYaml(
+  spec: ParsedWorkflowSpec,
+  stepBindings?: Record<string, WorkflowStepBinding>
+): string {
+  const esc = (s: string) =>
+    /[:#,\n"'[\]{}]|^\s|\s$/.test(s) ? JSON.stringify(s) : s;
+  const lines: string[] = [
+    `format: ${spec.format}`,
+    `name: ${esc(spec.name)}`
+  ];
+  if (spec.short_name) lines.push(`short_name: ${esc(spec.short_name)}`);
+  if (spec.description) lines.push(`description: ${esc(spec.description)}`);
+  if (spec.when) lines.push(`when: ${esc(spec.when)}`);
+  if (spec.category) lines.push(`category: ${esc(spec.category)}`);
+  if (spec.limits && (spec.limits.send_back !== undefined || spec.limits.max_rounds !== undefined || spec.limits.max_minutes !== undefined)) {
+    lines.push('limits:');
+    if (spec.limits.send_back !== undefined) lines.push(`  send_back: ${spec.limits.send_back}`);
+    if (spec.limits.max_rounds !== undefined) lines.push(`  max_rounds: ${spec.limits.max_rounds}`);
+    if (spec.limits.max_minutes !== undefined) lines.push(`  max_minutes: ${spec.limits.max_minutes}`);
+  }
+  lines.push('steps:');
+  for (const step of spec.steps) {
+    const binding = stepBindings?.[step.id];
+    const effectivePrompt = binding?.promptOverride?.trim() || step.prompt;
+    const effectivePerm = binding?.permission || step.options?.permission;
+    lines.push(`  - id: ${step.id}`);
+    lines.push(`    name: ${esc(step.name)}`);
+    if (step.prefix) lines.push(`    prefix: ${esc(step.prefix)}`);
+    lines.push(`    mode: ${step.mode}`);
+    if (step.output) lines.push(`    output: ${step.output}`);
+    if (effectivePrompt) {
+      lines.push('    prompt: |');
+      for (const pl of effectivePrompt.split(/\r?\n/)) {
+        lines.push(`      ${pl}`);
+      }
+    }
+    if (step.input) {
+      lines.push('    input:');
+      if (step.input.placeholder) lines.push(`      placeholder: ${esc(step.input.placeholder)}`);
+      if (step.input.allow_attachments !== undefined) {
+        lines.push(`      allow_attachments: ${step.input.allow_attachments}`);
+      }
+      if (step.input.required !== undefined) {
+        lines.push(`      required: ${step.input.required}`);
+      }
+      if (step.input.choices?.length) {
+        lines.push(`      choices: [${step.input.choices.map(esc).join(', ')}]`);
+      }
+    }
+    if (step.next !== undefined) {
+      if (Array.isArray(step.next)) {
+        lines.push(`    next: [${step.next.map(esc).join(', ')}]`);
+      } else {
+        lines.push(`    next: ${esc(step.next)}`);
+      }
+    } else if (step.branches && step.branches.length > 0) {
+      lines.push('    branches:');
+      for (const b of step.branches) {
+        lines.push(`      - label: ${esc(b.label)}`);
+        if (b.to !== undefined) {
+          lines.push(`        to: ${Array.isArray(b.to) ? `[${b.to.map(esc).join(', ')}]` : esc(b.to)}`);
+        }
+        if (b.end) lines.push(`        end: ${b.end}`);
+        if (b.limit !== undefined) lines.push(`        limit: ${b.limit}`);
+      }
+    }
+    if (step.mode !== 'input') {
+      const role = binding?.memberName || step.options?.role;
+      const hasOpts = Boolean(
+        role ||
+          effectivePerm ||
+          step.options?.review_of ||
+          step.options?.allowed_paths?.length ||
+          step.options?.model_hint ||
+          step.options?.member ||
+          step.options?.host ||
+          step.options?.project
+      );
+      if (hasOpts) {
+        lines.push('    options:');
+        if (role) lines.push(`      role: ${esc(role)}`);
+        if (step.options?.review_of) {
+          const r = step.options.review_of;
+          lines.push(`      review_of: ${Array.isArray(r) ? `[${r.map(esc).join(', ')}]` : esc(r)}`);
+        }
+        if (effectivePerm) lines.push(`      permission: ${effectivePerm}`);
+        if (step.options?.allowed_paths?.length) {
+          lines.push(`      allowed_paths: [${step.options.allowed_paths.map(esc).join(', ')}]`);
+        }
+        if (step.options?.model_hint) lines.push(`      model_hint: ${esc(step.options.model_hint)}`);
+        if (step.options?.member) lines.push(`      member: ${esc(step.options.member)}`);
+        if (step.options?.host) lines.push(`      host: ${esc(step.options.host)}`);
+        if (step.options?.project) lines.push(`      project: ${esc(step.options.project)}`);
+      }
+    }
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+/** Check changed relative file paths against a step's allowed_paths whitelist; returns violating paths. */
+export function checkAllowedPathsViolations(
+  changedRelPaths: string[],
+  allowedPaths?: string[]
+): string[] {
+  if (!allowedPaths || allowedPaths.length === 0 || changedRelPaths.length === 0) return [];
+  const norm = (p: string) =>
+    p
+      .replace(/\\/g, '/')
+      .replace(/^\.\//, '')
+      .replace(/\/+$/, '');
+  const prefixes = allowedPaths.map(norm).filter(Boolean);
+  if (prefixes.length === 0) return [];
+  const violations: string[] = [];
+  for (const rel of changedRelPaths) {
+    const n = norm(rel);
+    if (!n) continue;
+    const allowed = prefixes.some((pre) => n === pre || n.startsWith(`${pre}/`));
+    if (!allowed) violations.push(n);
+  }
+  return violations;
+}
+
+/** Extract a Kettu format:2 YAML block from an AI reply (fenced ```yaml or raw format: 2). */
+export function extractYamlFromAiReply(text: string): string | null {
+  if (!text || typeof text !== 'string') return null;
+  const fenced = /```(?:ya?ml)?\s*\r?\n([\s\S]*?)```/i.exec(text);
+  if (fenced && fenced[1] && /steps\s*:/.test(fenced[1])) {
+    return fenced[1].trim();
+  }
+  const idx = text.search(/^format\s*:\s*[12]\b/m);
+  if (idx >= 0) {
+    return text.slice(idx).trim();
+  }
+  return null;
+}
 export const MAX_WORKFLOW_YAML_BYTES = 256 * 1024;
 const MAX_PARSE_DEPTH = 16;
 
@@ -99,17 +260,78 @@ export interface WorkflowMarketItem {
   updatedAt?: string;
 }
 
+/** Per-step member binding & override stored on a WorkflowDraft or WorkflowRun. */
+export interface WorkflowStepBinding {
+  memberId?: string;
+  memberName?: string;
+  cliId?: string;
+  model?: string;
+  permission?: WorkflowStepPermissionCap;
+  promptOverride?: string;
+}
+
 /** Structured workflow draft awaiting explicit boss approval before any dispatch (M1 -> M2 bridge). */
 export interface WorkflowDraft {
   id: string;
   templateId?: string;
+  planSource?: 'template' | 'ai_matched' | 'ai_generated';
   revision: number;
   goal: string;
   projectGroupId?: string;
   requestedPermission: string;
   spec: ParsedWorkflowSpec;
   yaml: string;
+  stepBindings: Record<string, WorkflowStepBinding>;
   status: 'draft' | 'awaiting_approval' | 'approved' | 'cancelled';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type WorkflowStepRunStatus =
+  | 'pending'
+  | 'running'
+  | 'waiting_review'
+  | 'done'
+  | 'failed'
+  | 'skipped';
+
+export interface WorkflowStepRun {
+  stepId: string;
+  name: string;
+  mode: WorkflowStepMode;
+  status: WorkflowStepRunStatus;
+  round: number;
+  binding?: WorkflowStepBinding;
+  effectivePermission?: WorkflowStepPermissionCap;
+  taskId?: string;
+  dispatchedRound?: number;
+  dispatchedAt?: string;
+  pathViolations?: string[];
+  musePreReview?: string;
+  outputSummary?: string;
+  reviewNote?: string;
+  branchTaken?: string;
+  startedAt?: string;
+  finishedAt?: string;
+}
+
+export interface WorkflowRun {
+  id: string;
+  draftId: string;
+  templateId?: string;
+  name: string;
+  goal: string;
+  projectGroupId: string;
+  requestedPermission: string;
+  spec: ParsedWorkflowSpec;
+  stepBindings: Record<string, WorkflowStepBinding>;
+  stepRuns: Record<string, WorkflowStepRun>;
+  activeStepIds: string[];
+  /** Tracks which forward predecessors have completed toward a join step in the current wave. */
+  joinArrivals?: Record<string, string[]>;
+  sendBackCounts: Record<string, number>;
+  totalRounds: number;
+  status: 'running' | 'waiting_review' | 'done' | 'dropped' | 'cancelled';
   createdAt: string;
   updatedAt: string;
 }
@@ -248,6 +470,9 @@ function parseScalar(raw: string, depth = 0): unknown {
     for (const chunk of splitTopLevelCommas(inner)) {
       const kv = splitKeyValue(chunk);
       if (kv) {
+        if (Object.prototype.hasOwnProperty.call(out, kv.key)) {
+          throw new Error(`行内对象存在重复键 "${kv.key}"`);
+        }
         out[kv.key] = parseScalar(kv.rest, depth + 1);
       }
     }

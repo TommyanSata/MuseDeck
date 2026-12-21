@@ -2,7 +2,7 @@ import React, { useState, useRef } from 'react';
 import { Copy, Check } from 'lucide-react';
 import type { MuseChatMessage, MuseChatAction } from '../types';
 import { extractInlineOptions } from './OrgAvatar';
-import { cleanMuseReply } from '../../electron/museReply';
+import { cleanMuseReply, isMuseImageOpenLabel, stripMuseImageOpenPrefix } from '../../electron/museReply';
 
 function renderInlineRich(text: string): React.ReactNode[] {
   const tokens = text.split(
@@ -53,14 +53,14 @@ export const ChatRichBody: React.FC<{
   const [copiedBlock, setCopiedBlock] = useState<number | null>(null);
 
   if (isUser) {
-    return <div className="whitespace-pre-wrap break-words">{text}</div>;
+    return <div data-selectable className="prose-body whitespace-pre-wrap break-words">{text}</div>;
   }
 
   // Split by fenced code blocks ```lang ... ```
   const segments = text.split(/(```[\s\S]*?```)/g);
 
   return (
-    <div className="min-w-0 max-w-full space-y-2.5 [overflow-wrap:anywhere]">
+    <div data-selectable className="prose-body min-w-0 max-w-full space-y-2.5 [overflow-wrap:anywhere]">
       {segments.map((seg, sIdx) => {
         if (seg.startsWith('```') && seg.endsWith('```')) {
           const inner = seg.slice(3, -3);
@@ -70,9 +70,9 @@ export const ChatRichBody: React.FC<{
           return (
             <div
               key={sIdx}
-              className="overflow-hidden rounded-xl border border-[#27272a] bg-[#18181b] text-[#f4f4f5]"
+              className="turn-code overflow-hidden rounded-xl"
             >
-              <div className="flex items-center justify-between border-b border-white/10 bg-white/[0.04] px-3 py-1.5 text-[11px] text-zinc-400">
+              <div className="flex items-center justify-between border-b border-[var(--line)] bg-[var(--bg-subtle)] px-3 py-1.5 text-[11px] text-[var(--muted)]">
                 <span className="font-mono">{lang || 'code'}</span>
                 <button
                   type="button"
@@ -81,7 +81,7 @@ export const ChatRichBody: React.FC<{
                     setCopiedBlock(sIdx);
                     setTimeout(() => setCopiedBlock(null), 1600);
                   }}
-                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-zinc-300 hover:bg-white/10 hover:text-white"
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-[var(--muted)] hover:bg-[var(--surface)] hover:text-[var(--ink)]"
                 >
                   {copiedBlock === sIdx ? (
                     <>
@@ -96,7 +96,7 @@ export const ChatRichBody: React.FC<{
                   )}
                 </button>
               </div>
-              <pre className="overflow-x-auto p-3 font-mono text-[12px] leading-relaxed text-zinc-100">
+              <pre className="overflow-x-auto p-3 font-mono text-[12px] leading-relaxed text-[var(--ink)]">
                 <code>{code.replace(/\n$/, '')}</code>
               </pre>
             </div>
@@ -238,15 +238,20 @@ type ControlsProps = {
   actions: MuseChatAction[];
   click: (id: string) => Promise<{ ok?: boolean; message?: string }>;
   media?: (src: string) => string;
+  onPreviewImage?: (img: { src: string; alt?: string }) => void;
   send: (value: string) => unknown;
 };
-export function ReplyControls({ actions, click, media = (x) => x, send }: ControlsProps) {
+export function ReplyControls({ actions, click, media = (x) => x, onPreviewImage, send }: ControlsProps) {
   const [pending, setPending] = useState('');
   const [error, setError] = useState('');
   const lock = useRef(false);
   const options = actions.filter((a) => a.kind === 'checkbox' || a.kind === 'radio');
   const buttons = actions.filter((a) => !options.includes(a));
   async function run(a: MuseChatAction) {
+    if (a.thumb && onPreviewImage && isMuseImageOpenLabel(a.label)) {
+      onPreviewImage({ src: media(a.thumb), alt: stripMuseImageOpenPrefix(a.label) || undefined });
+      return;
+    }
     if (a.disabled || lock.current) return;
     lock.current = true;
     setPending(a.id);
@@ -312,7 +317,9 @@ export function ReplyControls({ actions, click, media = (x) => x, send }: Contro
               key={a.id}
               type="button"
               data-tone={a.kind === 'danger' ? 'danger' : undefined}
-              disabled={!!pending || a.disabled}
+              disabled={
+                !(a.thumb && onPreviewImage && isMuseImageOpenLabel(a.label)) && (!!pending || a.disabled)
+              }
               onClick={() => void run(a)}
               className={
                 'min-w-0 overflow-hidden rounded-xl border px-3 py-2 text-left text-sm disabled:opacity-50 [overflow-wrap:anywhere] ' +

@@ -1,4 +1,4 @@
-import { createReplyReader, museToolbarLabel } from './museReply';
+import { createReplyReader, museImageOpenLabel, museToolbarLabel } from './museReply';
 
 export function buildMuseReadScript(keepBottom:boolean){
   return `
@@ -58,7 +58,8 @@ export function buildMuseReadScript(keepBottom:boolean){
           };
 
           const UI_NOISE = new Set([
-            '聊天', '邀请', '消息', '打开预览', '允许', '拒绝', '总是允许此站点',
+            '聊天', '主聊天', '旁聊', '新旁聊', '发起旁聊', '搜索', '通话', '邀请', '消息', '打开预览', '允许', '拒绝', '总是允许此站点',
+            '读取记忆文件', '正在读取记忆', '检索记忆', '正在思考',
             '显示更多', '加载更多', '查看更多', '展开', '收起', '滚动到底部', '新消息',
             'Show more', 'Load more', 'Allow', 'Deny', 'Always allow', 'Muse'
           ]);
@@ -66,6 +67,7 @@ export function buildMuseReadScript(keepBottom:boolean){
           // Collect floating time divider labels (e.g. "23:06", "今天 19:53", "昨天 21:20") with their Y coordinate
           const chatRoot = chatScrollers[0] || document.body;
           const reader = (${createReplyReader.toString()})(chatRoot, ${museToolbarLabel.toString()});
+          const IMAGE_OPEN_RE = ${museImageOpenLabel.toString()};
           const timeDividers = [];
           for (const td of Array.from(document.querySelectorAll('time, div, span, p'))) {
             if (td.children.length > 1 || td.closest('header, nav, aside, form,pre,code,table') || reader.inside(td)) continue;
@@ -80,8 +82,26 @@ export function buildMuseReadScript(keepBottom:boolean){
           timeDividers.sort((a, b) => a.top - b.top);
 
           const chatRootRect = chatRoot.getBoundingClientRect();
-          const chatColLeft = chatRootRect.width > 300 ? chatRootRect.left : 80;
-          const chatColRight = chatRootRect.width > 300 ? chatRootRect.right : window.innerWidth;
+          // Anchor horizontal alignment to the chat composer column when available so short non-scrolling
+          // side chats (where chatRoot falls back to document.body while the left sidebar is open) never
+          // misclassify left-aligned Muse replies as right-aligned user bubbles.
+          const composerEl =
+            document.querySelector('textarea') ||
+            document.querySelector('[contenteditable="true"][role="textbox"]') ||
+            document.querySelector('[contenteditable="true"]');
+          let composerRect = null;
+          if (composerEl instanceof HTMLElement) {
+            const box =
+              composerEl.closest('form') ||
+              composerEl.parentElement?.parentElement ||
+              composerEl.parentElement ||
+              composerEl;
+            const r = box.getBoundingClientRect();
+            if (r.width >= 260) composerRect = r;
+          }
+          const colRect = composerRect || chatRootRect;
+          const chatColLeft = colRect.width > 260 ? colRect.left : 80;
+          const chatColRight = colRect.width > 260 ? colRect.right : window.innerWidth;
 
           const isVisibleBg = (bg) =>
             Boolean(bg && bg !== 'transparent' && bg !== 'rgba(0, 0, 0, 0)' && !bg.endsWith(', 0)'));
@@ -119,25 +139,50 @@ export function buildMuseReadScript(keepBottom:boolean){
             // Collect rich media inside this message candidate
             const imgs = [];
             const seenImgSrc = new Set();
+            const imageOpenerBtns = new Set();
+            const imageOpenerTexts = new Set();
             for (const img of Array.from(el.querySelectorAll('img'))) {
               if (!own && reader.inside(img)) continue;
-              if (img.closest('header, nav, aside, button')) continue;
+              if (img.closest('header, nav, aside')) continue;
+              const imgBtn = img.closest('button, [role="button"]');
+              let isExplicitOpener = false;
+              let openerInner = '';
+              let openerLabel = '';
+              if (imgBtn) {
+                if (imgBtn.closest('header, nav, aside') || (!own && reader.inside(imgBtn))) continue;
+                openerInner = (imgBtn.innerText || '').trim().replace(/\\s+/g, ' ');
+                openerLabel = (openerInner || imgBtn.getAttribute('aria-label') || '').trim().replace(/\\s+/g, ' ');
+                isExplicitOpener = Boolean(openerLabel && IMAGE_OPEN_RE.test(openerLabel));
+                // Keep images wrapped in lightbox-open buttons (e.g. "打开生成的图片...") or unlabeled image-only buttons;
+                // leave labeled option/choice buttons (e.g. avatar pickers) to the interactive action extractor below.
+                if (openerLabel && !isExplicitOpener) continue;
+              }
               const ir = img.getBoundingClientRect();
               const nw = img.naturalWidth || ir.width || 0;
               const nh = img.naturalHeight || ir.height || 0;
-              // Filter out tiny icons and circular chat avatars (< 64px)
-              if (Math.max(ir.width, nw) < 64 || Math.max(ir.height, nh) < 64) continue;
+              if (isExplicitOpener) {
+                if (img.complete && (Math.max(ir.width, nw) < 24 || Math.max(ir.height, nh) < 24)) continue;
+              } else {
+                // Filter out tiny icons and circular chat avatars (< 64px)
+                if (Math.max(ir.width, nw) < 64 || Math.max(ir.height, nh) < 64) continue;
+              }
               const altLower = (img.alt || '').toLowerCase();
               const clsLower = (typeof img.className === 'string' ? img.className : '').toLowerCase();
-              if ((altLower.includes('avatar') || clsLower.includes('avatar')) && ir.width <= 72) continue;
+              if (!isExplicitOpener && (altLower.includes('avatar') || clsLower.includes('avatar')) && ir.width <= 72) continue;
               let src = img.currentSrc || img.src || '';
               if (!src) continue;
               if (src.startsWith('blob:')) {
                 src = await blobToDataUrl(src);
               }
-              if (!src || seenImgSrc.has(src)) continue;
+              if (!src) continue;
+              if (imgBtn) {
+                imageOpenerBtns.add(imgBtn);
+                if (openerInner && isExplicitOpener) imageOpenerTexts.add(openerInner);
+              }
+              if (seenImgSrc.has(src)) continue;
               seenImgSrc.add(src);
-              imgs.push({ src, alt: img.alt || '' });
+              const strippedAlt = isExplicitOpener ? openerLabel.replace(IMAGE_OPEN_RE, '').trim().slice(0, 120) : '';
+              imgs.push({ src, alt: strippedAlt || img.alt || '' });
             }
 
             // Also capture large CSS background-image cards (common in Muse share/preview cards)
@@ -212,16 +257,18 @@ export function buildMuseReadScript(keepBottom:boolean){
             const actions = [...parts.options];
             const seenActionLabels = new Set();
             const BTN_IGNORE =
-              /^(复制|复制回复|复制代码|已复制|点赞|点踩|好回复|差回复|回复|更多|分享|重新生成|重新回答|停止|停止生成|朗读|播放|暂停|静音|取消静音|快进|快退|倍速|收起|展开|编辑|删除|重试|重新发送|Copy(\\s+response|\\s+code)?|Copied|Like|Dislike|Good\\s+response|Bad\\s+response|Reply|More|Share|Regenerate|Stop|Read\\s+aloud|Play|Pause|Mute|Unmute|Forward|Rewind|Edit|Retry|Resend|[+-]?(?:10|15|30)|(?:0\\.5|0\\.75|1|1\\.25|1\\.5|1\\.75|2)(?:\\.0)?x)$/i;
+              /^(复制|复制回复|复制代码|已复制|点赞|点踩|好回复|差回复|回复|更多|分享(?:页面|图片|照片|链接)?|共享(?:页面|图片|照片|链接)?|重新生成|重新回答|停止|停止生成|朗读|播放|暂停|静音|取消静音|快进|快退|倍速|收起|展开|编辑|删除|重试|重新发送|Copy(\\s+response|\\s+code)?|Copied|Like|Dislike|Good\\s+response|Bad\\s+response|Reply|More|Share(?:\\s+(?:page|image|photo|link))?|Regenerate|Stop|Read\\s+aloud|Play|Pause|Mute|Unmute|Forward|Rewind|Edit|Retry|Resend|[+-]?(?:10|15|30)|(?:0\\.5|0\\.75|1|1\\.25|1\\.5|1\\.75|2)(?:\\.0)?x)$/i;
             window.__fmcActCounter = window.__fmcActCounter || 1;
             for (const btn of Array.from(el.querySelectorAll('button, [role="button"]'))) {
               if (!own && reader.inside(btn)) continue;
+              if (imageOpenerBtns.has(btn)) continue;
               if (own || btn.closest('header, nav, aside') || btn.closest('form')&&!parts.options.length || btn.querySelector(reader.choiceQuery)) continue;
               const br = btn.getBoundingClientRect();
               if (br.width < 26 || br.height < 18) continue;
-              const label = (btn.innerText || btn.getAttribute('aria-label') || '').trim().replace(/\\s+/g, ' ').slice(0, 48);
+              const btnInner = (btn.innerText || '').trim().replace(/\\s+/g, ' ');
+              const fullLabel = (btnInner || btn.getAttribute('aria-label') || '').trim().replace(/\\s+/g, ' ');
+              const label = fullLabel.slice(0, 48);
               if (!label || BTN_IGNORE.test(label) || seenActionLabels.has(label)) continue;
-              seenActionLabels.add(label);
 
               const actId = reader.token(btn,'action',label);
               let thumb = '';
@@ -231,6 +278,15 @@ export function buildMuseReadScript(keepBottom:boolean){
                 if (s.startsWith('blob:')) s = await blobToDataUrl(s);
                 if (s) thumb = s;
               }
+              if (thumb && IMAGE_OPEN_RE.test(fullLabel)) {
+                if (btnInner) imageOpenerTexts.add(btnInner);
+                if (!seenImgSrc.has(thumb)) {
+                  seenImgSrc.add(thumb);
+                  imgs.push({ src: thumb, alt: fullLabel.replace(IMAGE_OPEN_RE, '').trim().slice(0, 120) || bImg?.alt || '' });
+                }
+                continue;
+              }
+              seenActionLabels.add(label);
               const kind =
                 /(总是允许|允许|批准|确认|同意|Allow|Approve|Confirm)/i.test(label)
                   ? 'approve'
@@ -255,9 +311,16 @@ export function buildMuseReadScript(keepBottom:boolean){
             const hasMedia = imgs.length > 0 || videos.length > 0 || audios.length > 0 || hasIframe || actions.length > 0;
             if (isNoiseText && !hasMedia && !own) continue;
 
-            const cleanText = isNoiseText
+            let cleanText = isNoiseText
               ? ''
               : rawText.replace(/\\n+(?:复制回复|复制|已复制|好回复|差回复|Copy response|Copied)\\s*$/i, '').trim();
+            if (cleanText && imageOpenerTexts.size > 0) {
+              cleanText = cleanText
+                .split(/\\r?\\n/)
+                .filter((ln) => !imageOpenerTexts.has(ln.trim().replace(/\\s+/g, ' ')))
+                .join('\\n')
+                .trim();
+            }
             const hasInteractiveCard =
               hasIframe ||
               Boolean(
@@ -276,6 +339,7 @@ export function buildMuseReadScript(keepBottom:boolean){
               cleanText.includes('仍在发送中');
             const distFromColLeft = rect.left - chatColLeft;
             const distFromColRight = chatColRight - rect.right;
+            const chatColWidth = Math.max(300, chatColRight - chatColLeft);
             const isRightAligned = distFromColRight + 28 < distFromColLeft;
             const isUser = !own && !parts.options.length && (
               looksLikeUserText ||
@@ -283,7 +347,7 @@ export function buildMuseReadScript(keepBottom:boolean){
               bg.includes('180, 213') ||
               bg.includes('173, 216') ||
               bg.includes('59, 130') ||
-              rect.left > window.innerWidth * 0.42);
+              distFromColLeft > chatColWidth * 0.42);
             const normalizedText = isUser
               ? cleanText
                   .replace(/^你[:：]\\s*\\n+/, '')

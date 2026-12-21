@@ -13,9 +13,14 @@ import {
   Workflow,
   X
 } from 'lucide-react';
-import type { WorkflowDraft, WorkflowMarketItem } from '../../electron/workflowYaml';
+import {
+  serializeWorkflowSpecToYaml,
+  type WorkflowDraft,
+  type WorkflowMarketItem
+} from '../../electron/workflowYaml';
 import type { MuseLiveStateEvent, OrgChatGroup, OrgMember, PermissionLevel } from '../types';
 import { SegmentedControl } from './ui/SegmentedControl';
+import { WorkflowApprovalCard } from './WorkflowApprovalCard';
 
 interface NewSessionHomeViewProps {
   currentPermission: PermissionLevel;
@@ -40,6 +45,7 @@ interface NewSessionHomeViewProps {
     projectGroupId?: string;
     permission: PermissionLevel;
   }) => Promise<{ ok: boolean; draft?: WorkflowDraft; error?: string }>;
+  onApproveWorkflowDraft?: (draft: WorkflowDraft) => Promise<{ ok: boolean; error?: string }>;
 }
 
 const PERMISSION_OPTIONS: Array<{ value: PermissionLevel; label: string }> = [
@@ -70,7 +76,8 @@ export const NewSessionHomeView: React.FC<NewSessionHomeViewProps> = ({
   onClearSelectedTemplate,
   onOpenMarket,
   onStartChat,
-  onCreateWorkflowDraft
+  onCreateWorkflowDraft,
+  onApproveWorkflowDraft
 }) => {
   const [mode, setMode] = useState<'chat' | 'workflow'>(selectedTemplate ? 'workflow' : initialMode);
   const [prompt, setPrompt] = useState('');
@@ -194,62 +201,55 @@ export const NewSessionHomeView: React.FC<NewSessionHomeViewProps> = ({
           </div>
         )}
 
-        {/* Structured WorkflowDraft preview card (strictly planOnly — zero premature dispatch) */}
+        {/* Interactive SVG Flowchart Approval Card (strictly planOnly until explicit boss approval) */}
         {pendingDraft && (
-          <div className="mb-4 rounded-2xl border border-[var(--accent)]/40 bg-[var(--bg-floating)] p-4 shadow-[var(--elevation-card)]">
-            <div className="flex items-start justify-between gap-2">
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-600 dark:text-amber-300">
-                    待老板审批 · 尚未派单
-                  </span>
-                  <span className="text-[14px] font-semibold text-[var(--text-primary)]">
-                    {pendingDraft.spec.name}
-                  </span>
-                </div>
-                <p className="mt-1 text-[12px] text-[var(--text-secondary)]">
-                  目标：{pendingDraft.goal}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPendingDraft(null)}
-                className="rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]"
-                title="收起草案"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11.5px]">
-              {pendingDraft.spec.steps.map((step, i) => (
-                <span
-                  key={step.id}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sheet)] px-2 py-1 text-[var(--text-primary)]"
-                >
-                  <span className="font-semibold text-[var(--accent)]">{i + 1}.</span>
-                  <span>{step.name}</span>
-                  <span className="text-[10px] text-[var(--text-muted)]">({step.mode})</span>
-                </span>
-              ))}
-            </div>
-
-            <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2.5 text-[11.5px] text-[var(--text-muted)]">
-              <span className="inline-flex items-center gap-1 text-[var(--ok-ink)]">
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                结构化草案已通过 Kettu format:2 校验并持久化保存（ID: {pendingDraft.id}），不会偷跑派单
-              </span>
-              <button
-                type="button"
-                onClick={async () => {
-                  await window.fmc?.workflowMarketDeleteDraft?.(pendingDraft.id);
-                  setPendingDraft(null);
-                }}
-                className="rounded-lg border border-[var(--border-default)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
-              >
-                撤销草案
-              </button>
-            </div>
+          <div className="mb-4">
+            <WorkflowApprovalCard
+              draft={pendingDraft}
+              orgMembers={orgMembers}
+              onDraftUpdated={setPendingDraft}
+              onApproveStart={async (approvedDraft) => {
+                if (!onApproveWorkflowDraft) return;
+                const res = await onApproveWorkflowDraft(approvedDraft);
+                if (!res.ok) {
+                  setErrorMsg(res.error || '启动工作流失败');
+                  return;
+                }
+                setPendingDraft(null);
+              }}
+              onSaveAsTemplate={async (d) => {
+                const mergedYaml = serializeWorkflowSpecToYaml(d.spec, d.stepBindings);
+                const res = await window.fmc?.workflowMarketSave?.({
+                  yaml: mergedYaml,
+                  source: 'library',
+                  tags: ['审批沉淀']
+                });
+                return res?.ok ? { ok: true } : { ok: false, error: res?.error || '保存模板失败' };
+              }}
+              onReplan={async () => {
+                setSubmitting(true);
+                setErrorMsg(null);
+                try {
+                  const replanned = await window.fmc?.workflowMarketPlanWithAi?.({
+                    goal: pendingDraft.goal,
+                    forceAi: true,
+                    projectGroupId: pendingDraft.projectGroupId,
+                    requestedPermission: pendingDraft.requestedPermission
+                  });
+                  if (replanned?.ok && replanned.draft) {
+                    setPendingDraft(replanned.draft);
+                  } else {
+                    setErrorMsg(replanned?.error || 'Muse 重新规划失败');
+                  }
+                } finally {
+                  setSubmitting(false);
+                }
+              }}
+              onCancelDraft={async (draftId) => {
+                await window.fmc?.workflowMarketDeleteDraft?.(draftId);
+                setPendingDraft(null);
+              }}
+            />
           </div>
         )}
 

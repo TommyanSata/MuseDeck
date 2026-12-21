@@ -1411,7 +1411,7 @@ export const App: React.FC = () => {
         )}
 
         {/* Scrollable Middle: Unified 3 Sections — 项目群 / 部门群 / 私聊 */}
-        <div className="flex-1 overflow-y-auto px-2.5 pb-3 space-y-4">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden px-2.5 pb-3 space-y-4">
           {(() => {
             const allGroups = state.orgGroups || [];
             const allOrgMembers = state.orgMembers || [];
@@ -1501,7 +1501,7 @@ export const App: React.FC = () => {
                       y: Math.max(4, Math.min(e.clientY, window.innerHeight - 360))
                     });
                   }}
-                  className={`group/item relative flex w-full items-center gap-2 rounded-xl px-2 py-2 transition-all duration-150 ${
+                  className={`group/item relative flex w-full min-w-0 overflow-hidden items-center gap-1.5 rounded-xl px-2 py-2 transition-all duration-150 ${
                     grp.kind === 'project'
                       ? (isSel ? 'font-semibold text-[var(--accent)]' : 'text-[var(--ink)]')
                       : isSel ? 'font-semibold shadow-row' : 'hover:bg-[var(--bg-subtle)]'
@@ -1518,8 +1518,8 @@ export const App: React.FC = () => {
                     }}
                     className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
                     title={`${grp.name}${grp.description ? `\n${grp.description}` : ''}${
-                      linkedProject ? '\n（右键可管理项目目录/CLI/导入会话）' : ''
-                    }`}
+                      grp.lastMessagePreview ? `\n${grp.lastMessagePreview}` : ''
+                    }${linkedProject ? '\n（右键可管理项目目录/CLI/导入会话）' : ''}`}
                   >
                     {grp.kind === 'member_dm' ? (
                       <OrgMemberAvatar
@@ -1529,7 +1529,7 @@ export const App: React.FC = () => {
                         size="sm"
                       />
                     ) : (
-                        grp.kind==='project' ? <span className="md-project-icon" style={{color:['#6559cd','#108578','#ba7728','#3d78c2'][Array.from(grp.id).reduce((n,c)=>n+c.charCodeAt(0),0)%4]}}>{marks[grp.projectId||'']?.icon||<FolderKanban size={17}/>}</span> : <OrgGroupMosaicAvatar members={gMembers} muse={state.muse} clis={clis} size="sm" />
+                        grp.kind==='project' ? <span className="md-project-icon shrink-0" style={{color:['#6559cd','#108578','#ba7728','#3d78c2'][Array.from(grp.id).reduce((n,c)=>n+c.charCodeAt(0),0)%4]}}>{marks[grp.projectId||'']?.icon||<FolderKanban size={17}/>}</span> : <OrgGroupMosaicAvatar members={gMembers} muse={state.muse} clis={clis} size="sm" />
                     )}
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-1.5">
@@ -1562,7 +1562,7 @@ export const App: React.FC = () => {
                         label: grp.name
                       });
                     }}
-                    className="shrink-0 rounded-lg p-1 text-[var(--muted)] opacity-0 transition-all hover:bg-[var(--bg-subtle)] hover:text-[var(--ink)] group-hover/item:opacity-100"
+                    className="hidden shrink-0 rounded-lg p-1 text-[var(--muted)] transition-all hover:bg-[var(--bg-subtle)] hover:text-[var(--ink)] group-hover/item:inline-flex"
                     title="在右侧分屏并排打开（最多 4 窗格）"
                   >
                     <Columns2 className="h-3.5 w-3.5" />
@@ -1573,7 +1573,7 @@ export const App: React.FC = () => {
                       e.stopPropagation();
                       openGroupPopoutWindow(grp);
                     }}
-                    className="shrink-0 rounded-lg p-1 text-[var(--muted)] opacity-0 transition-all hover:bg-[var(--bg-subtle)] hover:text-[var(--ink)] group-hover/item:opacity-100"
+                    className="hidden shrink-0 rounded-lg p-1 text-[var(--muted)] transition-all hover:bg-[var(--bg-subtle)] hover:text-[var(--ink)] group-hover/item:inline-flex"
                     title="在独立窗口中打开（可多群并排查看联动）"
                   >
                     <ExternalLink className="h-3.5 w-3.5" />
@@ -1612,7 +1612,7 @@ export const App: React.FC = () => {
                       </button>
                     </div>
                   </div>
-                  {!projectsFolded && <div className="relative grid gap-1"><GlideHighlight/>{projectGroups.map(renderGroupRow)}</div>}
+                  {!projectsFolded && <div className="relative grid grid-cols-1 gap-1 min-w-0"><GlideHighlight/>{projectGroups.map(renderGroupRow)}</div>}
                   {(archived||Object.values(marks).some(m=>m.archive)) && <button className="px-3 py-2 text-xs text-[var(--muted)]" onClick={()=>setArchived(!archived)}>{archived?'返回项目列表':'查看已归档项目'}</button>}
                 </div>
 

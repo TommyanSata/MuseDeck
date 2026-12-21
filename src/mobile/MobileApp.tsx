@@ -20,6 +20,7 @@ import {
   Globe,
   Headphones,
   HelpCircle,
+  Inbox,
   KeyRound,
   Layers,
   Lightbulb,
@@ -55,13 +56,18 @@ import {
   SystemHealthStatus,
   WorkflowRunState
 } from '../types';
+import { DecisionCardDeck } from '../components/DecisionCardDeck';
 import { ChatRichBody, ReplyControls, TextQuestions, prepareTurn, isCardReply } from '../components/MuseReplyView';
 import { matchMuseTitle } from '../../electron/museReply';
+import { isProjectRequest } from '../../electron/actionCatalog';
 import { PodcastPlayerCard } from '../components/PodcastPlayerCard';
 import { QuotaMeterPills } from '../components/QuotaMeterPills';
 import { MobileOrgExternalActions, MobileOrgView } from './MobileOrgView';
 import { MobileQrScannerModal } from './MobileQrScannerModal';
 import { MobileRosterCard } from './MobileRosterCard';
+import { MobileInboxPanel } from './MobileInboxPanel';
+import { MobileWorkflowMarketView } from './MobileWorkflowMarketView';
+import { NextSteps, splitNext } from '../components/ui/NextSteps';
 import { SwipeBackIndicator, useSwipeBack } from './useSwipeBack';
 import {
   AndroidApkUpdateProgress,
@@ -230,7 +236,8 @@ export const MobileApp: React.FC = () => {
   const [taskFilter,filterTasks]=useState<'全部'|'运行中'|'异常'>('全部');
   const [selectedGroupId, setSelectedGroupId] = useState('');
   const [proposingGroup, setProposingGroup] = useState(false);
-  const [docsSubTab,setDocsSubTab]=useState<'spaces'|'md'|'podcasts'|'questions'>('md');
+  const [docsSubTab, setDocsSubTab] = useState<'spaces' | 'md' | 'podcasts' | 'questions'>('md');
+  const [inboxCount, setInboxCount] = useState(0);
   const [capturingPodcast, setCapturingPodcast] = useState(false);
   const [connState, setConnState] = useState<'connecting' | 'online' | 'reconnecting'>('connecting');
   const [syncing, setSyncing] = useState(false);
@@ -294,6 +301,7 @@ export const MobileApp: React.FC = () => {
 
   const actionsRef = useRef<ActionHandle>(null);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+  const [mobileDecisionCards, setMobileDecisionCards] = useState<import('../types').DecisionCard[]>([]);
   const tokenRef = useRef(token);
   tokenRef.current = token;
   const serverBaseRef = useRef(serverBase);
@@ -587,6 +595,25 @@ export const MobileApp: React.FC = () => {
     lastAutoCheckedKeyRef.current = key;
     void checkAppUpdate(false);
   }, [token, serverBase, checkAppUpdate]);
+
+  useEffect(() => {
+    if (!token) return;
+    let alive = true;
+    const pullDecisions = async () => {
+      try {
+        const data = await apiFetch<{ cards?: import('../types').DecisionCard[] }>('/api/mobile/decisions?status=pending');
+        if (alive && Array.isArray(data.cards)) setMobileDecisionCards(data.cards);
+      } catch {
+        // ignore offline polling
+      }
+    };
+    void pullDecisions();
+    const timer = window.setInterval(() => void pullDecisions(), 10_000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [token, apiFetch]);
 
   // Listen to Android native APK downloader/installer progress events
   useEffect(() => {
@@ -1172,7 +1199,7 @@ export const MobileApp: React.FC = () => {
     let text = (overrideText !== undefined ? overrideText : draft).trim();
     if (!text || sendingRef.current || !tokenRef.current) return;
     const session = tokenRef.current;
-    const route = overrideText === undefined && actionsRef.current?.route(text);
+    const route = overrideText === undefined && !isProjectRequest(text) && actionsRef.current?.route(text);
     if (route === 'busy') return;
     if (route) {
       setDraft(''); setRetry(''); return;
@@ -1352,7 +1379,6 @@ export const MobileApp: React.FC = () => {
       });
       if (res.ok) {
         applyOrgPatch(res);
-        setDraft('');
         showToast('已生成建群与成员确认卡');
       } else {
         showToast(res.error || '生成组队建议失败');
@@ -1624,35 +1650,41 @@ export const MobileApp: React.FC = () => {
         ? data.museLive.isBusy
           ? 'Muse 总管 (输入中...)'
           : 'Muse 总管'
-        : tab==='tasks'?'工作台':tab==='docs'?'资源':'我的';
+        : tab === 'tasks'
+          ? '总览'
+          : tab === 'docs'
+            ? '产出'
+            : '我的';
 
   return (
-    <div className="flex h-[100dvh] w-full max-w-[100vw] flex-col overflow-hidden bg-[#f4f5fa] text-[#191919]">
+    <div className="md-mobile-surface flex h-[100dvh] w-full max-w-[100vw] flex-col overflow-hidden">
       {photo && <button aria-label="关闭图片" className="fixed inset-0 z-[100] flex items-center justify-center bg-black/95" onClick={()=>setPhoto('')}><img src={photo} alt="大图" className="max-h-full max-w-full object-contain"/><span className="absolute right-6 top-12 text-2xl text-white">×</span></button>}
-      {selection && <div className="fixed inset-0 z-[90] flex items-end bg-black/30" onClick={()=>selectText('')}>
-        <div className="w-full rounded-t-2xl bg-white p-5 pb-10">
-          <p className="mb-4 line-clamp-2 text-sm text-[#71717a]">{selection}</p>
-          <button className="w-1/2 py-3" onClick={()=>{setDraft(v=>'【引用】'+selection.slice(0,240)+'\n'+v);setTimeout(()=>document.querySelector('textarea')?.focus(),50)}}>引用回复</button>
-          <button className="w-1/2 py-3" onClick={async()=>{try{await navigator.clipboard.writeText(selection);showToast('已复制')}catch{showToast('当前环境无法复制')}}}>复制文字</button>
+      {selection && <div className="fixed inset-0 z-[90] flex items-end bg-black/35 backdrop-blur-[2px]" onClick={()=>selectText('')}>
+        <div className="md-bottom-sheet w-full p-5 pb-10">
+          <p className="mb-4 line-clamp-2 text-sm text-[var(--text-muted)]">{selection}</p>
+          <div className="flex gap-2">
+            <button className="flex-1 rounded-xl bg-[var(--tint)] py-3 text-sm font-semibold text-[var(--accent)]" onClick={()=>{setDraft(v=>'【引用】'+selection.slice(0,240)+'\n'+v);setTimeout(()=>document.querySelector('textarea')?.focus(),50)}}>引用回复</button>
+            <button className="flex-1 rounded-xl border border-[var(--border-default)] py-3 text-sm font-medium text-[var(--text-primary)]" onClick={async()=>{try{await navigator.clipboard.writeText(selection);showToast('已复制')}catch{showToast('当前环境无法复制')}}}>复制文字</button>
+          </div>
         </div></div>}
-      {/* WeChat Dark Toast Notification */}
+      {/* Frosted Floating Toast Notification */}
       {toast && (
-        <div className="pointer-events-none fixed left-1/2 top-14 z-[85] -translate-x-1/2 rounded-[6px] bg-[#4C4C4C]/95 px-4 py-2 text-[13px] font-medium text-white shadow-lg">
+        <div className="pointer-events-none fixed left-1/2 top-14 z-[85] -translate-x-1/2 rounded-full border border-[var(--border-subtle)] bg-[var(--ink)]/92 px-4 py-2 text-[12.5px] font-medium text-[var(--bg-floating)] shadow-lg backdrop-blur-md">
           {toast}
         </div>
       )}
 
-      {/* Authentic WeChat Top Bar (#EDEDED, hidden on phone when inside immersive Group Chat room!) */}
+      {/* Kettu-style Frosted Top Bar (z-40 ensures '+' popover stays above chat messages) */}
       {tab !== 'console' && (
         <header
           className={`${
             hideOuterChromeOnPhone ? 'hidden lg:flex' : 'flex'
-          } relative shrink-0 items-center justify-between border-b border-[#DCDCDC] bg-[#f4f5fa] px-4 pb-2.5`}
+          } md-mobile-header relative z-40 shrink-0 items-center justify-between px-4 pb-2.5`}
           style={{ paddingTop: 'max(10px, env(safe-area-inset-top))' }}
         >
           <div className="flex min-w-0 items-center gap-2">
             {tab === 'chat' && resolvedMuseAvatarUrl && !museAvatarBroken && (
-              <span className="h-6 w-6 shrink-0 overflow-hidden rounded-full ring-1 ring-black/10">
+              <span className="h-6 w-6 shrink-0 overflow-hidden rounded-full ring-1 ring-[var(--border-default)]">
                 {data.museAvatarKind === 'video' ? (
                   <video
                     src={resolvedMuseAvatarUrl}
@@ -1673,19 +1705,19 @@ export const MobileApp: React.FC = () => {
                 )}
               </span>
             )}
-            <span className="truncate text-[17px] font-semibold tracking-tight text-[#191919]">
+            <span className="truncate text-[16.5px] font-semibold tracking-tight text-[var(--text-primary)]">
               {tabHeaderTitle}
             </span>
             <span
-              className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
+              className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
                 connState === 'online'
-                  ? 'bg-indigo-600/12 text-indigo-600'
-                  : 'bg-[#FA9D3B]/15 text-[#B45309]'
+                  ? 'bg-[var(--tint)] text-[var(--accent)]'
+                  : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
               }`}
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
-                  connState === 'online' ? 'bg-indigo-600' : 'animate-pulse bg-[#FA9D3B]'
+                  connState === 'online' ? 'bg-[var(--accent)]' : 'animate-pulse bg-amber-500'
                 }`}
               />
               {connState === 'online' ? (isLanNow ? '局域网' : '公网') : '重连'}
@@ -1696,30 +1728,29 @@ export const MobileApp: React.FC = () => {
             <button
               type="button"
               onClick={() => void loadBootstrap(true)}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-[#191919] active:bg-black/5"
+              className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] active:bg-[var(--bg-subtle)]"
               aria-label="刷新同步"
             >
-              <RefreshCw className={`h-[18px] w-[18px] ${syncing ? 'animate-spin text-indigo-600' : ''}`} />
+              <RefreshCw className={`h-[18px] w-[18px] ${syncing ? 'animate-spin text-[var(--accent)]' : ''}`} />
             </button>
             <button
               type="button"
               onClick={() => setShowTopPlusMenu((v) => !v)}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-[#191919] active:bg-black/5"
+              className="flex h-9 w-9 items-center justify-center rounded-xl text-[var(--text-secondary)] active:bg-[var(--bg-subtle)]"
               aria-label="快捷操作"
             >
-              <PlusCircle className="h-[21px] w-[21px] stroke-[1.8]" />
+              <PlusCircle className="h-[20px] w-[20px] stroke-[1.8]" />
             </button>
           </div>
 
-          {/* Iconic WeChat Top-Right Dark Floating '+' Menu (#4C4C4C) */}
+          {/* Kettu-style Floating Quick Action Popover */}
           {showTopPlusMenu && (
             <>
               <div
                 className="fixed inset-0 z-40"
                 onClick={() => setShowTopPlusMenu(false)}
               />
-              <div className="absolute right-3 top-full z-50 mt-1 w-44 rounded-[6px] bg-[#4C4C4C] py-1 text-[14.5px] text-white shadow-xl">
-                <span className="pointer-events-none absolute -top-1.5 right-3 h-3 w-3 rotate-45 bg-[#4C4C4C]" />
+              <div className="absolute right-3 top-full z-50 mt-1.5 w-48 overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-floating)] p-1.5 text-[13.5px] text-[var(--text-primary)] shadow-popover">
                 <button
                   type="button"
                   onClick={() => {
@@ -1727,12 +1758,11 @@ export const MobileApp: React.FC = () => {
                     setTab('groups');
                     setTimeout(() => orgExternalActionRef.current?.openNewGroup(), 50);
                   }}
-                  className="flex w-full items-center gap-3 px-4 py-2.5 text-left active:bg-white/10"
+                  className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left active:bg-[var(--bg-subtle)]"
                 >
-                  <Users className="h-4.5 w-4.5 shrink-0" />
+                  <Users className="h-4 w-4 shrink-0 text-[var(--accent)]" />
                   <span>发起项目群</span>
                 </button>
-                <div className="mx-3 h-[0.5px] bg-white/15" />
                 <button
                   type="button"
                   onClick={() => {
@@ -1740,38 +1770,34 @@ export const MobileApp: React.FC = () => {
                     setTab('groups');
                     setTimeout(() => orgExternalActionRef.current?.openNewDept(), 50);
                   }}
-                  className="flex w-full items-center gap-3 px-4 py-2.5 text-left active:bg-white/10"
+                  className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left active:bg-[var(--bg-subtle)]"
                 >
-                  <Building2 className="h-4.5 w-4.5 shrink-0" />
+                  <Building2 className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
                   <span>创建部门群</span>
                 </button>
-                <div className="mx-3 h-[0.5px] bg-white/15" />
                 <button
                   type="button"
                   onClick={() => {
                     setShowTopPlusMenu(false);
                     setShowQrScanner(true);
                   }}
-                  className="flex w-full items-center gap-3 px-4 py-2.5 text-left active:bg-white/10"
+                  className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left active:bg-[var(--bg-subtle)]"
                 >
-                  <QrCode className="h-4.5 w-4.5 shrink-0" />
+                  <QrCode className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
                   <span>扫一扫直连</span>
                 </button>
                 {!isStandalonePwa && !isNativeShell && (
-                  <>
-                    <div className="mx-3 h-[0.5px] bg-white/15" />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowTopPlusMenu(false);
-                        setShowPwaGuide(true);
-                      }}
-                      className="flex w-full items-center gap-3 px-4 py-2.5 text-left active:bg-white/10"
-                    >
-                      <Download className="h-4.5 w-4.5 shrink-0" />
-                      <span>添加到桌面</span>
-                    </button>
-                  </>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowTopPlusMenu(false);
+                      setShowPwaGuide(true);
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2.5 text-left active:bg-[var(--bg-subtle)]"
+                  >
+                    <Download className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
+                    <span>添加到桌面</span>
+                  </button>
                 )}
               </div>
             </>
@@ -1788,11 +1814,32 @@ export const MobileApp: React.FC = () => {
           orgMessages={data.orgMessages || []}
           orgSharedFiles={data.orgSharedFiles || []}
           orgPendingQuotaResumes={data.orgPendingQuotaResumes || []}
+          orgTickets={data.orgTickets || []}
+          engineHealth={data.engineHealth || []}
+          orgSchedules={data.orgSchedules || []}
+          orgTopicsByGroup={data.orgTopicsByGroup || {}}
+          orgDiscussionSettingsByGroup={data.orgDiscussionSettingsByGroup || {}}
+          orgActiveDiscussionsByGroup={data.orgActiveDiscussionsByGroup || {}}
+          activeTasks={data.activeTasks || []}
+          pendingInteractions={data.pendingInteractions || []}
+          orgTeamworkWorkflowsByGroup={data.orgTeamworkWorkflowsByGroup || {}}
+          orgTeamworkRunsByGroup={data.orgTeamworkRunsByGroup || {}}
           orgDecisionMode={data.orgDecisionMode || 'smart'}
+          globalWorkflowPolicy={data.globalWorkflowPolicy}
           recentCliMessages={data.recentCliMessages || []}
           availableClis={data.availableClis || []}
           museAvatarUrl={museAvatarBroken ? '' : resolvedMuseAvatarUrl}
           museAvatarKind={data.museAvatarKind}
+          museThreads={data.museThreads}
+          showSystemMessagesInChat={data.showSystemMessagesInChat}
+          resolveMediaUrl={resolveUrl}
+          onPreviewPhoto={(src) => {
+            window.open(src, '_blank', 'noopener,noreferrer');
+          }}
+          onOpenMainChat={() => {
+            setSelectedGroupId('');
+            setTab('chat');
+          }}
           selectedGroupId={selectedGroupId}
           onSelectGroupId={setSelectedGroupId}
           apiFetch={apiFetch}
@@ -2473,27 +2520,82 @@ export const MobileApp: React.FC = () => {
                 apiFetch={apiFetch}
                 onOrgPatch={applyOrgPatch}
                 onConfirmed={(grp) => {
+                  setDraft('');
                   setSelectedGroupId(grp.id);
                   setTab('groups');
                 }}
                 showToast={showToast}
               />
             )}
+            {mobileDecisionCards.length > 0 && (
+              <div className="my-2">
+                <DecisionCardDeck
+                  compact
+                  cards={mobileDecisionCards}
+                  onDecide={async (cardId, optionId) => {
+                    try {
+                      await apiFetch(`/api/mobile/decisions/${encodeURIComponent(cardId)}/decide`, {
+                        method: 'POST',
+                        body: JSON.stringify({ optionId })
+                      });
+                      setMobileDecisionCards((prev) => prev.filter((c) => c.id !== cardId));
+                      showToast('已提交决策拍板');
+                    } catch {
+                      showToast('提交决策失败，请稍后重试');
+                    }
+                  }}
+                  onDismiss={async (cardId) => {
+                    try {
+                      await apiFetch(`/api/mobile/decisions/${encodeURIComponent(cardId)}/dismiss`, {
+                        method: 'POST'
+                      });
+                    } catch {
+                      // ignore
+                    }
+                    setMobileDecisionCards((prev) => prev.filter((c) => c.id !== cardId));
+                  }}
+                />
+              </div>
+            )}
             <div ref={chatEndRef} />
           </div>
 
           <MuseActions key={serverBase+token} ref={actionsRef} request={callActions} openGroup={openActionGroup} />
-          {/* WeChat-Style Muse Composer Bar (#F7F7F7) */}
-          <div className="shrink-0 border-t border-[#E5E5E5] bg-[#F7F7F7] px-2.5 py-2">
-            {retry && retry===draft && <button type="button" data-tone="warning" className="mb-2 w-full rounded-xl border p-2 text-xs" onClick={()=>void handleSend()}>未确认送达，核对后点此重试</button>}
+          {/* Kettu-style Elevated Composer Bar + NextSteps Chips */}
+          <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-desk)] px-3 pt-2 pb-2.5">
+            {retry && retry === draft && (
+              <button
+                type="button"
+                data-tone="warning"
+                className="mb-2 w-full rounded-xl border p-2 text-xs"
+                onClick={() => void handleSend()}
+              >
+                未确认送达，核对后点此重试
+              </button>
+            )}
+            {(() => {
+              const lastMuse = [...data.messages].reverse().find((m) => m.role === 'muse' && m.text);
+              if (!lastMuse || data.museLive.isBusy) return null;
+              const parsed = splitNext(lastMuse.text || '');
+              if (parsed.suggestions.length === 0) return null;
+              return (
+                <div className="mb-1.5 overflow-x-auto pb-0.5">
+                  <NextSteps
+                    suggestions={parsed.suggestions}
+                    context={parsed.body}
+                    fill={(text) => setDraft(text)}
+                  />
+                </div>
+              );
+            })()}
             <div className="mb-1.5 flex items-center justify-between gap-2 px-0.5">
               <button
                 type="button"
                 onClick={() => void handleToggleAutonomous()}
                 className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
                   data.autonomousThinkingEnabled !== false
-                    ? 'bg-indigo-600/12 text-indigo-600'
-                    : 'bg-[#E5E5E5] text-[#666666]'
+                    ? 'bg-[var(--tint)] text-[var(--accent)]'
+                    : 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'
                 }`}
               >
                 <Lightbulb className="h-3 w-3" />
@@ -2503,35 +2605,35 @@ export const MobileApp: React.FC = () => {
                 type="button"
                 disabled={!draft.trim() || proposingGroup}
                 onClick={() => void handleLaunchGroupProposal(draft)}
-                className="inline-flex items-center gap-1 rounded-full bg-[#576B95]/12 px-2.5 py-0.5 text-[11px] font-medium text-[#576B95] active:bg-[#576B95]/20 disabled:opacity-40"
+                className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-subtle)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] active:opacity-80 disabled:opacity-40"
               >
                 {proposingGroup ? <Loader2 className="h-3 w-3 animate-spin" /> : <Users className="h-3 w-3" />}
                 一键建群组队
               </button>
             </div>
             {listeningVoice && (
-              <div className="mb-1.5 flex items-center justify-between rounded-[6px] bg-[#FA5151]/10 px-3 py-1.5 text-[12px] text-[#FA5151]">
+              <div className="mb-1.5 flex items-center justify-between rounded-xl bg-red-500/10 px-3 py-1.5 text-[12px] text-red-600 dark:text-red-400">
                 <span className="inline-flex items-center gap-1.5 font-medium">
-                  <span className="h-2 w-2 animate-pulse rounded-full bg-[#FA5151]" />
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-red-500" />
                   正在听你说话并实时转文字...
                 </span>
                 <button
                   type="button"
                   onClick={handleToggleMobileVoice}
-                  className="rounded-[4px] bg-[#FA5151] px-2 py-0.5 text-[11px] font-medium text-white"
+                  className="rounded-lg bg-red-500 px-2 py-0.5 text-[11px] font-medium text-white"
                 >
                   停止
                 </button>
               </div>
             )}
-            <div className="flex items-end gap-2">
+            <div className="md-mobile-composer flex items-end gap-1.5 p-1.5">
               <button
                 type="button"
                 onClick={handleToggleMobileVoice}
-                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full border transition-colors ${
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full transition-colors ${
                   listeningVoice
-                    ? 'border-[#FA5151] bg-[#FA5151] text-white'
-                    : 'border-[#191919]/75 text-[#191919] active:bg-black/5'
+                    ? 'bg-red-500 text-white'
+                    : 'text-[var(--text-secondary)] active:bg-[var(--bg-subtle)]'
                 }`}
                 aria-label="语音输入"
               >
@@ -2549,26 +2651,41 @@ export const MobileApp: React.FC = () => {
                   }
                 }}
                 placeholder="给 Muse 总管发消息..."
-                className="max-h-28 min-h-[38px] flex-1 resize-none rounded-[6px] bg-white px-3 py-2 text-[15px] leading-snug text-[#191919] placeholder-[#B2B2B2] outline-none"
+                className="max-h-28 min-h-[36px] flex-1 resize-none bg-transparent px-1.5 py-1.5 text-[15px] leading-snug text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
               />
               <button
                 type="button"
                 disabled={!draft.trim() || sending}
                 onClick={() => void handleSend()}
-                className="flex h-[38px] shrink-0 items-center justify-center rounded-[6px] bg-indigo-600 px-3.5 text-[14.5px] font-medium text-white active:bg-indigo-700 disabled:bg-indigo-200 disabled:text-white/90"
+                className="flex h-9 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] px-3.5 text-[13.5px] font-semibold text-white transition-opacity active:opacity-85 disabled:opacity-35"
                 aria-label="发送"
               >
-                {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : '发送'}
+                {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <ArrowUp className="h-4 w-4 stroke-[2.4]" />}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* ================= TAB 2: INTERACTIVE SPACES ================= */}
-      {tab==='docs' && <div className="flex shrink-0 justify-around border-b bg-white py-2">
-        {(['spaces','md','podcasts','questions'] as const).map((key,i)=><button key={key} onClick={()=>setDocsSubTab(key)} className={'rounded-xl px-3 py-2 text-sm '+(docsSubTab===key?'bg-indigo-50 font-semibold text-indigo-700':'text-[#71717a]')}>{['空间','文档','播客','议题'][i]}</button>)}
-      </div>}
+      {/* ================= TAB 4: OUTPUTS (DOCS / SPACES / PODCASTS / QUESTIONS) ================= */}
+      {tab === 'docs' && (
+        <div className="flex shrink-0 items-center justify-around gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-floating)] px-2 py-2">
+          {(['md', 'spaces', 'podcasts', 'questions'] as const).map((key, i) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setDocsSubTab(key)}
+              className={`rounded-xl px-3 py-1.5 text-[13px] transition-colors ${
+                docsSubTab === key
+                  ? 'bg-[var(--tint)] font-semibold text-[var(--accent)]'
+                  : 'text-[var(--text-muted)]'
+              }`}
+            >
+              {['文档', '空间', '播客', '议题'][i]}
+            </button>
+          ))}
+        </div>
+      )}
       {tab==='docs' && docsSubTab==='spaces' && (
         <div className="flex-1 overflow-y-auto px-4 py-4">
           <div className="mb-3 flex items-center justify-between gap-2">
@@ -3222,14 +3339,44 @@ export const MobileApp: React.FC = () => {
           <button type="button" data-tone="danger" className="w-full bg-white py-4 font-medium" onClick={handleLogout}>退出登录（重新配对）</button>
         </div>
       )}
-      {tab==='tasks' && (<div className="min-h-0 flex-1 space-y-3 overflow-auto p-4">
-        <div className="md-task-hero rounded-2xl">
-          <div className="flex justify-between"><span>任务概览</span><button className="text-xs" onClick={()=>void loadBootstrap(true)}>刷新</button></div>
-          <strong>{runningTasksCount}<small> 项进行中</small></strong>
-          <button onClick={()=>setTab('chat')}>{data.hasPendingPermission||data.pendingMuseProposal||data.workflow?.phase?.startsWith('awaiting')?'等待确认 · 前往 Muse 处理':'向 Muse 分配新任务'} <ChevronRight size={14}/></button>
-        </div>
-        <div className="flex gap-2">{(['全部','运行中','异常'] as const).map(name=><button className={'rounded-full px-4 py-2 text-sm '+(taskFilter===name?'bg-indigo-600 text-white':'bg-white')} key={name} onClick={()=>filterTasks(name)}>{name}</button>)}</div>
-          <section className="border-y border-[#E5E5E5] bg-white px-4 py-3.5">
+      {tab === 'tasks' && (
+        <div className="min-h-0 flex-1 space-y-3.5 overflow-auto p-3.5">
+          <MobileInboxPanel
+            apiFetch={apiFetch}
+            showToast={showToast}
+            onCountChange={setInboxCount}
+          />
+          <MobileWorkflowMarketView
+            apiFetch={apiFetch}
+            showToast={showToast}
+            monitorOnly
+            onApprovedGroup={(gid) => {
+              setSelectedGroupId(gid);
+              setTab('groups');
+            }}
+          />
+          <div className="md-task-hero rounded-2xl">
+            <div className="flex justify-between"><span>任务概览</span><button className="text-xs" onClick={()=>void loadBootstrap(true)}>刷新</button></div>
+            <strong>{runningTasksCount}<small> 项进行中</small></strong>
+            <button onClick={()=>setTab('chat')}>{data.hasPendingPermission||data.pendingMuseProposal||data.workflow?.phase?.startsWith('awaiting')?'等待确认 · 前往 Muse 处理':'向 Muse 分配新任务'} <ChevronRight size={14}/></button>
+          </div>
+          <div className="flex gap-2">
+            {(['全部', '运行中', '异常'] as const).map((name) => (
+              <button
+                key={name}
+                type="button"
+                className={`rounded-full px-4 py-1.5 text-[13px] transition-colors ${
+                  taskFilter === name
+                    ? 'bg-[var(--accent)] font-semibold text-white'
+                    : 'border border-[var(--border-subtle)] bg-[var(--bg-floating)] text-[var(--text-secondary)]'
+                }`}
+                onClick={() => filterTasks(name)}
+              >
+                {name}
+              </button>
+            ))}
+          </div>
+          <section className="md-mobile-card px-4 py-3.5">
             <div className="mb-2.5 flex items-center justify-between">
               <div className="flex items-center gap-2 text-[15px] font-medium text-[#191919]">
                 <Terminal className="h-4.5 w-4.5 text-[#576B95]" />
@@ -3311,22 +3458,22 @@ export const MobileApp: React.FC = () => {
         </div>
       )}
 
-      {/* ================= AUTHENTIC WECHAT BOTTOM TAB BAR (#F7F7F7, #07C160 Active) ================= */}
+      {/* ================= FROSTED EDITORIAL BOTTOM TAB BAR ================= */}
       <nav
         className={`${
           hideOuterChromeOnPhone ? 'hidden lg:grid' : 'grid'
-        } shrink-0 grid-cols-5 border-t border-[#E5E5E5] bg-[#F7F7F7]`}
+        } md-mobile-tabbar shrink-0 grid-cols-5`}
         style={{ paddingBottom: 'max(6px, env(safe-area-inset-bottom))' }}
       >
         {(
           [
-            { id: 'groups', label: '消息', icon: Users, badge: busyOrgMembersCount },
+            { id: 'groups', label: '项目群', icon: Users, badge: busyOrgMembersCount },
             { id: 'chat', label: 'Muse', icon: MessageSquare, badge: data.pendingMuseProposal ? 1 : 0 },
-            { id: 'tasks', label: '工作台', icon: Terminal, badge: runningTasksCount },
+            { id: 'tasks', label: '总览', icon: Inbox, badge: inboxCount + runningTasksCount },
             {
               id: 'docs',
-              label: '资源',
-              icon: FileText,
+              label: '产出',
+              icon: Layers,
               badge: data.mdDocs.length + (data.podcasts || []).length + openQuestionsCount
             },
             { id: 'console', label: '我的', icon: User, badge: updateInfo?.hasUpdate ? 1 : 0 }
@@ -3340,18 +3487,22 @@ export const MobileApp: React.FC = () => {
               type="button"
               onClick={() => setTab(it.id)}
               className={`relative flex flex-col items-center justify-center gap-0.5 pt-2 pb-1 transition-colors ${
-                active ? 'text-indigo-600' : 'text-[#191919]'
+                active ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'
               }`}
             >
               <div className="relative">
-                <Icon className={`h-[22px] w-[22px] ${active ? 'stroke-[2.2]' : 'stroke-[1.7]'}`} />
+                <Icon className={`h-[21px] w-[21px] ${active ? 'stroke-[2.2]' : 'stroke-[1.7]'}`} />
                 {it.badge > 0 && (
-                  <span className="absolute -right-2.5 -top-1 rounded-full bg-[#FA5151] px-1 text-[9.5px] font-bold leading-tight text-white tabular-nums">
+                  <span className="absolute -right-2.5 -top-1 rounded-full bg-red-500 px-1 text-[9.5px] font-bold leading-tight text-white tabular-nums">
                     {it.badge > 99 ? '99' : it.badge}
                   </span>
                 )}
               </div>
-              <span className={`text-[10.5px] ${active ? 'font-semibold text-indigo-600' : 'text-[#555555]'}`}>
+              <span
+                className={`text-[10.5px] ${
+                  active ? 'font-semibold text-[var(--accent)]' : 'text-[var(--text-muted)]'
+                }`}
+              >
                 {it.label}
               </span>
             </button>

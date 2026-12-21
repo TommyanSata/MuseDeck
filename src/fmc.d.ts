@@ -14,7 +14,12 @@ export interface FmcApi {
   getState: () => Promise<FmcState>;
   completeOnboarding: () => Promise<FmcState>;
   resetOnboarding: () => Promise<FmcState>;
-  updateMuseConfig: (patch: { webUrl?: string; autoBriefSynced?: boolean }) => Promise<FmcState>;
+  updateMuseConfig: (patch: {
+    webUrl?: string;
+    autoBriefSynced?: boolean;
+    showSystemMessagesInChat?: boolean;
+    transportMode?: 'auto' | 'protocol' | 'webview';
+  }) => Promise<FmcState>;
   updateControlApi: (patch: {
     tunnelUrl?: string;
     preferredTunnelMode?: import('./types').PublicAccessMode;
@@ -66,26 +71,118 @@ export interface FmcApi {
   sendWorkflowFeedback: (text: string) => Promise<import('./types').WorkflowRunState>;
   resetWorkflow: () => Promise<import('./types').WorkflowRunState>;
   performCloseAction: (action: 'tray' | 'quit', remember: boolean) => Promise<boolean>;
+  syncWindowTheme?: (mode: 'system' | 'light' | 'dark', isDark: boolean) => Promise<void>;
   historyPage: (id: string, before?: number) => Promise<{ items: FmcState['messages']; next: number | null }>;
   exportHistory: (id: string) => Promise<string>;
   openDataDir: () => Promise<boolean>;
   museActions: (request: import('../electron/actionCatalog').Request) => Promise<import('../electron/actionCatalog').Reply>;
-  sendMuseChat: (text: string, images?: string[]) => Promise<{ ok: boolean; message: string }>;
-  readMuseMessages: () => Promise<{
+  sendMuseChat: (
+    text: string,
+    images?: string[],
+    opts?: { threadId?: string; category?: string; logTitle?: string; files?: string[] }
+  ) => Promise<{ ok: boolean; message: string }>;
+  readMuseMessages: (
+    threadId?: string,
+    opts?: { forceSwitch?: boolean }
+  ) => Promise<{
     messages: import('./types').MuseChatMessage[];
     hasPendingPermission: boolean;
+    threadId?: string;
+    urlDrift?: import('./types').MuseUrlDriftInfo | null;
+    unbound?: boolean;
   }>;
   getMuseActivity: () => Promise<import('./types').MuseActivityTrace | null>;
-  startMuseVoice: () => Promise<{ ok: boolean; message: string }>;
+  getMuseThreads: () => Promise<Record<string, import('./types').MuseThreadBinding>>;
+  getMuseThreadRuntime: () => Promise<import('./types').MuseThreadRuntimeStatus | null>;
+  focusMuseThread: (threadId: string) => Promise<{ ok: boolean; runtime: import('./types').MuseThreadRuntimeStatus | null }>;
+  clearMuseThreadUnread: (threadId: string) => Promise<{ ok: boolean }>;
+  createMuseThread: (opts: {
+    groupId?: string;
+    kind?: 'project' | 'system';
+    includeKickoff?: boolean;
+  }) => Promise<{ ok: boolean; binding?: import('./types').MuseThreadBinding; message: string }>;
+  bindMuseThread: (opts: {
+    groupId?: string;
+    kind?: 'project' | 'system';
+    url: string;
+  }) => Promise<{ ok: boolean; binding?: import('./types').MuseThreadBinding; message: string }>;
+  bindCurrentMuseWebThread: (opts: {
+    groupId?: string;
+    kind?: 'project' | 'system';
+  }) => Promise<{ ok: boolean; binding?: import('./types').MuseThreadBinding; message: string }>;
+  unbindMuseThread: (opts: {
+    groupId?: string;
+    kind?: 'project' | 'system';
+  }) => Promise<{ ok: boolean; message: string }>;
+  returnToExpectedMuseThread: (threadId?: string) => Promise<{ ok: boolean; message?: string }>;
+  flushQueuedMuseSwitches: () => Promise<{ ok: boolean }>;
+  forwardMuseMessageToProject: (opts: {
+    targetGroupId: string;
+    text: string;
+    role?: 'user' | 'muse';
+    images?: Array<{ src: string; alt?: string }>;
+    autoCreateIfUnbound?: boolean;
+  }) => Promise<{ ok: boolean; needsBind?: boolean; message: string }>;
+  listMuseSystemLogs: (filter?: {
+    category?: string;
+    threadId?: string;
+    limit?: number;
+  }) => Promise<import('./types').MuseSystemLogEntry[]>;
+  markMuseSystemLogsRead: () => Promise<{ ok: boolean; unreadSystemAlertCount: number }>;
+  clearMuseSystemLogs: () => Promise<{ ok: boolean }>;
+  getMuseApprovals?: () => Promise<import('./types').MusePendingApproval[]>;
+  decideMuseApproval?: (opts: {
+    approvalId: string;
+    decision: string;
+    expectedRevision?: number;
+    allowAlwaysScope?: string;
+  }) => Promise<{ ok: boolean; message: string }>;
+  onMuseStreamDelta?: (cb: (ev: import('./types').MuseStreamDeltaEvent) => void) => () => void;
+  listTieredMemory?: (filter?: {
+    layer?: 'project' | 'role' | 'global';
+    status?: 'active' | 'proposed' | 'dismissed';
+    projectId?: string;
+    memberId?: string;
+  }) => Promise<import('./types').TieredMemoryEntry[]>;
+  upsertTieredMemory?: (input: {
+    layer: 'project' | 'role' | 'global';
+    title: string;
+    content: string;
+    source?: 'user' | 'muse' | 'cli';
+    projectId?: string;
+    memberId?: string;
+  }) => Promise<import('./types').TieredMemoryEntry>;
+  approveMemoryProposal?: (id: string) => Promise<import('./types').TieredMemoryEntry | null>;
+  dismissMemoryProposal?: (id: string) => Promise<boolean>;
+  undoMemoryWrite?: (id: string) => Promise<boolean>;
+  listDecisionCards?: (filter?: {
+    status?: 'pending' | 'decided' | 'dismissed';
+    threadId?: string;
+    groupId?: string;
+  }) => Promise<import('./types').DecisionCard[]>;
+  createDecisionCard?: (input: {
+    preview?: string;
+    title: string;
+    prompt: string;
+    source: 'muse' | 'group' | 'cli';
+    threadId?: string;
+    groupId?: string;
+    options: Array<{ id?: string; label: string; summary: string; then: string; badge?: string; pros?: string; cons?: string }>;
+  }) => Promise<import('./types').DecisionCard>;
+  decideDecisionCard?: (cardId: string, optionId: string) => Promise<{ ok: boolean; message: string }>;
+  dismissDecisionCard?: (cardId: string) => Promise<boolean>;
+  onDecisionCardsChanged?: (cb: (cards: import('./types').DecisionCard[]) => void) => () => void;
+  onTieredMemoryChanged?: (cb: (entries: import('./types').TieredMemoryEntry[]) => void) => () => void;
+  startMuseVoice: (threadId?: string) => Promise<{ ok: boolean; message: string }>;
   stopMuseVoice: (
     cancel?: boolean
   ) => Promise<{ ok: boolean; transcript?: string; autoSent?: boolean; message: string }>;
-  clickMuseAction: (actionId: string) => Promise<{ ok: boolean; message: string }>;
+  clickMuseAction: (actionId: string, threadId?: string) => Promise<{ ok: boolean; message: string }>;
   saveMediaFile: (
     url: string,
     suggestedName?: string
   ) => Promise<{ ok: boolean; savedPath?: string; message: string }>;
-  syncTunnelToMuse: () => Promise<{ ok: boolean; message: string }>;
+  syncTunnelToMuse: (threadId?: string) => Promise<{ ok: boolean; message: string }>;
   testMuseSitePermission: () => Promise<{ ok: boolean; message: string }>;
   autoClickMuseAlwaysAllow: () => Promise<{ ok: boolean; message: string }>;
   fetchMuseAvatar: () => Promise<{
@@ -152,6 +249,10 @@ export interface FmcApi {
   openPath: (targetPath: string) => Promise<boolean>;
   pickDirectory: () => Promise<string>;
   pickFile: (options?: { title?: string }) => Promise<string>;
+  pickFiles?: (options?: { title?: string }) => Promise<
+    Array<{ path: string; name: string; size: number; isImage: boolean; previewDataUrl?: string }>
+  >;
+  getPathForFile?: (file: File) => string;
   dispatchTask: (req: {
     projectId: string;
     agentId: string;
@@ -209,7 +310,8 @@ export interface FmcApi {
   showEmbeddedView: (
     target: 'muse',
     bounds: EmbeddedBrowserBounds,
-    url?: string
+    url?: string,
+    threadId?: string
   ) => Promise<boolean>;
   hideEmbeddedViews: () => Promise<boolean>;
   navigateEmbeddedView: (target: 'muse', url: string) => Promise<boolean>;
@@ -217,14 +319,14 @@ export interface FmcApi {
   goBackEmbeddedView: (target: 'muse') => Promise<boolean>;
 
   listSpaces: () => Promise<import('./types').PublishedSpaceItem[]>;
-  captureMuseSpace: (opts?: { domId?: string; title?: string; pinToSidebar?: boolean }) => Promise<{
+  captureMuseSpace: (opts?: { domId?: string; title?: string; pinToSidebar?: boolean; projectId?: string; threadId?: string }) => Promise<{
     ok: boolean;
     space?: import('./types').PublishedSpaceItem;
     publicUrl?: string;
     message: string;
   }>;
   setSpacePinned: (spaceId: string, pinned: boolean) => Promise<import('./types').PublishedSpaceItem[]>;
-  importHtmlSpace: () => Promise<{
+  importHtmlSpace: (projectId?: string) => Promise<{
     ok: boolean;
     space?: import('./types').PublishedSpaceItem;
     publicUrl?: string;
@@ -235,14 +337,14 @@ export interface FmcApi {
 
   listMdDocs: () => Promise<import('./types').PublishedMdDocItem[]>;
   readMdDoc: (docId: string) => Promise<{ ok: boolean; doc?: import('./types').PublishedMdDocItem; content?: string }>;
-  captureMuseMd: (opts?: { domId?: string; title?: string; pinToSidebar?: boolean }) => Promise<{
+  captureMuseMd: (opts?: { domId?: string; title?: string; pinToSidebar?: boolean; projectId?: string; threadId?: string }) => Promise<{
     ok: boolean;
     doc?: import('./types').PublishedMdDocItem;
     content?: string;
     message: string;
   }>;
   setMdDocPinned: (docId: string, pinned: boolean) => Promise<import('./types').PublishedMdDocItem[]>;
-  importMdDoc: () => Promise<{
+  importMdDoc: (projectId?: string) => Promise<{
     ok: boolean;
     doc?: import('./types').PublishedMdDocItem;
     message: string;
@@ -257,13 +359,15 @@ export interface FmcApi {
     coverUrl?: string;
     durationText?: string;
     pinToSidebar?: boolean;
+    projectId?: string;
+    threadId?: string;
   }) => Promise<{
     ok: boolean;
     podcast?: import('./types').PublishedPodcastItem;
     message: string;
   }>;
   setPodcastPinned: (podcastId: string, pinned: boolean) => Promise<import('./types').PublishedPodcastItem[]>;
-  importAudioPodcast: () => Promise<{
+  importAudioPodcast: (projectId?: string) => Promise<{
     ok: boolean;
     podcast?: import('./types').PublishedPodcastItem;
     message: string;
@@ -301,7 +405,155 @@ export interface FmcApi {
     groupMessage?: import('./types').OrgChatMessage;
     state: FmcState;
   }>;
+  orgTestModel: (input:{cliId:string;model:string;reasoningEffort?:string}) => Promise<{ok:boolean;message:string}>;
+  orgCloudTeam:(id:string,rows:import('./types').OrgProposedMember[])=>Promise<{index:number;focus:string}[]>;
+  orgDailyFeedback:(id:string,text:string)=>Promise<boolean>;
+  orgSupervision:(id:string,minutes:number,share?:boolean)=>Promise<FmcState>;
+  orgSetGroupPolicy:(groupId:string,policyOverride:import('./types').ProjectPolicyOverride | null)=>Promise<FmcState>;
+  orgListTickets: (filter?: {
+    groupId?: string;
+    openOnly?: boolean;
+    offset?: number;
+    limit?: number;
+  }) => Promise<import('./types').DispatchTicketRecord[]>;
+  orgCreateTicket: (input: {
+    groupId: string;
+    title?: string;
+    request: string;
+    memberId?: string;
+    requestId?: string;
+    autoDispatch?: boolean;
+  }) => Promise<{ ok: boolean; ticket: import('./types').DispatchTicketRecord; dispatched: boolean; message: string }>;
+  orgTicketAction: (
+    ticketId: string,
+    action: 'pause' | 'resume' | 'cancel' | 'accept' | 'reassign',
+    opts?: { memberId?: string; note?: string }
+  ) => Promise<{ ok: boolean; ticket?: import('./types').DispatchTicketRecord; message: string }>;
+  orgListEngineHealth: () => Promise<import('./types').EngineHealthItem[]>;
+  orgResetEngineHealth: (cliId: string) => Promise<import('./types').EngineHealthItem>;
+  orgListSchedules: (groupId?: string) => Promise<import('./types').ScheduledJobRecord[]>;
+  orgCreateSchedule: (input: {
+    groupId: string;
+    title?: string;
+    prompt: string;
+    scheduleKind: import('./types').ScheduleKind;
+    scheduleExpr: string;
+    deliveryMode?: import('./types').ScheduleDeliveryMode;
+    memberId?: string;
+  }) => Promise<import('./types').ScheduledJobRecord>;
+  orgToggleSchedule: (jobId: string, enabled: boolean) => Promise<import('./types').ScheduledJobRecord | undefined>;
+  orgDeleteSchedule: (jobId: string) => Promise<boolean>;
+  orgRunScheduleNow: (jobId: string) => Promise<{ ok: boolean; message: string; ticketId?: string }>;
+  orgListTopics: (groupId: string, includeArchived?: boolean) => Promise<import('./types').GroupTopicRecord[]>;
+  orgCreateTopic: (groupId: string, title: string) => Promise<import('./types').GroupTopicRecord>;
+  orgArchiveTopic: (topicId: string, archived?: boolean) => Promise<import('./types').GroupTopicRecord | undefined>;
+  orgGetDiscussionSettings: (groupId: string) => Promise<import('./types').GroupDiscussionSettings>;
+  orgSaveDiscussionSettings: (
+    groupId: string,
+    patch: { mode?: import('./types').GroupDiscussionMode; memberOrder?: string[]; maxRounds?: number }
+  ) => Promise<import('./types').GroupDiscussionSettings>;
+  orgGetActiveDiscussion: (groupId: string) => Promise<import('./types').DiscussionRunRecord | null>;
+  orgListDiscussions: (groupId: string, limit?: number) => Promise<import('./types').DiscussionRunRecord[]>;
+  orgStartDiscussion: (input: {
+    groupId: string;
+    topicId?: string;
+    topic: string;
+    mode?: 'sequential' | 'independent';
+    maxRounds?: number;
+    memberIds?: string[];
+  }) => Promise<import('./types').DiscussionRunRecord>;
+  orgControlDiscussion: (
+    discussionId: string,
+    action: 'pause' | 'resume' | 'retry' | 'end'
+  ) => Promise<{ ok: boolean; run?: import('./types').DiscussionRunRecord; message: string }>;
+  cliSteerTask: (taskId: string, text: string) => Promise<import('./types').SteerTurnResponse>;
+  cliGetTaskEvents: (taskId: string) => Promise<import('./types').TaskStreamEventRecord[]>;
+  cliListInteractions: (filter?: {
+    groupId?: string;
+    taskId?: string;
+    memberId?: string;
+  }) => Promise<import('./types').PendingInteractionItem[]>;
+  cliRespondInteraction: (
+    interactionId: string,
+    resolution: import('./types').InteractionResolutionInput
+  ) => Promise<{ ok: boolean; interaction?: import('./types').PendingInteractionItem; error?: string }>;
+  orgSteerMember: (params: {
+    groupId?: string;
+    memberId?: string;
+    taskId?: string;
+    topicId?: string;
+    text: string;
+  }) => Promise<import('./types').SteerTurnResponse>;
+  orgListGroupLive: (groupId?: string) => Promise<{
+    activeTasks: import('./types').ActiveStreamingTaskItem[];
+    pendingInteractions: import('./types').PendingInteractionItem[];
+  }>;
+  orgListTeamworkWorkflows: (groupId?: string) => Promise<import('./types').TeamworkWorkflowRecord[]>;
+  orgSaveTeamworkWorkflow: (input: {
+    id?: string;
+    groupId: string;
+    config: import('./types').TeamworkWorkflowConfig;
+    createdBy?: 'user' | 'muse';
+  }) => Promise<{ ok: boolean; workflow?: import('./types').TeamworkWorkflowRecord; error?: string }>;
+  orgDeleteTeamworkWorkflow: (workflowId: string) => Promise<boolean>;
+  orgDraftTeamworkWorkflow: (params: {
+    groupId: string;
+    prompt: string;
+    templateId?: import('./types').TeamworkTemplateId;
+    save?: boolean;
+    createdBy?: 'user' | 'muse';
+  }) => Promise<{
+    ok: boolean;
+    config?: import('./types').TeamworkWorkflowConfig;
+    workflow?: import('./types').TeamworkWorkflowRecord;
+    error?: string;
+  }>;
+  orgListTeamworkRuns: (workflowId: string, limit?: number) => Promise<import('./types').TeamworkRunRecord[]>;
+  orgListGroupTeamworkRuns: (groupId: string, limit?: number) => Promise<import('./types').TeamworkRunRecord[]>;
+  orgStartTeamworkRun: (params: {
+    workflowId: string;
+    goal?: string;
+    continueFromRunId?: string;
+  }) => Promise<{ ok: boolean; run?: import('./types').TeamworkRunRecord; error?: string }>;
+  orgStopTeamworkRun: (runId: string) => Promise<{ ok: boolean; run?: import('./types').TeamworkRunRecord; error?: string }>;
+  orgResumeTeamworkRun: (runId: string) => Promise<{ ok: boolean; run?: import('./types').TeamworkRunRecord; error?: string }>;
+  orgListTeamworkMetrics: (groupId: string, workflowId?: string) => Promise<import('./types').TeamworkKvRecord[]>;
+  orgSetTeamworkKv: (input: {
+    groupId: string;
+    workflowId?: string;
+    key: string;
+    value: unknown;
+    direction?: import('./types').TeamworkMetricDirection;
+  }) => Promise<import('./types').TeamworkKvRecord>;
+  orgDeleteTeamworkKv: (groupId: string, key: string, workflowId?: string) => Promise<boolean>;
+  orgPublishTeamworkMetricsSpace: (
+    groupId: string,
+    workflowId: string
+  ) => Promise<{ ok: boolean; spaceId?: string; title?: string; error?: string }>;
+  orgAuditMembersAvailability: () => Promise<{
+    audit: import('./types').OrgMemberAvailabilityAudit;
+    state: FmcState;
+  }>;
+  orgApplyMemberModelReplacements: (
+    updates: Array<{ memberId: string; cliId?: string; model: string }>
+  ) => Promise<{
+    ok: boolean;
+    updated: number;
+    errors: string[];
+    audit: import('./types').OrgMemberAvailabilityAudit;
+    state: FmcState;
+  }>;
+  orgDailyReport: (groupId:string,input:{time:string;memberId:string;prompt:string;cloud?:boolean;feedback?:string}|null) => Promise<FmcState>;
   orgConfirmRoster: (input: {
+    createOnly?:boolean;
+    policyOverride?:import('./types').ProjectPolicyOverride | null;
+    teamworkBlueprint?:import('./types').TeamworkBlueprintDraft | null;
+    dailyTime?:string;
+    dailyIndex?:number;
+    watchMinutes?:number;
+    shareMaterials?:boolean;
+    cloudDaily?:boolean;
+    cloudSummary?:boolean;
     proposalId: string;
     sourceGroupId?: string;
     messageId?: string;
@@ -309,6 +561,8 @@ export interface FmcApi {
     targetGroupName: string;
     targetGroupId?: string;
     repoPath?: string;
+    enableMuseThread?: boolean;
+    includeMuseKickoff?: boolean;
     members: import('./types').OrgProposedMember[];
   }) => Promise<{
     group: import('./types').OrgChatGroup;
@@ -318,6 +572,7 @@ export interface FmcApi {
   orgCancelPendingProposal: () => Promise<FmcState>;
   orgSendGroupMessage: (params: {
     groupId: string;
+    topicId?: string;
     content: string;
     replyToMessageId?: string;
     sharedFileIds?: string[];
@@ -327,6 +582,8 @@ export interface FmcApi {
     description?: string;
     repoPath?: string;
     memberIds?: string[];
+    enableMuseThread?: boolean;
+    includeMuseKickoff?: boolean;
   }) => Promise<{ group: import('./types').OrgChatGroup; state: FmcState }>;
   orgDeleteGroup: (groupId: string) => Promise<FmcState>;
   archiveEmployee:(id:string,restore?:boolean)=>Promise<FmcState>;
@@ -429,11 +686,25 @@ export interface FmcApi {
     message: string;
     state: FmcState;
   }>;
+  setArtifactProject: (payload: {
+    kind: 'space' | 'md' | 'podcast' | 'research' | 'question';
+    id: string;
+    projectId?: string | null;
+  }) => Promise<{
+    ok: boolean;
+    spaces: import('./types').PublishedSpaceItem[];
+    mdDocs: import('./types').PublishedMdDocItem[];
+    podcasts: import('./types').PublishedPodcastItem[];
+    state: FmcState;
+  }>;
+  orgSetGroupLastActiveView: (groupId: string, view: 'muse' | 'group') => Promise<{ ok: boolean; state: FmcState }>;
   openPopoutWindow: (req: {
     kind: 'group' | 'member' | 'muse';
     groupId?: string;
     memberId?: string;
     projectId?: string;
+    threadId?: string;
+    initialView?: 'muse' | 'group';
     title?: string;
   }) => Promise<{ ok: boolean; windowKey: string }>;
 
@@ -569,6 +840,130 @@ export interface FmcApi {
     projectId: string,
     targetDir?: string
   ) => Promise<{ ok: boolean; exportDir: string; fileCount: number; error?: string }>;
+
+  workflowMarketList: () => Promise<{
+    builtin: import('../electron/workflowYaml').WorkflowMarketItem[];
+    library: import('../electron/workflowYaml').WorkflowMarketItem[];
+    drafts: import('../electron/workflowYaml').WorkflowDraft[];
+    runs: import('../electron/workflowYaml').WorkflowRun[];
+  }>;
+  workflowMarketInstall: (builtinId: string) => Promise<{
+    ok: boolean;
+    item?: import('../electron/workflowYaml').WorkflowMarketItem;
+    issues: import('../electron/workflowYaml').WorkflowValidationIssue[];
+    error?: string;
+  }>;
+  workflowMarketSave: (input: {
+    id?: string;
+    yaml: string;
+    category?: string;
+    tags?: string[];
+    source?: 'library' | 'imported';
+    sourceUrl?: string;
+  }) => Promise<{
+    ok: boolean;
+    item?: import('../electron/workflowYaml').WorkflowMarketItem;
+    issues: import('../electron/workflowYaml').WorkflowValidationIssue[];
+    error?: string;
+  }>;
+  workflowMarketDelete: (id: string) => Promise<{ ok: boolean; error?: string }>;
+  workflowMarketImportUrl: (
+    rawUrl: string,
+    saveToLibrary?: boolean
+  ) => Promise<{
+    ok: boolean;
+    item?: import('../electron/workflowYaml').WorkflowMarketItem;
+    yaml?: string;
+    issues: import('../electron/workflowYaml').WorkflowValidationIssue[];
+    error?: string;
+  }>;
+  workflowMarketCreateDraft: (input: {
+    goal: string;
+    yaml: string;
+    templateId?: string;
+    projectGroupId?: string;
+    requestedPermission?: string;
+  }) => Promise<{
+    ok: boolean;
+    draft?: import('../electron/workflowYaml').WorkflowDraft;
+    issues: import('../electron/workflowYaml').WorkflowValidationIssue[];
+    error?: string;
+  }>;
+  workflowMarketDeleteDraft: (draftId: string) => Promise<{ ok: boolean; error?: string }>;
+  workflowMarketUpdateDraft: (
+    draftId: string,
+    patch: {
+      goal?: string;
+      projectGroupId?: string;
+      stepBindings?: Record<string, import('../electron/workflowYaml').WorkflowStepBinding>;
+    }
+  ) => Promise<{
+    ok: boolean;
+    draft?: import('../electron/workflowYaml').WorkflowDraft;
+    issues: import('../electron/workflowYaml').WorkflowValidationIssue[];
+    error?: string;
+  }>;
+  workflowMarketApproveDraft: (
+    draftId: string,
+    projectGroupId?: string,
+    expectedRevision?: number
+  ) => Promise<{
+    ok: boolean;
+    run?: import('../electron/workflowYaml').WorkflowRun;
+    projectGroupId?: string;
+    state?: FmcState;
+    error?: string;
+  }>;
+  workflowMarketDispatchRunStep: (
+    runId: string,
+    stepId: string,
+    note?: string
+  ) => Promise<{
+    ok: boolean;
+    run?: import('../electron/workflowYaml').WorkflowRun;
+    state?: FmcState;
+    error?: string;
+  }>;
+  workflowMarketListRuns: (
+    projectGroupId?: string
+  ) => Promise<import('../electron/workflowYaml').WorkflowRun[]>;
+  workflowMarketAdvanceRunStep: (
+    runId: string,
+    stepId: string,
+    outcome?: { outputSummary?: string; reviewNote?: string; branchLabel?: string }
+  ) => Promise<{
+    ok: boolean;
+    run?: import('../electron/workflowYaml').WorkflowRun;
+    error?: string;
+  }>;
+  workflowMarketCancelRun: (
+    runId: string
+  ) => Promise<{
+    ok: boolean;
+    run?: import('../electron/workflowYaml').WorkflowRun;
+    cancelledTaskIds?: string[];
+    error?: string;
+  }>;
+  workflowMarketPlanWithAi: (input: {
+    goal: string;
+    forceAi?: boolean;
+    projectGroupId?: string;
+    requestedPermission?: string;
+  }) => Promise<{
+    ok: boolean;
+    draft?: import('../electron/workflowYaml').WorkflowDraft;
+    issues: import('../electron/workflowYaml').WorkflowValidationIssue[];
+    error?: string;
+  }>;
+  workflowMarketRequestMusePreReview: (
+    runId: string,
+    stepId: string
+  ) => Promise<{
+    ok: boolean;
+    preReview?: string;
+    run?: import('../electron/workflowYaml').WorkflowRun;
+    error?: string;
+  }>;
 
   onEvent: (channel: string, cb: (payload: unknown) => void) => () => void;
 }

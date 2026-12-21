@@ -300,6 +300,15 @@ ${trimmed}
     return target;
   }
 
+  setProjectId(id: string, projectId?: string | null): PublishedSpace | null {
+    const target = this.getSpace(id);
+    if (!target) return null;
+    const clean = typeof projectId === 'string' ? projectId.trim() : '';
+    target.projectId = clean && clean !== 'proj-default' ? clean : undefined;
+    this.saveIndex();
+    return target;
+  }
+
   deleteSpace(id: string): boolean {
     const target = this.getSpace(id);
     if (!target) return false;
@@ -465,6 +474,15 @@ export class MdDocManager {
     const target = this.getDoc(id);
     if (!target) return null;
     target.pinnedToSidebar = pinned;
+    this.saveIndex();
+    return target;
+  }
+
+  setProjectId(id: string, projectId?: string | null): PublishedMdDoc | null {
+    const target = this.getDoc(id);
+    if (!target) return null;
+    const clean = typeof projectId === 'string' ? projectId.trim() : '';
+    target.projectId = clean && clean !== 'proj-default' ? clean : undefined;
     this.saveIndex();
     return target;
   }
@@ -715,6 +733,15 @@ export class PodcastManager {
     const target = this.getPodcast(id);
     if (!target) return null;
     target.pinnedToSidebar = pinned;
+    this.saveIndex();
+    return target;
+  }
+
+  setProjectId(id: string, projectId?: string | null): PublishedPodcast | null {
+    const target = this.getPodcast(id);
+    if (!target) return null;
+    const clean = typeof projectId === 'string' ? projectId.trim() : '';
+    target.projectId = clean && clean !== 'proj-default' ? clean : undefined;
     this.saveIndex();
     return target;
   }

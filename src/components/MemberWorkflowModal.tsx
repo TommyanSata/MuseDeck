@@ -2,7 +2,7 @@ import { modelsFor } from '../staffing';
 import React, { useEffect, useState } from 'react';
 import { Activity, MessageSquare, Save, Sliders, Terminal, X } from 'lucide-react';
 import { DetectedCli, FmcState, OrgChatGroup, OrgMember, ReasoningEffort } from '../types';
-import { formatOrgMemberDisplay, OrgMemberAvatar } from './OrgAvatar';
+import { formatOrgMemberDisplay, getMemberVisualState, OrgMemberAvatar } from './OrgAvatar';
 
 interface MemberWorkflowModalProps {
   memberId: string | null;
@@ -98,7 +98,11 @@ export const MemberWorkflowModal: React.FC<MemberWorkflowModalProps> = ({
             <div className="min-w-0">
               <div className="truncate text-[14px] font-bold text-[#111827]">{formatOrgMemberDisplay(member)}</div>
               <div className="text-[11.5px] text-[#71717a]">
-                当前状态：{member.status === 'busy' ? '🔴 繁忙工作中' : '🟢 休闲待命'} · 共 {tasks.length} 次任务执行流
+                {(() => {
+                  const vis = getMemberVisualState(member);
+                  const icon = vis.isBusy ? '🔴' : vis.isUnavailable ? '⚫' : vis.isDegraded ? '🟠' : '🟢';
+                  return `当前状态：${icon} ${vis.longLabel}${vis.isUnavailable && vis.reason ? `（${vis.reason}）` : ''} · 共 ${tasks.length} 次任务执行流`;
+                })()}
               </div>
             </div>
           </div>

@@ -54,6 +54,7 @@ test('Mobile org groups, departments, roster confirmation, @dispatch, shared fil
   let groupOrg;
   try {
     store.update((s) => {
+      s.settings.projectRoot = tmpDir;
       s.mobile = { preferredMode: 'mobile_web', enabled: true, customPasscode: 'mob1100', pairedDevices: [] };
       s.cliConfigs.codex = {
         enabled: true,
@@ -68,6 +69,7 @@ test('Mobile org groups, departments, roster confirmation, @dispatch, shared fil
 
     const dispatched = [];
     const mockRunner = {
+      testModel: async ({cliId,model})=>({ok:cliId==='codex'&&model==='fixture',message:'fixture'}),
       dispatch: async (req) => {
         const task = {
           groupId:req.orgGroupId,memberId:req.orgMemberId,cwd:req.repoPath,
@@ -209,6 +211,42 @@ test('Mobile org groups, departments, roster confirmation, @dispatch, shared fil
     const grpId = confirmed.json.group.id;
     const cliMember = confirmed.json.members.find((m) => m.kind === 'cli');
     assert.ok(cliMember);
+
+    const probe=await callApi(port,'POST','/api/mobile/org/test-model',token,{cliId:'codex',model:'fixture'});
+    assert.equal(probe.json.result.ok,true);
+    const schedule = {groupId:grpId,time:'14:00',prompt:'给我每日学习报告',memberId:cliMember.id};
+    const watch=await callApi(port,'POST','/api/mobile/org/supervision',token,{id:grpId,minutes:15,share:true});
+    assert.equal(watch.json.orgGroups.find(g=>g.id===grpId).supervision.shareMaterials,true);
+    const off=await callApi(port,'POST','/api/mobile/org/supervision',token,{id:grpId,minutes:0});
+    assert.ok(!off.json.orgGroups.find(g=>g.id===grpId).supervision);
+    const saved = await callApi(port,'POST','/api/mobile/org/daily-report',token,schedule);
+    assert.equal(saved.json.orgGroups.find(g=>g.id===grpId).dailyReport.time,'14:00');
+    assert.equal(store.getState().orgGroups.find(g=>g.id===grpId).dailyReport.enabled,true);
+    const paused = await callApi(port,'POST','/api/mobile/org/daily-report',token,{groupId:grpId,enabled:false});
+    assert.equal(paused.json.orgGroups.find(g=>g.id===grpId).dailyReport.enabled,false);
+    assert.equal(store.getState().orgGroups.find(g=>g.id===grpId).dailyReport.enabled,false);
+    const strict = await callApi(port, 'POST', '/api/mobile/org/group-policy', token, {
+      groupId: grpId,
+      policyOverride: {
+        importance: 'critical',
+        planApprovalMode: 'always',
+        reviewMode: 'auto_sprint',
+        projectSecretary: 'materials',
+        maxAutoRounds: 5,
+        tokenBudget: 500000
+      }
+    });
+    assert.equal(strict.status, 200);
+    const strictGrp = strict.json.orgGroups.find((g) => g.id === grpId);
+    assert.equal(strictGrp.policyOverride.tokenBudget, 500000);
+    assert.equal(strictGrp.policyOverride.planApprovalMode, 'always');
+    assert.equal(strictGrp.supervision.shareMaterials, true);
+    const resetPolicy = await callApi(port, 'POST', '/api/mobile/org/group-policy', token, {
+      groupId: grpId,
+      policyOverride: null
+    });
+    assert.equal(resetPolicy.status, 200);
+    assert.equal(resetPolicy.json.orgGroups.find((g) => g.id === grpId).policyOverride, undefined);
 
     const invited = await callApi(port, 'POST', '/api/mobile/org/groups/add-member', token, {
       groupId: grpId,

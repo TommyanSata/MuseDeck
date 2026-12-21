@@ -1,3 +1,4 @@
+import {ModelCheck} from '../components/ProjectLaunch';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowUp,
@@ -27,7 +28,7 @@ import {
   ParsedDiffFile,
   ReasoningEffort
 } from '../types';
-import { formatOrgMemberDisplay, OrgMemberAvatar } from '../components/OrgAvatar';
+import { formatOrgMemberDisplay, getMemberVisualState, OrgMemberAvatar } from '../components/OrgAvatar';
 import { MobileApiFetchFn, MobileCliOption, MobileOrgPatch } from './types';
 
 interface MobileMemberSheetProps {
@@ -276,7 +277,7 @@ export const MobileMemberSheet: React.FC<MobileMemberSheetProps> = ({
   const cliPool = availableClis.length > 0 ? availableClis : [];
   const activeCliSpec = cliPool.find((c) => c.id === cliId);
   const modelChoices = Array.from(new Set([model, ...(activeCliSpec?.models || [])].filter(Boolean)));
-  const isBusy = member.status === 'busy';
+  const vis = getMemberVisualState(member);
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-[#f4f5fa] text-[#191919]">
@@ -301,19 +302,36 @@ export const MobileMemberSheet: React.FC<MobileMemberSheetProps> = ({
                 {formatOrgMemberDisplay(member)}
               </span>
               <span
-                className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
-                  isBusy ? 'bg-[#FA5151]/12 text-[#FA5151]' : 'bg-emerald-500/12 text-emerald-600'
-                }`}
+                className={`inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium ${vis.pillClass}`}
               >
-                <span className={`h-1.5 w-1.5 rounded-full ${isBusy ? 'animate-pulse bg-[#FA5151]' : 'bg-emerald-500'}`} />
-                {isBusy ? '繁忙' : '待命'}
+                <span className={`h-1.5 w-1.5 rounded-full ${vis.dotClass}`} />
+                {vis.shortLabel}
               </span>
             </div>
             <div className="truncate text-[11px] text-[#7F7F7F]">
-              {member.currentTaskSummary || group?.name || member.persona || '等待指派任务'}
+              {vis.isUnavailable && vis.reason
+                ? `⚠️ ${vis.reason}`
+                : member.currentTaskSummary || group?.name || member.persona || '等待指派任务'}
             </div>
           </div>
         </div>
+        {vis.isUnavailable && vis.suggestedModel && (
+          <button
+            type="button"
+            onClick={async () => {
+              const res = await apiFetch<MobileOrgPatch & { ok: boolean }>('/api/mobile/org/members/replace-models', {
+                method: 'POST',
+                body: JSON.stringify({
+                  updates: [{ memberId: member.id, cliId: vis.suggestedCliId, model: vis.suggestedModel }]
+                })
+              });
+              if (res.ok) onOrgPatch(res);
+            }}
+            className="shrink-0 rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white active:bg-indigo-700"
+          >
+            一键换模
+          </button>
+        )}
 
       </header>
 
@@ -714,6 +732,7 @@ export const MobileMemberSheet: React.FC<MobileMemberSheetProps> = ({
                       <option key={m} value={m} />
                     ))}
                   </datalist>
+                  <ModelCheck cliId={cliId} model={model} reasoningEffort={reasoningEffort} mobile={apiFetch}/>
                 </div>
               </>
             )}

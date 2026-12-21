@@ -1,3 +1,4 @@
+import { projectRoot, dailyTime } from './projectLaunch';
 import { randomUUID, createHash } from 'crypto';
 import fs from 'fs';
 import path from 'path';
@@ -304,6 +305,331 @@ export class MuseActions {
         '第一次使用，先检查 CLI 与模型，再填写画像。导入项目后，可让我规划岗位。日常找 Muse，项目协作进群 @ 员工，人员调整去部门。\n\n告诉我「导入 Codex 项目」「建一个科研写作部」或「修改默认模型」。也可选下面的功能查看步骤。消息开头加 // 可以跳过本地识别，直接发给聊天模型。\n\n配置在运行 MuseDeck 的电脑上生效。安装软件、录入密钥和主机配对请在电脑上完成。主机关机后无法继续本地开发。',
         Object.keys(catalog).filter((k) => k !== 'help') as Kind[]
       );
+    if (kind === 'tickets') {
+      const openTickets = this.org.listTickets({ openOnly: true, limit: 15 });
+      const health = this.org.listEngineHealth();
+      const degraded = health.filter((h) => h.state !== 'healthy');
+      const statusZh: Record<string, string> = {
+        queued: '排队中',
+        working: '执行中',
+        needs_answer: '待回答',
+        needs_review: '待验收',
+        blocked: '阻塞',
+        done: '已完成',
+        cancelled: '已取消'
+      };
+      const lines = [
+        `当前未结工单 ${openTickets.length} 张 · 引擎状态 ${health.length - degraded.length}/${health.length} 健康`,
+        ...(openTickets.length
+          ? openTickets.slice(0, 8).map((t) => {
+              const gName = (s.orgGroups || []).find((g) => g.id === t.groupId)?.name || '项目群';
+              return `• [${statusZh[t.status] || t.status}] ${gName} · ${t.title}（${t.assignedMemberName || t.assignedCliId || '待分配'}）${t.note ? ` — ${t.note.slice(0, 60)}` : ''}`;
+            })
+          : ['暂无进行中或待处理的工单。']),
+        ...(degraded.length
+          ? [
+              '',
+              '异常 / 冷却中引擎：',
+              ...degraded.map(
+                (h) =>
+                  `• ${h.name} (${h.cliId})：${h.state === 'login_required' ? '需要重新登录' : '冷却中'}${h.reason ? ` — ${h.reason}` : ''}`
+              )
+            ]
+          : []),
+        '',
+        '你可以在对应项目群右侧「工单与定时」面板中一键暂停、恢复、改派、验收或重置引擎冷却。'
+      ];
+      return help(lines.join('\n'), ['schedule', 'task', 'overview', 'help']);
+    }
+    if (kind === 'schedule') {
+      const allProjects = (s.orgGroups || []).filter((g) => g.kind === 'project');
+      const groupChoices = allProjects.map((g) => opt(g.id, g.name));
+      const existingSchedules = this.org.listSchedules();
+      const parsedDaily = dailyTime(text);
+      const isWeekly = /每周|周[一二三四五六日天]/.test(text);
+      const intervalMatch = text.match(/每隔?\s*(\d+)\s*(分钟|小时|分|h|m)/i);
+      const defaultKind = intervalMatch ? 'interval' : isWeekly ? 'weekly' : 'daily';
+      const defaultExpr = intervalMatch
+        ? `${intervalMatch[1]}${/小时|h/i.test(intervalMatch[2]) ? 'h' : 'm'}`
+        : isWeekly
+          ? `mon,fri@${parsedDaily || '09:00'}`
+          : parsedDaily || '08:30';
+      const defaultDelivery = /纯提醒|只提醒|提醒我/.test(text)
+        ? 'notify'
+        : /汇报|简报|报告|总结|整理/.test(text)
+          ? 'muse_report'
+          : 'ticket';
+      const summaryHeader = existingSchedules.length
+        ? `当前已有 ${existingSchedules.length} 条定时任务（启用 ${existingSchedules.filter((x) => x.enabled).length} 条）。确认后将新增一条持久化 SQLite 定时任务：`
+        : '配置完成后，到期将自动触发并写入持久化定时账本（支持纯提醒、自动开单给 CLI 执行，或由 Muse 整理汇报）：';
+      return form(
+        summaryHeader,
+        [
+          ask('group', '所属项目群', groupChoices),
+          field('title', '任务标题', text.replace(/^(?:请|帮我|麻烦)?(?:设置|创建|新建|加个)?(?:定时任务|定时提醒)?[：:\s]*/, '').slice(0, 40) || '定时巡检'),
+          select(
+            'scheduleKind',
+            '触发周期',
+            choices({ daily: '每天定时', weekly: '每周定时', interval: '固定间隔', once: '一次性' }),
+            defaultKind
+          ),
+          field('scheduleExpr', '时间规则（如 08:30 / mon,fri@09:00 / 60m）', defaultExpr),
+          select(
+            'deliveryMode',
+            '到期执行方式',
+            choices({
+              ticket: '自动开具工单给群内健康 CLI 执行',
+              muse_report: 'CLI 执行并由云端 Muse 整理汇报',
+              notify: '仅发送定时提醒（0 本地 CLI 消耗）'
+            }),
+            defaultDelivery
+          ),
+          field('prompt', '到期指令或提醒内容', text || '', 'long')
+        ],
+        review,
+        (v) => {
+          const g = allProjects.find((x) => x.id === get(v, 'group'))!;
+          const sk = get(v, 'scheduleKind') as 'once' | 'daily' | 'weekly' | 'interval';
+          const expr = get(v, 'scheduleExpr');
+          const dm = get(v, 'deliveryMode') as 'notify' | 'ticket' | 'muse_report';
+          const title = get(v, 'title');
+          const prompt = get(v, 'prompt');
+          return plan(
+            [
+              `新增定时任务 · ${g.name}`,
+              `标题：${title}`,
+              `周期：${sk} · 规则：${expr}`,
+              `方式：${dm === 'notify' ? '纯提醒' : dm === 'muse_report' ? 'CLI执行 + Muse整理汇报' : '自动开单派发 CLI'}`,
+              `内容：${prompt.slice(0, 120)}`
+            ].join('\n'),
+            () => {
+              const created = this.org.createSchedule({
+                groupId: g.id,
+                title,
+                prompt,
+                scheduleKind: sk,
+                scheduleExpr: expr,
+                deliveryMode: dm,
+                createdBy: 'user'
+              });
+              return { message: `已创建定时任务「${created.title}」（${created.scheduleExpr}）`, groupId: g.id };
+            }
+          );
+        }
+      );
+    }
+    if (kind === 'discussion') {
+      const allProjects = (s.orgGroups || []).filter((g) => g.kind === 'project');
+      const groupChoices = allProjects.map((g) => opt(g.id, g.name));
+      const defaultMode = /盲审|独立/.test(text)
+        ? 'independent'
+        : /圆桌|轮流/.test(text)
+          ? 'sequential'
+          : /并行/.test(text)
+            ? 'parallel'
+            : 'independent';
+      return form(
+        '选择项目群与讨论模式。若填写议题并选择圆桌/独立盲审，将立即开启一轮结构化讨论（独立盲审首轮成员互不可见，交齐后统一揭晓并由 Muse 汇总分歧）。',
+        [
+          ask('group', '目标项目群', groupChoices),
+          select(
+            'mode',
+            '群聊讨论模式',
+            choices({
+              independent: '独立盲审评议（第 1 轮严格互不可见，揭晓后公开交锋）',
+              sequential: '圆桌接力讨论（按序轮流发言并收敛提案共识）',
+              parallel: '并行各自回答（无需 @，全体成员并发回复）',
+              mentions: '普通 @ 群聊（恢复默认）'
+            }),
+            defaultMode
+          ),
+          field('maxRounds', '最多讨论轮数（1–5）', '3', 'number'),
+          field('topic', '立即发起的讨论议题（留空则仅保存群讨论模式）', '', 'long', true)
+        ],
+        review,
+        (v) => {
+          const g = allProjects.find((x) => x.id === get(v, 'group'))!;
+          const mode = get(v, 'mode') as 'mentions' | 'parallel' | 'sequential' | 'independent';
+          const maxRounds = limit(v, 'maxRounds', 1, 5);
+          const topic = get(v, 'topic');
+          return plan(
+            [
+              `配置群讨论模式 · ${g.name}`,
+              `模式：${mode} · 最多 ${maxRounds} 轮`,
+              topic ? `并立即开启议题：${topic.slice(0, 120)}` : '仅保存为该群默认讨论模式，暂不发消息'
+            ].join('\n'),
+            async () => {
+              this.org.saveGroupDiscussionSettings(g.id, { mode, maxRounds });
+              if (topic && (mode === 'sequential' || mode === 'independent')) {
+                const run = await this.org.startGroupDiscussion({
+                  groupId: g.id,
+                  topic,
+                  mode,
+                  maxRounds
+                });
+                return { message: `已切换至 ${mode} 并启动讨论（${run.id}）`, groupId: g.id };
+              }
+              return { message: `已将「${g.name}」讨论模式保存为 ${mode}`, groupId: g.id };
+            }
+          );
+        }
+      );
+    }
+    if (kind === 'teamwork') {
+      const allProjects = (s.orgGroups || []).filter((g) => g.kind === 'project');
+      const groupChoices = allProjects.map((g) => opt(g.id, g.name));
+      return form(
+        '一句话描述多成员协作流程，Muse 将自动按群内可用 CLI 生成合法的 DAG 编排草图（支持顺序交接、并行广播、汇聚与评审回环）。保存后可在群聊顶部打开「编排画布」拖拽微调或立即后台运行。',
+        [
+          ask('group', '目标项目群', groupChoices),
+          select(
+            'template',
+            '编排结构倾向',
+            choices({
+              auto: '由 Muse 按描述自动识别结构',
+              autoresearch_sota_loop: '科研 AutoResearch（Wiki → 并行探索 → 实验 → 双盲审 → SOTA 闭环）',
+              engineering_wiki_dual_review: '工程高质量（仓库 Wiki → 编码测试 → 双盲审门禁闭环）',
+              dev_review_loop: '方案 → 编码 → 评审闭环（未通过自动打回）',
+              parallel_research_merge: '并行调研 → 全部汇聚落地',
+              three_stage_pipeline: '三段式接力流水线（规划→开发→验收）',
+              dual_audit_finalize: '初稿 → 安全/性能双审 → 汇总定稿'
+            }),
+            'auto'
+          ),
+          field('prompt', '一句话描述你的工作流与目标', text || '先并行调研再编码实现，最后评审打回最多 2 轮', 'long'),
+          select(
+            'launch',
+            '保存后是否立即运行',
+            choices({
+              draft_only: '仅保存草图，去「编排画布」微调后再跑（推荐）',
+              run_now: '保存并立即在后台启动运行'
+            }),
+            'draft_only'
+          )
+        ],
+        review,
+        (v) => {
+          const g = allProjects.find((x) => x.id === get(v, 'group'))!;
+          const tpl = get(v, 'template');
+          const promptText = get(v, 'prompt') || '研发评审闭环工作流';
+          const launch = get(v, 'launch');
+          return plan(
+            [
+              `起草团队编排工作流 · ${g.name}`,
+              `要求：${promptText.slice(0, 120)}`,
+              launch === 'run_now' ? '保存后立即在后台启动运行' : '保存草图后可在群聊「编排画布」中可视化微调'
+            ].join('\n'),
+            async () => {
+              const drafted = this.org.draftTeamworkWorkflow({
+                groupId: g.id,
+                prompt: promptText,
+                templateId: tpl && tpl !== 'auto' ? (tpl as import('./teamworkEngine').TeamworkTemplateId) : undefined,
+                save: true,
+                createdBy: 'muse'
+              });
+              if (!drafted.ok || !drafted.workflow) {
+                throw new Error(drafted.ok ? '保存草图失败' : drafted.error);
+              }
+              if (launch === 'run_now') {
+                const started = this.org.startTeamworkRun({ workflowId: drafted.workflow.id, goal: promptText });
+                if (!started.ok) throw new Error(started.error);
+                return {
+                  message: `已生成工作流「${drafted.workflow.name}」（${drafted.workflow.nodes.length} 节点）并启动后台运行（${started.run.id}）`,
+                  groupId: g.id
+                };
+              }
+              return {
+                message: `已生成工作流草图「${drafted.workflow.name}」（${drafted.workflow.nodes.length} 节点 / ${drafted.workflow.edges.length} 连线），可打开项目群「编排画布」微调并启动`,
+                groupId: g.id
+              };
+            }
+          );
+        }
+      );
+    }
+    if (kind === 'repair_models') {
+      const detected = await this.clis();
+      const audit = this.org.auditMembersAvailability(detected);
+      const fixable = audit.issues.filter((i) => i.availability.state === 'unavailable');
+      if (fixable.length === 0) {
+        const msg =
+          audit.degradedCount > 0
+            ? `所有 ${audit.total} 位员工的模型配置均有效（其中 ${audit.degradedCount} 位目前处于限流冷却或额度恢复等待期，恢复后会自动可用）。`
+            : `体检通过：当前全部 ${audit.total} 位员工绑定的 CLI 与模型均健康可用。`;
+        return help(msg, ['overview', 'cli', 'edit', 'help']);
+      }
+      const repairableWithSuggestion = fixable.filter(
+        (i) => i.availability.suggestedCliId && i.availability.suggestedModel
+      );
+      if (repairableWithSuggestion.length === 0) {
+        return help(
+          [
+            `检测到 ${fixable.length} 位员工模型不可用，但当前没有已启用且健康的可替代开放模型：`,
+            ...fixable.map((i) => `• ${i.nickname}（${i.cliId}/${i.currentModel || '未设'}）：${i.availability.reason}`),
+            '',
+            '请先进入「CLI 与模型」启用至少一个已安装 CLI 并勾选可用模型池。'
+          ].join('\n'),
+          ['cli', 'edit', 'help']
+        );
+      }
+      return form(
+        [
+          `检测到 ${fixable.length} 位员工当前模型不可用。确认后将把以下勾选的员工批量更换为当前开放模型池中的推荐健康模型：`,
+          ...fixable.map(
+            (i) =>
+              `• ${i.nickname}：${i.availability.reason}${
+                i.availability.suggestedModel
+                  ? ` → 建议改用 ${i.availability.suggestedCliId} / ${i.availability.suggestedModel}`
+                  : '（暂无推荐模型，请手动调整）'
+              }`
+          )
+        ].join('\n'),
+        [
+          many(
+            'members',
+            '选择要一键换模的员工',
+            repairableWithSuggestion.map((i) =>
+              opt(
+                i.memberId,
+                `${i.nickname} → ${i.availability.suggestedCliId}/${i.availability.suggestedModel}`,
+                i.availability.reason
+              )
+            ),
+            repairableWithSuggestion.map((i) => i.memberId),
+            false
+          )
+        ],
+        review,
+        (v) => {
+          const selectedIds = list(v, 'members');
+          const picked = repairableWithSuggestion.filter((i) => selectedIds.includes(i.memberId));
+          return plan(
+            [
+              `批量更换 ${picked.length} 位不可用员工的模型：`,
+              ...picked.map(
+                (i) =>
+                  `• ${i.nickname}：${i.cliId}/${i.currentModel || '未设'} → ${i.availability.suggestedCliId}/${i.availability.suggestedModel}`
+              )
+            ].join('\n'),
+            () => {
+              const res = this.org.applyMemberModelReplacements(
+                picked.map((i) => ({
+                  memberId: i.memberId,
+                  cliId: i.availability.suggestedCliId,
+                  model: i.availability.suggestedModel!
+                })),
+                detected
+              );
+              return {
+                message: res.ok
+                  ? `已为 ${res.updated} 位员工成功更换为健康可用模型`
+                  : `已更换 ${res.updated} 位员工，另有提示：${res.errors.join('；')}`
+              };
+            }
+          );
+        }
+      );
+    }
     if (kind === 'overview') {
       const c = await tools();
       return help(
@@ -529,10 +855,10 @@ export class MuseActions {
     }
     if (kind === 'project') {
       return form(
-        '请选择电脑上已存在的工作目录。建群不会执行开发任务。',
+        '只建群不派单。目录留空时将在 '+projectRoot(s)+' 下按群名创建文件夹。需要组队派单时，直接在 Muse 对话输入建群和任务要求。',
         [
           field('name', '群名称', findName(text, 'project')),
-          field('repo', '电脑上的绝对路径'),
+          field('repo', '已有目录（选填）','','text',true),
           many('members', '邀请成员', people),
         ],
         review,
@@ -540,7 +866,7 @@ export class MuseActions {
           const name = get(v, 'name'),
             repoPath = get(v, 'repo'),
             memberIds = list(v, 'members');
-          if (!localDirectory(repoPath)) throw Error('请输入本机存在的项目目录');
+          if (repoPath && !localDirectory(repoPath)) throw Error('请输入本机存在的项目目录');
           if (
             s.projects.some(
               (p) =>
@@ -549,7 +875,7 @@ export class MuseActions {
             )
           )
             throw Error('名称或目录已被使用，请直接向已有项目邀请员工');
-          return plan(name + '\n' + repoPath + '\n邀请：' + names(memberIds), () => ({
+          return plan(name + '\n' + (repoPath||path.join(projectRoot(s),name)) + '\n邀请：' + names(memberIds), () => ({
             groupId: this.org.createProjectGroup({ name, repoPath, memberIds }).id,
             message: '项目群已建立',
           }));
@@ -1015,6 +1341,11 @@ export class MuseActions {
     const w = s.workflow,
       a = s.settings,
       profile = s.userProfile;
+    if(kind==='workflow' && /采用秘书建议|开启秘书模式|推荐全局协作策略/.test(text)){
+      return plan('建议全局采用按需审批、自动匹配模型、CLI 员工负责技术核验、Muse 核对并整理交付。新建项目群默认开启进度督办并向云端 Muse 提交本轮目标和员工答复节选用于整理汇报（高重要性项目可随时在群设置中独立收紧审批或提高预算）。原有预算、CLI 权限和已有项目保持不变。',()=>write(st=>{
+        Object.assign(st.workflow,{planApprovalMode:'adaptive',modelRoutingMode:'muse_auto',reviewMode:'muse_review',projectSecretary:'materials'});
+      },'已采用秘书建议。你可以随时说「调整全局协作策略」或在单个项目群里独立覆盖策略。'));
+    }
     let fields: Field[] = [];
     if (kind === 'profile')
       fields = [
@@ -1048,8 +1379,10 @@ export class MuseActions {
           choices({ user_default: '用户默认', muse_auto: '自动选择', muse_ask: '选择前询问' }),
           w.modelRoutingMode
         ),
+        select('secretary','新项目群秘书（督办共享项目名、员工和状态，整理另共享目标与答复节选）',
+          choices({off:'建群时决定',status:'默认督办进度',materials:'督办并整理交付'}),w.projectSecretary||'off'),
         field('rounds', '最大自动轮次（1–100）', String(w.maxAutoRounds), 'number'),
-        field('budget', 'Token 预算（1–100000000）', String(w.tokenBudget), 'number'),
+        field('budget', 'Token 预算（0 为不限，最多 100000000）', String(w.tokenBudget), 'number'),
         field('stall', '停滞上限（1–100）', String(w.stallLimit), 'number'),
       ];
     if (kind === 'reminders')
@@ -1060,7 +1393,7 @@ export class MuseActions {
         bool('push', '主动通知', w.proactivePushEnabled),
         bool('wake', '自动唤醒 Muse', w.autoWakeMuse),
         bool('bench', '每日更新模型评测', w.autoFetchBenchmarks),
-        bool('cloud', '优先云端调研', w.cloudResearchFirst),
+        bool('cloud', 'Muse 辅助收集公开资料线索', w.cloudResearchFirst),
       ];
     if (kind === 'display')
       fields = [
@@ -1120,11 +1453,12 @@ export class MuseActions {
       const patch: Partial<WorkflowConfig> =
         kind === 'workflow'
           ? {
+              projectSecretary:get(v,'secretary') as WorkflowConfig['projectSecretary'],
               reviewMode: get(v, 'review') as WorkflowConfig['reviewMode'],
               planApprovalMode: get(v, 'plan') as WorkflowConfig['planApprovalMode'],
               modelRoutingMode: get(v, 'routing') as WorkflowConfig['modelRoutingMode'],
               maxAutoRounds: limit(v, 'rounds', 1, 100),
-              tokenBudget: limit(v, 'budget', 1, 100000000),
+              tokenBudget: limit(v, 'budget', 0, 100000000),
               stallLimit: limit(v, 'stall', 1, 100),
             }
           : {

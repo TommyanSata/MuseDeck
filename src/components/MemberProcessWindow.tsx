@@ -1,3 +1,4 @@
+import {ModelCheck} from './ProjectLaunch';
 import { modelsFor } from '../staffing';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -22,10 +23,19 @@ import {
   Terminal,
   XCircle
 } from 'lucide-react';
-import { DetectedCli, FmcState, OrgMember, ReasoningEffort } from '../types';
+import {
+  ActiveStreamingTaskItem,
+  DetectedCli,
+  FmcState,
+  OrgMember,
+  PendingInteractionItem,
+  ReasoningEffort,
+  TaskStreamEventRecord
+} from '../types';
 import { CliBrandIcon } from './CliBrandIcon';
 import { DiffReviewPanel } from './DiffReviewPanel';
-import { formatOrgMemberDisplay, OrgMemberAvatar } from './OrgAvatar';
+import { ActiveSteerBar, PendingInteractionCards, TaskStreamTimeline } from './LiveTaskControlBar';
+import { formatOrgMemberDisplay, getMemberVisualState, OrgMemberAvatar } from './OrgAvatar';
 import { cleanCliReply } from './WorkspaceView';
 
 interface MemberProcessWindowProps {
@@ -66,6 +76,9 @@ export const MemberProcessWindow: React.FC<MemberProcessWindowProps> = ({
   const [tasks, setTasks] = useState<Awaited<ReturnType<typeof window.fmc.orgGetMemberTasks>>>([]);
   const [selectedTaskId, setSelectedTaskId] = useState('');
   const [loadingTasks, setLoadingTasks] = useState(false);
+  const [memberActiveTasks, setMemberActiveTasks] = useState<ActiveStreamingTaskItem[]>([]);
+  const [memberInteractions, setMemberInteractions] = useState<PendingInteractionItem[]>([]);
+  const [streamEvents, setStreamEvents] = useState<TaskStreamEventRecord[]>([]);
 
   // Role editor tab
   const [nickname, setNickname] = useState('');
@@ -127,10 +140,58 @@ export const MemberProcessWindow: React.FC<MemberProcessWindowProps> = ({
     void refreshTasks();
   }, [member?.id, member?.nickname, member?.model, project?.name]);
 
+  const refreshMemberLive = async () => {
+    if (!memberId) return;
+    try {
+      const [live, ints] = await Promise.all([
+        window.fmc.orgListGroupLive?.(groupId) ?? Promise.resolve({ activeTasks: [], pendingInteractions: [] }),
+        window.fmc.cliListInteractions?.({ memberId }) ?? Promise.resolve([])
+      ]);
+      const mine = (live.activeTasks || []).filter((t) => t.memberId === memberId);
+      setMemberActiveTasks(mine);
+      setMemberInteractions(Array.isArray(ints) ? ints : []);
+      const targetTaskId = mine[0]?.taskId || tasks[0]?.taskId;
+      if (targetTaskId && window.fmc.cliGetTaskEvents) {
+        const evs = await window.fmc.cliGetTaskEvents(targetTaskId);
+        setStreamEvents(Array.isArray(evs) ? evs : []);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
   // Refresh structured task list when member status changes or messages arrive
   useEffect(() => {
     void refreshTasks();
+    void refreshMemberLive();
   }, [member?.status, state.messages.length]);
+
+  useEffect(() => {
+    if (!window.fmc?.onEvent) return;
+    const u1 = window.fmc.onEvent('task:started', () => void refreshMemberLive());
+    const u2 = window.fmc.onEvent('task:finished', () => void refreshMemberLive());
+    const u3 = window.fmc.onEvent('interaction:requested', () => void refreshMemberLive());
+    const u4 = window.fmc.onEvent('interaction:resolved', () => void refreshMemberLive());
+    const u5 = window.fmc.onEvent('task:stream', (payload) => {
+      const p = payload as { memberId?: string; taskId?: string; liveActivity?: string; event?: TaskStreamEventRecord };
+      if (p?.memberId && p.memberId !== memberId) return;
+      if (p?.event) {
+        setStreamEvents((prev) => [...prev.slice(-80), p.event!]);
+      }
+      if (p?.taskId && p?.liveActivity) {
+        setMemberActiveTasks((prev) =>
+          prev.map((t) => (t.taskId === p.taskId ? { ...t, liveActivity: p.liveActivity } : t))
+        );
+      }
+    });
+    return () => {
+      u1();
+      u2();
+      u3();
+      u4();
+      u5();
+    };
+  }, [memberId, groupId]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -209,26 +270,18 @@ export const MemberProcessWindow: React.FC<MemberProcessWindowProps> = ({
               <h1 className="truncate text-[14.5px] font-bold tracking-tight text-[#0f172a]">
                 {formatOrgMemberDisplay(member)}
               </h1>
-              <span
-                className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${
-                  member.status === 'busy'
-                    ? 'bg-red-50 text-red-600 ring-1 ring-red-200/70'
-                    : member.status === 'error'
-                      ? 'bg-amber-50 text-amber-700 ring-1 ring-amber-200/70'
-                      : 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200/70'
-                }`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    member.status === 'busy'
-                      ? 'animate-pulse bg-red-500'
-                      : member.status === 'error'
-                        ? 'bg-amber-500'
-                        : 'bg-emerald-500'
-                  }`}
-                />
-                {member.status === 'busy' ? '繁忙执行中' : member.status === 'error' ? '上次异常' : '休闲待命'}
-              </span>
+              {(() => {
+                const vis = getMemberVisualState(member);
+                return (
+                  <span
+                    title={vis.reason}
+                    className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold ${vis.pillClass}`}
+                  >
+                    <span className={`h-1.5 w-1.5 rounded-full ${vis.dotClass}`} />
+                    {vis.longLabel}
+                  </span>
+                );
+              })()}
             </div>
             <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[#64748b]">
               <span className="inline-flex items-center gap-1 truncate rounded-md bg-[#f1f5f9] px-1.5 py-0.2 font-medium text-[#334155]">
@@ -483,6 +536,37 @@ export const MemberProcessWindow: React.FC<MemberProcessWindowProps> = ({
             )}
           </div>
 
+          {(memberInteractions.length > 0 || memberActiveTasks.length > 0 || streamEvents.length > 0) && (
+            <div className="shrink-0 px-4 pt-1">
+              <TaskStreamTimeline events={streamEvents} />
+              <PendingInteractionCards
+                interactions={memberInteractions}
+                onRespond={async (interactionId, resolution) => {
+                  const res = await window.fmc.cliRespondInteraction(interactionId, resolution);
+                  await refreshMemberLive();
+                  return res;
+                }}
+              />
+              <ActiveSteerBar
+                tasks={memberActiveTasks}
+                onSteer={async (taskId, text) => {
+                  const res = await window.fmc.orgSteerMember({
+                    groupId,
+                    memberId: member.id,
+                    taskId,
+                    text
+                  });
+                  await refreshMemberLive();
+                  return res;
+                }}
+                onCancelTask={async (taskId) => {
+                  await onCancelTask(taskId);
+                  await refreshMemberLive();
+                }}
+              />
+            </div>
+          )}
+
           {/* Direct Chat Composer */}
           {isPrivate && member.kind === 'cli' && (
             <form
@@ -706,6 +790,7 @@ export const MemberProcessWindow: React.FC<MemberProcessWindowProps> = ({
                     <option key={m} value={m} />
                   ))}
                 </datalist>
+                <ModelCheck cliId={cliId} model={model} reasoningEffort={effort}/>
               </div>
             )}
 

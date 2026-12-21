@@ -1,3 +1,5 @@
+import {SecretaryChoice} from './ProjectLaunch';
+import {ProjectRootPicker} from './ProjectLaunch';
 import { ThemeSelector } from '../appearance';
 import { ProjectHistory } from './ProjectHistory';
 import React, { useRef, useState } from 'react';
@@ -37,7 +39,9 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   closeBehavior: 'ask',
   launchAtLogin: false,
   checkUpdateOnStartup: true,
-  museDisplayMode: 'avatar'
+  museDisplayMode: 'avatar',
+  sidebarLayout: 'classic',
+  showMuseMascot: true
 };
 
 const DEFAULT_DECISION_WEIGHTS: DecisionPriorityWeights = {
@@ -149,7 +153,7 @@ const MUSE_MODE_OPTIONS: Array<{ id: MuseDisplayMode; label: string; desc: strin
 ];
 
 const REVIEW_MODE_OPTIONS: Array<{ id: WorkflowReviewMode; label: string; desc: string }> = [
-  { id: 'muse_review', label: 'Muse 先审阅再问我', desc: '推荐：先自审打回明显缺陷，通过后再汇报验收' },
+  { id: 'muse_review', label: 'Muse 核对交付再问我', desc: '由员工做技术核验，Muse 对照目标汇总已交付、缺项及需要你决定的事' },
   { id: 'direct_user', label: '跑完直接凝练问我', desc: '省额度：跳过自动返工，直接汇总要点向你汇报' },
   { id: 'auto_sprint', label: '自动闭环冲刺', desc: '多轮自审迭代直至完全达标或触发预算熔断' }
 ];
@@ -435,7 +439,71 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
             <div className="divide-y divide-[#eef0f4]">
               <ThemeSelector />
+              <label className="flex items-center justify-between px-5 py-3.5">
+                <div>
+                  <div className="font-medium text-[#111827]">减弱界面动效（省电模式）</div>
+                  <div className="mt-0.5 text-[11.5px] text-[#71717a]">
+                    关闭面板滑入与换肤过渡动画，并降低高刷屏后台 GPU 占用
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.reduceMotion) || localStorage.getItem('md-reduce-motion') === '1'}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    localStorage.setItem('md-reduce-motion', next ? '1' : '0');
+                    document.documentElement.setAttribute('data-reduce-motion', next ? 'true' : 'false');
+                    void onUpdateSettings({ reduceMotion: next });
+                  }}
+                />
+              </label>
               <label className="flex justify-between px-5 py-4">显示像素助手<input type="checkbox" defaultChecked={localStorage.getItem('md-pixel')!=='off'} onChange={e=>{localStorage.setItem('md-pixel',e.target.checked?'on':'off');window.dispatchEvent(new Event('musedeck:pixel-changed'))}}/></label>
+              {/* Kettu-style Sidebar Layout Mode */}
+              <div className="px-5 py-4">
+                <div className="text-[13px] font-medium text-[var(--text-primary)]">侧边栏布局风格</div>
+                <div className="mt-0.5 text-[11.5px] text-[var(--text-muted)]">
+                  支持 Kettu 同款经典侧栏或最左侧图标活动栏（Activity Bar）
+                </div>
+                <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {(
+                    [
+                      ['classic', '经典侧栏 (Classic)', '导航入口、Muse 卡片与项目列表同栏展示'],
+                      ['activity', '活动栏双栏 (Activity Bar)', '最左侧极简图标栏 + 纯净项目树，空间更宽敞']
+                    ] as const
+                  ).map(([id, label, desc]) => {
+                    const selected = (settings.sidebarLayout || 'classic') === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => {
+                          localStorage.setItem('md-sidebar-layout', id);
+                          void onUpdateSettings({ sidebarLayout: id });
+                        }}
+                        className={`rounded-xl border p-3 text-left transition-colors ${
+                          selected
+                            ? 'border-[var(--accent)] bg-[var(--tint)]/60'
+                            : 'border-[var(--border-default)] bg-[var(--bg-floating)] hover:bg-[var(--bg-subtle)]'
+                        }`}
+                      >
+                        <div className="text-[12.5px] font-medium text-[var(--text-primary)]">{label}</div>
+                        <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">{desc}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <label className="flex items-center justify-between px-5 py-4">
+                <div>
+                  <div className="text-[13px] font-medium text-[var(--text-primary)]">在侧边栏展示 Muse 形象卡片</div>
+                  <div className="text-[11.5px] text-[var(--text-muted)]">默认开启；关闭后侧栏更极简，可随时在设置重新开启</div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={settings.showMuseMascot !== false}
+                  onChange={(e) => void onUpdateSettings({ showMuseMascot: e.target.checked })}
+                />
+              </label>
               {/* Muse Display Mode */}
               <div className="px-5 py-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -613,12 +681,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
           {/* Section 2: Multi-Agent Workflow & Budget Guardrails */}
           <section hidden={category !== 1} className="overflow-hidden rounded-2xl border border-[#e5e7ee] bg-white shadow-card">
-            <div className="flex items-center gap-2 border-b border-[#eaecef] bg-[#fafafa] px-5 py-3 text-[12px] font-semibold text-[#3f3f46]">
-              <GitBranch className="h-3.5 w-3.5" />
-              多智能体自治工作流与预算护栏
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#eaecef] bg-[#fafafa] px-5 py-3 text-[12px] font-semibold text-[#3f3f46]">
+              <span className="inline-flex items-center gap-2">
+                <GitBranch className="h-3.5 w-3.5" />
+                多智能体自治工作流与预算护栏（全局默认）
+              </span>
+              <span className="text-[11px] font-normal text-[#71717a]">
+                单个重点项目可在对应项目群设置中独立收紧审批或提高预算
+              </span>
             </div>
 
             <div className="divide-y divide-[#f1f1f3]">
+              <div className="px-5 py-4"><SecretaryChoice value={workflow.projectSecretary} recommend={()=>void onUpdateWorkflowConfig({
+                planApprovalMode:'adaptive',modelRoutingMode:'muse_auto',reviewMode:'muse_review',projectSecretary:'materials'
+              })} change={projectSecretary=>void onUpdateWorkflowConfig({projectSecretary})}/></div>
               <div className="px-5 py-4">
                 <div className="font-medium text-[#111827]">执行前方案审批策略</div>
                 <div className="mt-0.5 text-[11.5px] text-[#71717a]">
@@ -840,7 +916,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div className="px-5 py-4">
                 <div className="font-medium text-[#111827]">审阅与验收策略</div>
                 <div className="mt-0.5 text-[11.5px] text-[#71717a]">
-                  决定本地 CLI 跑完子任务后，由 Muse 先审阅返工还是直接向你汇报
+                  技术核验交给 CLI，Muse 按策略协调补充材料并提交你验收
                 </div>
                 <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                   {REVIEW_MODE_OPTIONS.map((opt) => {
@@ -943,25 +1019,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div className="flex items-center justify-between gap-4 px-5 py-4">
                 <div>
                   <div className="font-medium text-[#111827]">
-                    「云端探路 + 本地施工」协同（发挥 Muse 云端网页与联网优势）
+                    允许 Muse 辅助收集公开资料线索
                   </div>
                   <div className="mt-0.5 text-[11.5px] text-[#71717a]">
-                    联网检索、查最新官方文档与网页操作优先由云端 Muse 完成（零本地 CLI 额度消耗），并将核验情报落盘到项目 <code className="font-mono">.musedeck/research/</code> 供本地 CLI 施工
+                    由 CLI 员工完成调研、开发与技术评审。Muse 负责理解需求、协调进度与整理汇报。开启后可辅助查找公开网页。
                   </div>
                 </div>
                 <button
                   onClick={() =>
                     void onUpdateWorkflowConfig({
-                      cloudResearchFirst: workflow.cloudResearchFirst === false
+                      cloudResearchFirst: !workflow.cloudResearchFirst
                     })
                   }
                   className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                    workflow.cloudResearchFirst !== false ? 'bg-[#18181b]' : 'bg-[#e4e4e7]'
+                    workflow.cloudResearchFirst === true ? 'bg-[#18181b]' : 'bg-[#e4e4e7]'
                   }`}
                 >
                   <span
                     className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-2xs transition-transform ${
-                      workflow.cloudResearchFirst !== false
+                      workflow.cloudResearchFirst === true
                         ? 'translate-x-[18px]'
                         : 'translate-x-[3px]'
                     }`}
@@ -1134,6 +1210,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
           </section>
 
+          {category===2 && <ProjectRootPicker value={settings.projectRoot} save={root=>onUpdateSettings({projectRoot:root})}/>}
           {/* Section 3: Window & Exit Behavior */}
           <section hidden={category !== 2} className="overflow-hidden rounded-2xl border border-[#e5e7ee] bg-white shadow-card">
             <div className="flex items-center gap-2 border-b border-[#eaecef] bg-[#fafafa] px-5 py-3 text-[12px] font-semibold text-[#3f3f46]">
@@ -1223,6 +1300,43 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
 
             <div className="divide-y divide-[#f1f1f3]">
+              {/* Meta Muse Dual-Track Transport Channel */}
+              <div className="px-5 py-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="font-medium text-[#111827]">Meta Muse 通信通道（双轨直连）</div>
+                    <div className="mt-0.5 text-[11.5px] text-[#71717a]">
+                      默认优先走 Noise_XX 协议直连（真流式输出、原生建旁聊、200 MB 分片传文件与内联审批），遇风控或 CVM 自动降级网页视图
+                    </div>
+                  </div>
+                  <div className="inline-flex rounded-xl border border-[#e4e4e7] bg-[#f8f9fb] p-0.5 text-[11.5px]">
+                    {(
+                      [
+                        { id: 'auto', label: '自动双轨（推荐）' },
+                        { id: 'protocol', label: '仅协议直连' },
+                        { id: 'webview', label: '仅网页兼容' }
+                      ] as const
+                    ).map((opt) => {
+                      const active = (state.muse.transportMode || 'auto') === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => void window.fmc.updateMuseConfig({ transportMode: opt.id })}
+                          className={`rounded-lg px-2.5 py-1 font-medium transition-colors ${
+                            active
+                              ? 'bg-[#18181b] text-white shadow-2xs'
+                              : 'text-[#52525b] hover:text-[#111827]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
               {/* Software Version Check & One-Click Update */}
               <div className="px-5 py-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">

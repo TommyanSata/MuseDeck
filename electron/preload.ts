@@ -1,12 +1,16 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
 contextBridge.exposeInMainWorld('fmc', {
   // State & onboarding
   getState: () => ipcRenderer.invoke('state:get'),
   completeOnboarding: () => ipcRenderer.invoke('onboarding:complete'),
   resetOnboarding: () => ipcRenderer.invoke('onboarding:reset'),
-  updateMuseConfig: (patch: { webUrl?: string; autoBriefSynced?: boolean }) =>
-    ipcRenderer.invoke('muse:updateConfig', patch),
+  updateMuseConfig: (patch: {
+    webUrl?: string;
+    autoBriefSynced?: boolean;
+    showSystemMessagesInChat?: boolean;
+    transportMode?: 'auto' | 'protocol' | 'webview';
+  }) => ipcRenderer.invoke('muse:updateConfig', patch),
   updateControlApi: (patch: {
     tunnelUrl?: string;
     preferredTunnelMode?: string;
@@ -46,19 +50,86 @@ contextBridge.exposeInMainWorld('fmc', {
   resetWorkflow: () => ipcRenderer.invoke('workflow:reset'),
   performCloseAction: (action: 'tray' | 'quit', remember: boolean) =>
     ipcRenderer.invoke('window:closeAction', action, remember),
+  syncWindowTheme: (mode: 'system' | 'light' | 'dark', isDark: boolean) =>
+    ipcRenderer.invoke('window:syncTheme', mode, isDark),
   historyPage: (id: string, before?: number) => ipcRenderer.invoke('history:page', id, before),
   exportHistory: (id: string) => ipcRenderer.invoke('history:export', id),
   openDataDir: () => ipcRenderer.invoke('shell:openDataDir'),
   museActions: (request: import('./actionCatalog').Request) => ipcRenderer.invoke('muse:actions', request),
-  sendMuseChat: (text: string, images?: string[]) => ipcRenderer.invoke('muse:sendChat', text, images),
-  readMuseMessages: () => ipcRenderer.invoke('muse:readMessages'),
+  sendMuseChat: (
+    text: string,
+    images?: string[],
+    opts?: { threadId?: string; category?: string; logTitle?: string; files?: string[] }
+  ) => ipcRenderer.invoke('muse:sendChat', text, images, opts),
+  readMuseMessages: (threadId?: string, opts?: { forceSwitch?: boolean }) =>
+    ipcRenderer.invoke('muse:readMessages', threadId, opts),
   getMuseActivity: () => ipcRenderer.invoke('muse:getActivity'),
-  startMuseVoice: () => ipcRenderer.invoke('muse:voiceStart'),
+  getMuseThreads: () => ipcRenderer.invoke('muse:getThreads'),
+  getMuseThreadRuntime: () => ipcRenderer.invoke('muse:getThreadRuntime'),
+  focusMuseThread: (threadId: string) => ipcRenderer.invoke('muse:focusThread', threadId),
+  clearMuseThreadUnread: (threadId: string) => ipcRenderer.invoke('muse:clearThreadUnread', threadId),
+  createMuseThread: (opts: { groupId?: string; kind?: 'project' | 'system'; includeKickoff?: boolean }) =>
+    ipcRenderer.invoke('muse:createThread', opts),
+  bindMuseThread: (opts: { groupId?: string; kind?: 'project' | 'system'; url: string }) =>
+    ipcRenderer.invoke('muse:bindThread', opts),
+  bindCurrentMuseWebThread: (opts: { groupId?: string; kind?: 'project' | 'system' }) =>
+    ipcRenderer.invoke('muse:bindCurrentWebThread', opts),
+  unbindMuseThread: (opts: { groupId?: string; kind?: 'project' | 'system' }) =>
+    ipcRenderer.invoke('muse:unbindThread', opts),
+  returnToExpectedMuseThread: (threadId?: string) => ipcRenderer.invoke('muse:returnToThread', threadId),
+  flushQueuedMuseSwitches: () => ipcRenderer.invoke('muse:flushQueuedSwitches'),
+  forwardMuseMessageToProject: (opts: {
+    targetGroupId: string;
+    text: string;
+    role?: 'user' | 'muse';
+    images?: Array<{ src: string; alt?: string }>;
+    autoCreateIfUnbound?: boolean;
+  }) => ipcRenderer.invoke('muse:forwardMessage', opts),
+  listMuseSystemLogs: (filter?: { category?: string; threadId?: string; limit?: number }) =>
+    ipcRenderer.invoke('muse:listSystemLogs', filter),
+  markMuseSystemLogsRead: () => ipcRenderer.invoke('muse:markSystemLogsRead'),
+  clearMuseSystemLogs: () => ipcRenderer.invoke('muse:clearSystemLogs'),
+  getMuseApprovals: () => ipcRenderer.invoke('muse:getApprovals'),
+  decideMuseApproval: (opts: {
+    approvalId: string;
+    decision: string;
+    expectedRevision?: number;
+    allowAlwaysScope?: string;
+  }) => ipcRenderer.invoke('muse:decideApproval', opts),
+  onMuseStreamDelta: (cb: (ev: { threadId: string; text: string; statusText?: string; done?: boolean }) => void) => {
+    const handler = (_e: unknown, ev: { threadId: string; text: string; statusText?: string; done?: boolean }) => cb(ev);
+    ipcRenderer.on('muse:streamDelta', handler);
+    return () => ipcRenderer.removeListener('muse:streamDelta', handler);
+  },
+  // Tiered 3-layer memory & Decision Cards
+  listTieredMemory: (filter?: { layer?: 'project' | 'role' | 'global'; status?: 'active' | 'proposed' | 'dismissed'; projectId?: string; memberId?: string }) =>
+    ipcRenderer.invoke('memory:list', filter),
+  upsertTieredMemory: (input: { layer: 'project' | 'role' | 'global'; title: string; content: string; source?: 'user' | 'muse' | 'cli'; projectId?: string; memberId?: string }) =>
+    ipcRenderer.invoke('memory:upsert', input),
+  approveMemoryProposal: (id: string) => ipcRenderer.invoke('memory:approveProposal', id),
+  dismissMemoryProposal: (id: string) => ipcRenderer.invoke('memory:dismissProposal', id),
+  undoMemoryWrite: (id: string) => ipcRenderer.invoke('memory:undoWrite', id),
+  listDecisionCards: (filter?: { status?: 'pending' | 'decided' | 'dismissed'; threadId?: string; groupId?: string }) =>
+    ipcRenderer.invoke('decisions:list', filter),
+  createDecisionCard: (input: Record<string, unknown>) => ipcRenderer.invoke('decisions:create', input),
+  decideDecisionCard: (cardId: string, optionId: string) => ipcRenderer.invoke('decisions:decide', cardId, optionId),
+  dismissDecisionCard: (cardId: string) => ipcRenderer.invoke('decisions:dismiss', cardId),
+  onDecisionCardsChanged: (cb: (cards: unknown[]) => void) => {
+    const handler = (_e: unknown, cards: unknown[]) => cb(cards);
+    ipcRenderer.on('decisions:changed', handler);
+    return () => ipcRenderer.removeListener('decisions:changed', handler);
+  },
+  onTieredMemoryChanged: (cb: (entries: unknown[]) => void) => {
+    const handler = (_e: unknown, entries: unknown[]) => cb(entries);
+    ipcRenderer.on('memory:changed', handler);
+    return () => ipcRenderer.removeListener('memory:changed', handler);
+  },
+  startMuseVoice: (threadId?: string) => ipcRenderer.invoke('muse:voiceStart', threadId),
   stopMuseVoice: (cancel?: boolean) => ipcRenderer.invoke('muse:voiceStop', cancel),
-  clickMuseAction: (actionId: string) => ipcRenderer.invoke('muse:clickAction', actionId),
+  clickMuseAction: (actionId: string, threadId?: string) => ipcRenderer.invoke('muse:clickAction', actionId, threadId),
   saveMediaFile: (url: string, suggestedName?: string) =>
     ipcRenderer.invoke('muse:saveMediaFile', url, suggestedName),
-  syncTunnelToMuse: () => ipcRenderer.invoke('muse:syncTunnel'),
+  syncTunnelToMuse: (threadId?: string) => ipcRenderer.invoke('muse:syncTunnel', threadId),
   testMuseSitePermission: () => ipcRenderer.invoke('muse:testSitePermission'),
   autoClickMuseAlwaysAllow: () => ipcRenderer.invoke('muse:autoClickAlwaysAllow'),
   fetchMuseAvatar: () => ipcRenderer.invoke('muse:fetchAvatar'),
@@ -101,6 +172,14 @@ contextBridge.exposeInMainWorld('fmc', {
   openPath: (targetPath: string) => ipcRenderer.invoke('shell:openPath', targetPath),
   pickDirectory: () => ipcRenderer.invoke('dialog:pickDirectory'),
   pickFile: (options?: { title?: string }) => ipcRenderer.invoke('dialog:pickFile', options),
+  pickFiles: (options?: { title?: string }) => ipcRenderer.invoke('dialog:pickFiles', options),
+  getPathForFile: (file: File) => {
+    try {
+      return webUtils.getPathForFile(file) || '';
+    } catch {
+      return '';
+    }
+  },
   dispatchTask: (req: Record<string, unknown>) => ipcRenderer.invoke('task:dispatch', req),
   cancelTask: (taskId: string) => ipcRenderer.invoke('task:cancel', taskId),
   getMuseBrief: () => ipcRenderer.invoke('muse:getBrief'),
@@ -135,8 +214,9 @@ contextBridge.exposeInMainWorld('fmc', {
   showEmbeddedView: (
     target: 'muse',
     bounds: { x: number; y: number; width: number; height: number },
-    url?: string
-  ) => ipcRenderer.invoke('browser:show', target, bounds, url),
+    url?: string,
+    threadId?: string
+  ) => ipcRenderer.invoke('browser:show', target, bounds, url, threadId),
   hideEmbeddedViews: () => ipcRenderer.invoke('browser:hideAll'),
   navigateEmbeddedView: (target: 'muse', url: string) =>
     ipcRenderer.invoke('browser:navigate', target, url),
@@ -147,22 +227,22 @@ contextBridge.exposeInMainWorld('fmc', {
 
   // Interactive HTML Spaces (hosted via public tunnel + static PDF archive)
   listSpaces: () => ipcRenderer.invoke('spaces:list'),
-  captureMuseSpace: (opts?: { domId?: string; title?: string; pinToSidebar?: boolean }) =>
+  captureMuseSpace: (opts?: { domId?: string; title?: string; pinToSidebar?: boolean; projectId?: string; threadId?: string }) =>
     ipcRenderer.invoke('spaces:captureFromMuse', opts),
   setSpacePinned: (spaceId: string, pinned: boolean) =>
     ipcRenderer.invoke('spaces:setPinned', spaceId, pinned),
-  importHtmlSpace: () => ipcRenderer.invoke('spaces:importHtml'),
+  importHtmlSpace: (projectId?: string) => ipcRenderer.invoke('spaces:importHtml', projectId),
   deleteSpace: (spaceId: string) => ipcRenderer.invoke('spaces:delete', spaceId),
   openMuseSpaceCard: (domId: string) => ipcRenderer.invoke('spaces:openCardInMuse', domId),
 
   // Generated Markdown Documents (.md)
   listMdDocs: () => ipcRenderer.invoke('mddocs:list'),
   readMdDoc: (docId: string) => ipcRenderer.invoke('mddocs:read', docId),
-  captureMuseMd: (opts?: { domId?: string; title?: string; pinToSidebar?: boolean }) =>
+  captureMuseMd: (opts?: { domId?: string; title?: string; pinToSidebar?: boolean; projectId?: string; threadId?: string }) =>
     ipcRenderer.invoke('mddocs:captureFromMuse', opts),
   setMdDocPinned: (docId: string, pinned: boolean) =>
     ipcRenderer.invoke('mddocs:setPinned', docId, pinned),
-  importMdDoc: () => ipcRenderer.invoke('mddocs:import'),
+  importMdDoc: (projectId?: string) => ipcRenderer.invoke('mddocs:import', projectId),
   deleteMdDoc: (docId: string) => ipcRenderer.invoke('mddocs:delete', docId),
   openMuseMdCard: (domId: string) => ipcRenderer.invoke('mddocs:openCardInMuse', domId),
 
@@ -174,10 +254,12 @@ contextBridge.exposeInMainWorld('fmc', {
     coverUrl?: string;
     durationText?: string;
     pinToSidebar?: boolean;
+    projectId?: string;
+    threadId?: string;
   }) => ipcRenderer.invoke('podcasts:captureFromMuse', opts),
   setPodcastPinned: (podcastId: string, pinned: boolean) =>
     ipcRenderer.invoke('podcasts:setPinned', podcastId, pinned),
-  importAudioPodcast: () => ipcRenderer.invoke('podcasts:importAudio'),
+  importAudioPodcast: (projectId?: string) => ipcRenderer.invoke('podcasts:importAudio', projectId),
   deletePodcast: (podcastId: string) => ipcRenderer.invoke('podcasts:delete', podcastId),
   openMusePodcastCard: (domId: string) => ipcRenderer.invoke('podcasts:openCardInMuse', domId),
   savePodcastToDisk: (podcastId: string) => ipcRenderer.invoke('podcasts:saveToDisk', podcastId),
@@ -195,7 +277,60 @@ contextBridge.exposeInMainWorld('fmc', {
     agentId: string;
     instruction?: string;
   }) => ipcRenderer.invoke('artifacts:sendToCli', payload),
+  setArtifactProject: (payload: {
+    kind: 'space' | 'md' | 'podcast' | 'research' | 'question';
+    id: string;
+    projectId?: string | null;
+  }) => ipcRenderer.invoke('artifacts:setProject', payload),
+  orgSetGroupLastActiveView: (groupId: string, view: 'muse' | 'group') =>
+    ipcRenderer.invoke('org:setGroupLastActiveView', groupId, view),
 
+  orgTestModel: (input:unknown) => ipcRenderer.invoke('org:testModel',input),
+  orgCloudTeam:(id:string,rows:unknown)=>ipcRenderer.invoke('org:cloudTeam',id,rows),
+  orgDailyFeedback:(id:string,text:string)=>ipcRenderer.invoke('org:dailyFeedback',id,text),
+  orgSupervision:(id:string,minutes:number,share?:boolean)=>ipcRenderer.invoke('org:supervision',id,minutes,share),
+  orgSetGroupPolicy:(groupId:string,policyOverride:unknown)=>ipcRenderer.invoke('org:groupPolicy',groupId,policyOverride),
+  orgListTickets:(filter?:{groupId?:string;openOnly?:boolean;offset?:number;limit?:number})=>ipcRenderer.invoke('org:listTickets',filter),
+  orgCreateTicket:(input:Record<string,unknown>)=>ipcRenderer.invoke('org:createTicket',input),
+  orgTicketAction:(ticketId:string,action:string,opts?:{memberId?:string;note?:string})=>ipcRenderer.invoke('org:ticketAction',ticketId,action,opts),
+  orgListEngineHealth:()=>ipcRenderer.invoke('org:listEngineHealth'),
+  orgResetEngineHealth:(cliId:string)=>ipcRenderer.invoke('org:resetEngineHealth',cliId),
+  orgListSchedules:(groupId?:string)=>ipcRenderer.invoke('org:listSchedules',groupId),
+  orgCreateSchedule:(input:Record<string,unknown>)=>ipcRenderer.invoke('org:createSchedule',input),
+  orgToggleSchedule:(jobId:string,enabled:boolean)=>ipcRenderer.invoke('org:toggleSchedule',jobId,enabled),
+  orgDeleteSchedule:(jobId:string)=>ipcRenderer.invoke('org:deleteSchedule',jobId),
+  orgRunScheduleNow:(jobId:string)=>ipcRenderer.invoke('org:runScheduleNow',jobId),
+  orgListTopics:(groupId:string,includeArchived?:boolean)=>ipcRenderer.invoke('org:listTopics',groupId,includeArchived),
+  orgCreateTopic:(groupId:string,title:string)=>ipcRenderer.invoke('org:createTopic',groupId,title),
+  orgArchiveTopic:(topicId:string,archived?:boolean)=>ipcRenderer.invoke('org:archiveTopic',topicId,archived),
+  orgGetDiscussionSettings:(groupId:string)=>ipcRenderer.invoke('org:getDiscussionSettings',groupId),
+  orgSaveDiscussionSettings:(groupId:string,patch:Record<string,unknown>)=>ipcRenderer.invoke('org:saveDiscussionSettings',groupId,patch),
+  orgGetActiveDiscussion:(groupId:string)=>ipcRenderer.invoke('org:getActiveDiscussion',groupId),
+  orgListDiscussions:(groupId:string,limit?:number)=>ipcRenderer.invoke('org:listDiscussions',groupId,limit),
+  orgStartDiscussion:(input:Record<string,unknown>)=>ipcRenderer.invoke('org:startDiscussion',input),
+  orgControlDiscussion:(discussionId:string,action:string)=>ipcRenderer.invoke('org:controlDiscussion',discussionId,action),
+  cliSteerTask:(taskId:string,text:string)=>ipcRenderer.invoke('cli:steerTask',taskId,text),
+  cliGetTaskEvents:(taskId:string)=>ipcRenderer.invoke('cli:getTaskEvents',taskId),
+  cliListInteractions:(filter?:{groupId?:string;taskId?:string;memberId?:string})=>ipcRenderer.invoke('cli:listInteractions',filter),
+  cliRespondInteraction:(interactionId:string,resolution:Record<string,unknown>)=>ipcRenderer.invoke('cli:respondInteraction',interactionId,resolution),
+  orgSteerMember:(params:Record<string,unknown>)=>ipcRenderer.invoke('org:steerMember',params),
+  orgListGroupLive:(groupId?:string)=>ipcRenderer.invoke('org:listGroupLive',groupId),
+  orgListTeamworkWorkflows:(groupId?:string)=>ipcRenderer.invoke('org:listTeamworkWorkflows',groupId),
+  orgSaveTeamworkWorkflow:(input:Record<string,unknown>)=>ipcRenderer.invoke('org:saveTeamworkWorkflow',input),
+  orgDeleteTeamworkWorkflow:(workflowId:string)=>ipcRenderer.invoke('org:deleteTeamworkWorkflow',workflowId),
+  orgDraftTeamworkWorkflow:(params:Record<string,unknown>)=>ipcRenderer.invoke('org:draftTeamworkWorkflow',params),
+  orgListTeamworkRuns:(workflowId:string,limit?:number)=>ipcRenderer.invoke('org:listTeamworkRuns',workflowId,limit),
+  orgListGroupTeamworkRuns:(groupId:string,limit?:number)=>ipcRenderer.invoke('org:listGroupTeamworkRuns',groupId,limit),
+  orgStartTeamworkRun:(params:Record<string,unknown>)=>ipcRenderer.invoke('org:startTeamworkRun',params),
+  orgStopTeamworkRun:(runId:string)=>ipcRenderer.invoke('org:stopTeamworkRun',runId),
+  orgResumeTeamworkRun:(runId:string)=>ipcRenderer.invoke('org:resumeTeamworkRun',runId),
+  orgListTeamworkMetrics:(groupId:string,workflowId?:string)=>ipcRenderer.invoke('org:listTeamworkMetrics',groupId,workflowId),
+  orgSetTeamworkKv:(input:Record<string,unknown>)=>ipcRenderer.invoke('org:setTeamworkKv',input),
+  orgDeleteTeamworkKv:(groupId:string,key:string,workflowId?:string)=>ipcRenderer.invoke('org:deleteTeamworkKv',groupId,key,workflowId),
+  orgPublishTeamworkMetricsSpace:(groupId:string,workflowId:string)=>ipcRenderer.invoke('org:publishTeamworkMetricsSpace',groupId,workflowId),
+  orgAuditMembersAvailability:()=>ipcRenderer.invoke('org:auditMembersAvailability'),
+  orgApplyMemberModelReplacements:(updates:Array<{memberId:string;cliId?:string;model:string}>)=>ipcRenderer.invoke('org:applyMemberModelReplacements',updates),
+  orgDailyReport: (groupId:string,input:unknown) => ipcRenderer.invoke('org:dailyReport',groupId,input),
   orgProposeTeam: (params: Record<string, unknown>) => ipcRenderer.invoke('org:proposeTeam', params),
   orgConfirmRoster: (input: Record<string, unknown>) => ipcRenderer.invoke('org:confirmRoster', input),
   orgCancelPendingProposal: () => ipcRenderer.invoke('org:cancelPendingProposal'),
@@ -226,6 +361,8 @@ contextBridge.exposeInMainWorld('fmc', {
     groupId?: string;
     memberId?: string;
     projectId?: string;
+    threadId?: string;
+    initialView?: 'muse' | 'group';
     title?: string;
   }) => ipcRenderer.invoke('window:openPopout', req),
 
@@ -281,6 +418,53 @@ contextBridge.exposeInMainWorld('fmc', {
     ipcRenderer.invoke('brain:transferResponsibility', input),
   exportProjectBrainMarkdown: (projectId: string, targetDir?: string) =>
     ipcRenderer.invoke('brain:exportMarkdown', projectId, targetDir),
+
+  // Workflow Template Marketplace & User Library (Kettu format:2 YAML)
+  workflowMarketList: () => ipcRenderer.invoke('workflowMarket:list'),
+  workflowMarketInstall: (builtinId: string) => ipcRenderer.invoke('workflowMarket:install', builtinId),
+  workflowMarketSave: (input: {
+    id?: string;
+    yaml: string;
+    category?: string;
+    tags?: string[];
+    source?: 'library' | 'imported';
+    sourceUrl?: string;
+  }) => ipcRenderer.invoke('workflowMarket:save', input),
+  workflowMarketDelete: (id: string) => ipcRenderer.invoke('workflowMarket:delete', id),
+  workflowMarketImportUrl: (rawUrl: string, saveToLibrary?: boolean) =>
+    ipcRenderer.invoke('workflowMarket:importUrl', rawUrl, saveToLibrary),
+  workflowMarketCreateDraft: (input: {
+    goal: string;
+    yaml: string;
+    templateId?: string;
+    projectGroupId?: string;
+    requestedPermission?: string;
+  }) => ipcRenderer.invoke('workflowMarket:createDraft', input),
+  workflowMarketDeleteDraft: (draftId: string) =>
+    ipcRenderer.invoke('workflowMarket:deleteDraft', draftId),
+  workflowMarketUpdateDraft: (draftId: string, patch: Record<string, unknown>) =>
+    ipcRenderer.invoke('workflowMarket:updateDraft', draftId, patch),
+  workflowMarketApproveDraft: (draftId: string, projectGroupId?: string, expectedRevision?: number) =>
+    ipcRenderer.invoke('workflowMarket:approveDraft', draftId, projectGroupId, expectedRevision),
+  workflowMarketDispatchRunStep: (runId: string, stepId: string, note?: string) =>
+    ipcRenderer.invoke('workflowMarket:dispatchRunStep', runId, stepId, note),
+  workflowMarketListRuns: (projectGroupId?: string) =>
+    ipcRenderer.invoke('workflowMarket:listRuns', projectGroupId),
+  workflowMarketAdvanceRunStep: (
+    runId: string,
+    stepId: string,
+    outcome?: { outputSummary?: string; reviewNote?: string; branchLabel?: string }
+  ) => ipcRenderer.invoke('workflowMarket:advanceRunStep', runId, stepId, outcome),
+  workflowMarketCancelRun: (runId: string) =>
+    ipcRenderer.invoke('workflowMarket:cancelRun', runId),
+  workflowMarketPlanWithAi: (input: {
+    goal: string;
+    forceAi?: boolean;
+    projectGroupId?: string;
+    requestedPermission?: string;
+  }) => ipcRenderer.invoke('workflowMarket:planWithAi', input),
+  workflowMarketRequestMusePreReview: (runId: string, stepId: string) =>
+    ipcRenderer.invoke('workflowMarket:requestMusePreReview', runId, stepId),
 
   // Event subscriptions from Main Process
   onEvent: (channel: string, cb: (payload: unknown) => void) => {

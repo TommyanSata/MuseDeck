@@ -21,6 +21,14 @@ async function exercise(width, height) {
     await run(`
       window.requests = [];
       window.fetch = async (url, opts) => {
+        if(url.endsWith('/org/cloud-team'))return new Response(JSON.stringify({ok:true,roles:[{index:0,focus:'逐项核实文献'}]}));
+        if (url.endsWith('/org/propose')) {
+          window.proposalText=JSON.parse(opts.body).taskPrompt;
+          return new Response(JSON.stringify({ok:true,pendingMuseProposal:{
+            proposalId:'test-1',targetGroupName:'焊接调研',groupAction:'create_new',taskPrompt:proposalText,dailyTime:'14:00',
+            members:[{tempId:'r',nickname:'调研员',cliId:'codex',model:'fixture',reasoningEffort:'medium'}]}}));
+        }
+        if (url.endsWith('/org/cancel-proposal')) return new Response(JSON.stringify({ok:true,pendingMuseProposal:null}));
         if (url.endsWith('/mobile/actions')) {
           const result=await window.handleAction(JSON.parse(opts.body));
           return new Response(JSON.stringify({...result,ok:!result.error}));
@@ -56,6 +64,33 @@ async function exercise(width, height) {
       await wait(350);
       fs.writeFileSync(path.join(process.env.FMC_PREVIEW_DIR, name+'.png'), (await page.capturePage()).toPNG());
     };
+    const task='帮我新建一个项目群，调研焊接，每天下午两点发报告';
+    await run("input('"+task+"')");
+    await wait(100);
+    // Q14=B: explicit '一键建群组队' opens local proposal card (draft stays until confirmed)
+    for (const go of ["clickText('一键建群组队')"]) {
+      await run(go);
+      await wait(180);
+      assert.equal(await run('window.proposalText'),task);
+      assert.equal(await run("document.querySelector('textarea').value"),task);
+      assert.equal(await run("document.querySelector('input[type=time]').value"),'14:00');
+      assert.ok(await run("document.body.innerText.includes('本地推荐')"));
+      await run("clickText('请云端 Muse 选人并分工')");
+      await wait(110);
+      assert.ok(await run("document.body.innerText.includes('逐项核实文献')"));
+      await run("clickText('采用这份分工')");
+      await wait(90);
+      assert.ok(await run("document.body.innerText.includes('已采用云端分工')"));
+      await run("Array.from(document.querySelectorAll('label')).find(l=>l.innerText.includes('开启 Muse 项目督办')).click()");
+      await wait(90);
+      assert.ok(await run("document.body.innerText.includes('允许云端 Muse 整理本群') && document.body.innerText.includes('测试模型')"));
+      await run("clickText('我自己选')");
+      await wait(80);
+      assert.ok(!(await run("document.body.innerText.includes('测试模型')")));
+      await run("document.querySelector('[aria-label=关闭建议卡]').click()");
+      await wait(120);
+      assert.equal(await run("localStorage.getItem('musedeck:mobile:draft')"),task);
+    }
     await run("input('帮我建一个科研写作部')");
     await wait(100);
     await run("send()");
@@ -125,6 +160,13 @@ async function exercise(width, height) {
     await run('send()');
     await wait(450);
     assert.equal(await value(), '');
+    // Q14=B: sending a project-creation sentence directly goes to cloud /chat/send instead of silent local interception
+    await run("window.proposalText=''; input('帮我新建一个项目群，研究焊接');");
+    await wait(60);
+    await run('send()');
+    await wait(450);
+    assert.equal(await run('window.proposalText'), '');
+    assert.equal(await run('requests[requests.length-1].text'), '帮我新建一个项目群，研究焊接');
     await run("input('退出前草稿')");
     await wait(60);
     await run("document.querySelectorAll('nav button')[2].click()");
@@ -143,8 +185,8 @@ async function exercise(width, height) {
     await wait(150);
     assert.ok(await run("document.body.innerText.includes('每日更新模型评测')"));
     await run("clickText('深色')");
+    await wait(120);
     assert.equal(await run("document.documentElement.dataset.theme"), 'dark');
-    await wait(100);
     await capture('phone-notifications');
     await run("clickText('退出登录（重新配对）')");
     await wait(100);

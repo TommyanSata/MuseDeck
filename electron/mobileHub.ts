@@ -5,6 +5,7 @@ import os from 'os';
 import path from 'path';
 import zlib from 'zlib';
 import { app } from 'electron';
+import { DecisionCardStore } from './decisionCards';
 import QRCode from 'qrcode';
 import { URL } from 'url';
 import { checkMobileAppUpdate, fetchTrustedMobileApk } from './appUpdater';
@@ -28,26 +29,59 @@ import {
 import { WorkflowManager } from './workflowManager';
 
 export interface MobileBridgeHooks {
-  getChatMessages: (forceRead?: boolean) => Promise<{
+  getChatMessages: (
+    forceRead?: boolean,
+    threadId?: string
+  ) => Promise<{
     messages: unknown[];
     hasPendingPermission: boolean;
+    threadId?: string;
+    urlDrift?: unknown;
   }>;
-  sendChatMessage: (text: string) => Promise<{ ok: boolean; message: string }>;
+  sendChatMessage: (text: string, threadId?: string) => Promise<{ ok: boolean; message: string }>;
   getMuseLiveState: () => {
     isBusy: boolean;
     statusText: string;
     hasPendingPermission: boolean;
   };
   getMuseActivity?: () => unknown;
+  getMuseThreadRuntime?: () => unknown;
+  createMuseThread?: (opts: {
+    groupId?: string;
+    kind?: 'project' | 'system';
+    includeKickoff?: boolean;
+  }) => Promise<{ ok: boolean; binding?: unknown; message: string }>;
+  bindMuseThread?: (opts: {
+    groupId?: string;
+    kind?: 'project' | 'system';
+    url: string;
+  }) => Promise<{ ok: boolean; binding?: unknown; message: string }>;
+  unbindMuseThread?: (opts: {
+    groupId?: string;
+    kind?: 'project' | 'system';
+  }) => Promise<{ ok: boolean; message: string }>;
+  forwardMuseMessage?: (opts: {
+    targetGroupId: string;
+    text: string;
+    images?: Array<{ src: string; alt?: string }>;
+    autoCreateIfUnbound?: boolean;
+  }) => Promise<{ ok: boolean; needsBind?: boolean; message: string }>;
+  clearMuseThreadUnread?: (threadId: string) => void;
+  listMuseSystemLogs?: (filter?: { category?: string; threadId?: string; limit?: number }) => unknown[];
+  markMuseSystemLogsRead?: () => number;
   captureSpaceFromMuse: (opts?: {
     domId?: string;
     title?: string;
     pinToSidebar?: boolean;
+    projectId?: string;
+    threadId?: string;
   }) => Promise<{ ok: boolean; space?: unknown; message: string }>;
   captureMdFromMuse?: (opts?: {
     domId?: string;
     title?: string;
     pinToSidebar?: boolean;
+    projectId?: string;
+    threadId?: string;
   }) => Promise<{ ok: boolean; doc?: unknown; content?: string; message: string }>;
   capturePodcastFromMuse?: (opts?: {
     domId?: string;
@@ -55,9 +89,16 @@ export interface MobileBridgeHooks {
     coverUrl?: string;
     durationText?: string;
     pinToSidebar?: boolean;
+    projectId?: string;
+    threadId?: string;
   }) => Promise<{ ok: boolean; podcast?: unknown; message: string }>;
   setArtifactPinned?: (kind: 'space' | 'md' | 'podcast', id: string, pinned: boolean) => boolean;
-  clickMuseAction?: (actionId: string) => Promise<{ ok: boolean; message: string }>;
+  setArtifactProject?: (
+    kind: 'space' | 'md' | 'podcast' | 'research' | 'question',
+    id: string,
+    projectId?: string | null
+  ) => boolean;
+  clickMuseAction?: (actionId: string, threadId?: string) => Promise<{ ok: boolean; message: string }>;
   approveProject: (forceDefault?: boolean) => Promise<unknown>;
   approvePlan: (choice?: 'A' | 'B' | 'C') => Promise<unknown>;
   approveWorkflow: () => Promise<unknown>;
@@ -69,6 +110,26 @@ export interface MobileBridgeHooks {
   setPermissionLevel: (level: PermissionLevel) => FmcState;
   setAutonomousThinking?: (enabled: boolean) => Promise<{ ok: boolean; enabled: boolean }>;
   getSystemHealth?: () => SystemHealthStatus | null;
+  workflowMarketOverview?: () => unknown;
+  workflowMarketPlan?: (input: {
+    goal: string;
+    templateId?: string;
+    projectGroupId?: string;
+    permissionCeiling?: PermissionLevel;
+  }) => Promise<unknown>;
+  workflowMarketApproveDraft?: (
+    draftId: string,
+    projectGroupId?: string,
+    expectedRevision?: number
+  ) => Promise<unknown>;
+  workflowMarketDeleteDraft?: (draftId: string) => unknown;
+  workflowMarketAdvanceStep?: (
+    runId: string,
+    stepId: string,
+    outcome: 'done' | 'failed' | 'send_back' | 'skipped',
+    summary?: string
+  ) => unknown;
+  workflowMarketCancelRun?: (runId: string) => unknown;
   mutateOpenQuestion: (payload: Record<string, unknown>) => Promise<FmcState>;
   getTunnelUrl: () => string;
   onStateChanged: () => void;
@@ -237,9 +298,9 @@ function describeUserAgent(uaRaw: string | undefined, customName?: string): stri
 export class MobileHub {
   private readonly chatRequests = new Map<string, Promise<{ ok: boolean; message: string }>>();
 
-  private sendChatOnce(deviceId: string, requestId: string, text: string) {
+  private sendChatOnce(deviceId: string, requestId: string, text: string, threadId?: string) {
     const send = () => this.hooks
-      ? this.hooks.sendChatMessage(text)
+      ? this.hooks.sendChatMessage(text, threadId)
       : Promise.resolve({ ok: false, message: '桌面端发送桥接未就绪' });
     if (!/^[a-f0-9]{32}$/.test(requestId)) return send();
     const key = deviceId + ':' + requestId;
@@ -342,9 +403,47 @@ export class MobileHub {
       orgMessages: (st.orgMessages || []).slice(-180),
       orgSharedFiles: (st.orgSharedFiles || []).slice(0, 80),
       orgPendingQuotaResumes: (st.orgPendingQuotaResumes || []).slice(0, 30),
+      orgTickets: this.groupOrg?.listTickets?.({ limit: 40 }) || [],
+      engineHealth: this.groupOrg?.listEngineHealth?.() || [],
+      orgSchedules: this.groupOrg?.listSchedules?.() || [],
+      orgTopicsByGroup: Object.fromEntries(
+        (st.orgGroups || [])
+          .filter((g) => g.kind === 'project')
+          .map((g) => [g.id, this.groupOrg?.listGroupTopics?.(g.id) || []])
+      ),
+      orgDiscussionSettingsByGroup: Object.fromEntries(
+        (st.orgGroups || [])
+          .filter((g) => g.kind === 'project' && typeof this.groupOrg?.getGroupDiscussionSettings === 'function')
+          .map((g) => [g.id, this.groupOrg!.getGroupDiscussionSettings(g.id)])
+      ),
+      orgActiveDiscussionsByGroup: Object.fromEntries(
+        (st.orgGroups || [])
+          .filter((g) => g.kind === 'project' && typeof this.groupOrg?.getActiveGroupDiscussion === 'function')
+          .map((g) => [g.id, this.groupOrg!.getActiveGroupDiscussion(g.id) || null])
+      ),
+      activeTasks: this.groupOrg?.listGroupActiveTasks?.() || [],
+      pendingInteractions: this.groupOrg?.listPendingInteractions?.() || [],
+      orgTeamworkWorkflowsByGroup: Object.fromEntries(
+        (st.orgGroups || [])
+          .filter((g) => g.kind === 'project')
+          .map((g) => [g.id, this.groupOrg?.listTeamworkWorkflows?.(g.id) || []])
+      ),
+      orgTeamworkRunsByGroup: Object.fromEntries(
+        (st.orgGroups || [])
+          .filter((g) => g.kind === 'project')
+          .map((g) => [g.id, this.groupOrg?.listGroupTeamworkRuns?.(g.id, 6) || []])
+      ),
       cliQuotas: this.quotas?.getCachedQuotas() || {},
       pendingMuseProposal: st.pendingMuseProposal || null,
       orgDecisionMode: st.orgDecisionMode || 'smart',
+      globalWorkflowPolicy: {
+        planApprovalMode: st.workflow?.planApprovalMode || 'adaptive',
+        modelRoutingMode: st.workflow?.modelRoutingMode || 'muse_ask',
+        reviewMode: st.workflow?.reviewMode || 'muse_review',
+        projectSecretary: st.workflow?.projectSecretary || 'off',
+        maxAutoRounds: st.workflow?.maxAutoRounds ?? 3,
+        tokenBudget: st.workflow?.tokenBudget ?? 150000
+      },
       autonomousThinkingEnabled: st.workflow?.autonomousThinkingEnabled !== false,
       availableClis: [...builtinClis, ...customClis],
       museAvatarUrl: sanitizeMediaUrlForMobile(st.muse?.avatarUrl || ''),
@@ -1092,7 +1191,7 @@ self.addEventListener('fetch', (event) => {
       const st = this.store.getState();
       const forceRead = parsed.searchParams.get('fresh') === '1';
       const chatRes = this.hooks
-        ? await this.hooks.getChatMessages(forceRead)
+        ? await this.hooks.getChatMessages(forceRead, 'main')
         : { messages: [], hasPendingPermission: false };
       const museLive = this.hooks
         ? this.hooks.getMuseLiveState()
@@ -1150,6 +1249,11 @@ self.addEventListener('fetch', (event) => {
           updatedAt: p.updatedAt
         })),
         openQuestions: st.openQuestions || [],
+        researchNotes: st.researchNotes || [],
+        museThreads: st.muse?.threads || {},
+        museThreadRuntime: this.hooks?.getMuseThreadRuntime?.() || null,
+        unreadSystemAlertCount: st.muse?.unreadSystemAlertCount || 0,
+        showSystemMessagesInChat: Boolean(st.muse?.showSystemMessagesInChat),
         recentCliMessages,
         enabledClis,
         activePresetName: activePreset?.name || 'Muse 智能决策组',
@@ -1163,26 +1267,173 @@ self.addEventListener('fetch', (event) => {
       return true;
     }
 
+    // 3.5 Read Specific Muse Thread Messages
+    if (req.method === 'GET' && pathname === '/api/mobile/muse/thread') {
+      const threadId = (parsed.searchParams.get('threadId') || 'main').trim() || 'main';
+      const forceRead = parsed.searchParams.get('fresh') === '1';
+      this.hooks?.clearMuseThreadUnread?.(threadId);
+      const chatRes = this.hooks
+        ? await this.hooks.getChatMessages(forceRead, threadId)
+        : { messages: [], hasPendingPermission: false, threadId };
+      this.sendMobileJson(req, res, 200, {
+        ok: true,
+        threadId,
+        messages: (chatRes.messages || []).slice(-80),
+        hasPendingPermission: chatRes.hasPendingPermission,
+        urlDrift: chatRes.urlDrift || null
+      });
+      return true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/mobile/muse/threads/create') {
+      const body = await this.readJsonBody(req);
+      const resCreate = this.hooks?.createMuseThread
+        ? await this.hooks.createMuseThread({
+            groupId: typeof body.groupId === 'string' ? body.groupId : undefined,
+            kind: body.kind === 'system' ? 'system' : 'project',
+            includeKickoff: body.includeKickoff !== false
+          })
+        : { ok: false, message: '线程服务未就绪' };
+      const stNow = this.store.getState();
+      this.sendMobileJson(req, res, 200, {
+        ...resCreate,
+        museThreads: stNow.muse?.threads || {},
+        ...this.buildOrgPayload(stNow)
+      });
+      return true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/mobile/muse/threads/bind') {
+      const body = await this.readJsonBody(req);
+      const resBind = this.hooks?.bindMuseThread
+        ? await this.hooks.bindMuseThread({
+            groupId: typeof body.groupId === 'string' ? body.groupId : undefined,
+            kind: body.kind === 'system' ? 'system' : 'project',
+            url: String(body.url || '').trim()
+          })
+        : { ok: false, message: '线程服务未就绪' };
+      const stNow = this.store.getState();
+      this.sendMobileJson(req, res, 200, {
+        ...resBind,
+        museThreads: stNow.muse?.threads || {},
+        ...this.buildOrgPayload(stNow)
+      });
+      return true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/mobile/muse/threads/unbind') {
+      const body = await this.readJsonBody(req);
+      const resUnbind = this.hooks?.unbindMuseThread
+        ? await this.hooks.unbindMuseThread({
+            groupId: typeof body.groupId === 'string' ? body.groupId : undefined,
+            kind: body.kind === 'system' ? 'system' : 'project'
+          })
+        : { ok: false, message: '线程服务未就绪' };
+      const stNow = this.store.getState();
+      this.sendMobileJson(req, res, 200, {
+        ...resUnbind,
+        museThreads: stNow.muse?.threads || {},
+        ...this.buildOrgPayload(stNow)
+      });
+      return true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/mobile/muse/threads/forward') {
+      const body = await this.readJsonBody(req);
+      const resFwd = this.hooks?.forwardMuseMessage
+        ? await this.hooks.forwardMuseMessage({
+            targetGroupId: String(body.targetGroupId || '').trim(),
+            text: String(body.text || ''),
+            images: Array.isArray(body.images) ? (body.images as Array<{ src: string; alt?: string }>) : undefined,
+            autoCreateIfUnbound: body.autoCreateIfUnbound === true
+          })
+        : { ok: false, message: '线程服务未就绪' };
+      const stNow = this.store.getState();
+      this.sendMobileJson(req, res, 200, {
+        ...resFwd,
+        museThreads: stNow.muse?.threads || {}
+      });
+      return true;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/mobile/muse/logs') {
+      const category = parsed.searchParams.get('category') || 'all';
+      const logs = this.hooks?.listMuseSystemLogs?.({ category, limit: 100 }) || [];
+      this.sendMobileJson(req, res, 200, {
+        ok: true,
+        logs,
+        unreadSystemAlertCount: this.store.getState().muse?.unreadSystemAlertCount || 0
+      });
+      return true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/mobile/muse/logs/read') {
+      const unread = this.hooks?.markMuseSystemLogsRead?.() ?? 0;
+      this.sendMobileJson(req, res, 200, { ok: true, unreadSystemAlertCount: unread });
+      return true;
+    }
+
+    // Stage 3 Mobile Decision Cards (authenticated via mobile pair token)
+    if (req.method === 'GET' && pathname === '/api/mobile/decisions') {
+      const storeCards = new DecisionCardStore(app.getPath('userData'));
+      const statusParam = parsed.searchParams.get('status') as 'pending' | 'decided' | 'dismissed' | null;
+      this.sendMobileJson(req, res, 200, {
+        ok: true,
+        cards: storeCards.list(statusParam ? { status: statusParam } : undefined)
+      });
+      return true;
+    }
+
+    const mobDecideMatch = pathname.match(/^\/api\/mobile\/decisions\/([^/]+)\/decide$/);
+    if (req.method === 'POST' && mobDecideMatch) {
+      const body = await this.readJsonBody(req);
+      const cardId = decodeURIComponent(mobDecideMatch[1]);
+      const optionId = String(body.optionId || '').trim();
+      const storeCards = new DecisionCardStore(app.getPath('userData'));
+      const decided = storeCards.decide(cardId, optionId);
+      if (!decided) {
+        this.sendMobileJson(req, res, 404, { ok: false, error: 'Decision card or option not found' });
+        return true;
+      }
+      this.pushEvent('decisions', { cards: storeCards.list() });
+      this.sendMobileJson(req, res, 200, { ok: true, card: decided.card, option: decided.option });
+      return true;
+    }
+
+    const mobDismissMatch = pathname.match(/^\/api\/mobile\/decisions\/([^/]+)\/dismiss$/);
+    if (req.method === 'POST' && mobDismissMatch) {
+      const cardId = decodeURIComponent(mobDismissMatch[1]);
+      const storeCards = new DecisionCardStore(app.getPath('userData'));
+      storeCards.dismiss(cardId);
+      this.pushEvent('decisions', { cards: storeCards.list() });
+      this.sendMobileJson(req, res, 200, { ok: true });
+      return true;
+    }
+
     // 4. Send Chat Message to Muse
     if (req.method === 'POST' && pathname === '/api/mobile/chat/send') {
       const body = await this.readJsonBody(req);
       const text = String(body.text || '').trim();
+      const threadId = typeof body.threadId === 'string' && body.threadId.trim() ? body.threadId.trim() : 'main';
       if (!text) {
         this.sendMobileJson(req, res, 400, { ok: false, error: '消息不能为空' });
         return true;
       }
-      const result = await this.sendChatOnce(auth.deviceId, String(body.requestId || ''), text);
+      const result = await this.sendChatOnce(auth.deviceId, String(body.requestId || ''), text, threadId);
       this.sendMobileJson(req, res, 200, result);
       return true;
     }
 
     // 5. Force Refresh Chat Messages
     if (req.method === 'POST' && pathname === '/api/mobile/chat/refresh') {
+      const body = await this.readJsonBody(req);
+      const threadId = typeof body.threadId === 'string' && body.threadId.trim() ? body.threadId.trim() : 'main';
       const chatRes = this.hooks
-        ? await this.hooks.getChatMessages(true)
+        ? await this.hooks.getChatMessages(true, threadId)
         : { messages: [], hasPendingPermission: false };
       this.sendMobileJson(req, res, 200, {
         ok: true,
+        threadId,
         messages: (chatRes.messages || []).slice(-80),
         hasPendingPermission: chatRes.hasPendingPermission
       });
@@ -1240,6 +1491,83 @@ self.addEventListener('fetch', (event) => {
       return true;
     }
 
+    // 6b. Workflow Market & Flowchart Runs (M1/M2 Mobile Parity)
+    if (req.method === 'GET' && pathname === '/api/mobile/workflows/overview') {
+      const data = this.hooks?.workflowMarketOverview?.();
+      this.sendMobileJson(req, res, 200, data ? { ok: true, ...(data as object) } : { ok: true, templates: [], drafts: [], runs: [] });
+      return true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/mobile/workflows/plan') {
+      const body = await this.readJsonBody(req);
+      const goal = String(body.goal || '').trim();
+      const templateId = typeof body.templateId === 'string' && body.templateId.trim() ? body.templateId.trim() : undefined;
+      const projectGroupId = typeof body.projectGroupId === 'string' && body.projectGroupId.trim() ? body.projectGroupId.trim() : undefined;
+      const permissionCeiling = typeof body.permissionCeiling === 'string' ? (body.permissionCeiling as PermissionLevel) : undefined;
+      if (!goal && !templateId) {
+        this.sendMobileJson(req, res, 400, { ok: false, error: '请输入任务目标或选择工作流模板' });
+        return true;
+      }
+      const result = await this.hooks?.workflowMarketPlan?.({ goal, templateId, projectGroupId, permissionCeiling });
+      this.sendMobileJson(req, res, 200, (result as Record<string, unknown>) || { ok: false, error: '工作流市场未就绪' });
+      return true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/mobile/workflows/drafts/approve') {
+      const body = await this.readJsonBody(req);
+      const draftId = String(body.draftId || '').trim();
+      const projectGroupId = typeof body.projectGroupId === 'string' && body.projectGroupId.trim() ? body.projectGroupId.trim() : undefined;
+      const expectedRevision = typeof body.expectedRevision === 'number' ? body.expectedRevision : undefined;
+      if (!draftId) {
+        this.sendMobileJson(req, res, 400, { ok: false, error: '缺少草案 ID' });
+        return true;
+      }
+      const result = await this.hooks?.workflowMarketApproveDraft?.(draftId, projectGroupId, expectedRevision);
+      this.sendMobileJson(req, res, 200, (result as Record<string, unknown>) || { ok: false, error: '工作流审批未就绪' });
+      return true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/mobile/workflows/drafts/delete') {
+      const body = await this.readJsonBody(req);
+      const draftId = String(body.draftId || '').trim();
+      if (!draftId) {
+        this.sendMobileJson(req, res, 400, { ok: false, error: '缺少草案 ID' });
+        return true;
+      }
+      const result = this.hooks?.workflowMarketDeleteDraft?.(draftId);
+      this.sendMobileJson(req, res, 200, (result as Record<string, unknown>) || { ok: true });
+      return true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/mobile/workflows/runs/advance') {
+      const body = await this.readJsonBody(req);
+      const runId = String(body.runId || '').trim();
+      const stepId = String(body.stepId || '').trim();
+      const rawOutcome = String(body.outcome || 'done');
+      const outcome: 'done' | 'failed' | 'send_back' | 'skipped' =
+        rawOutcome === 'failed' || rawOutcome === 'send_back' || rawOutcome === 'skipped' ? rawOutcome : 'done';
+      const summary = typeof body.summary === 'string' ? body.summary : undefined;
+      if (!runId || !stepId) {
+        this.sendMobileJson(req, res, 400, { ok: false, error: '缺少运行或步骤 ID' });
+        return true;
+      }
+      const result = this.hooks?.workflowMarketAdvanceStep?.(runId, stepId, outcome, summary);
+      this.sendMobileJson(req, res, 200, (result as Record<string, unknown>) || { ok: false, error: '推进失败' });
+      return true;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/mobile/workflows/runs/cancel') {
+      const body = await this.readJsonBody(req);
+      const runId = String(body.runId || '').trim();
+      if (!runId) {
+        this.sendMobileJson(req, res, 400, { ok: false, error: '缺少运行 ID' });
+        return true;
+      }
+      const result = this.hooks?.workflowMarketCancelRun?.(runId);
+      this.sendMobileJson(req, res, 200, (result as Record<string, unknown>) || { ok: false, error: '中止失败' });
+      return true;
+    }
+
     // 7. Cancel Running CLI Task
     if (req.method === 'POST' && pathname === '/api/mobile/tasks/cancel') {
       const body = await this.readJsonBody(req);
@@ -1294,7 +1622,9 @@ self.addEventListener('fetch', (event) => {
         ? await this.hooks.captureMdFromMuse({
             domId: typeof body.domId === 'string' ? body.domId : undefined,
             title: typeof body.title === 'string' ? body.title : undefined,
-            pinToSidebar: typeof body.pinToSidebar === 'boolean' ? body.pinToSidebar : undefined
+            pinToSidebar: typeof body.pinToSidebar === 'boolean' ? body.pinToSidebar : undefined,
+            projectId: typeof body.projectId === 'string' ? body.projectId : undefined,
+            threadId: typeof body.threadId === 'string' ? body.threadId : undefined
           })
         : { ok: false, message: '桌面端 MD 捕获未就绪' };
       this.sendMobileJson(req, res, 200, {
@@ -1311,7 +1641,9 @@ self.addEventListener('fetch', (event) => {
         ? await this.hooks.captureSpaceFromMuse({
             domId: typeof body.domId === 'string' ? body.domId : undefined,
             title: typeof body.title === 'string' ? body.title : undefined,
-            pinToSidebar: typeof body.pinToSidebar === 'boolean' ? body.pinToSidebar : undefined
+            pinToSidebar: typeof body.pinToSidebar === 'boolean' ? body.pinToSidebar : undefined,
+            projectId: typeof body.projectId === 'string' ? body.projectId : undefined,
+            threadId: typeof body.threadId === 'string' ? body.threadId : undefined
           })
         : { ok: false, message: '桌面端空间捕获未就绪' };
       const allSpaces = this.serializeSpacesForMobile();
@@ -1337,7 +1669,9 @@ self.addEventListener('fetch', (event) => {
             title: typeof body.title === 'string' ? body.title : undefined,
             coverUrl: typeof body.coverUrl === 'string' ? body.coverUrl : undefined,
             durationText: typeof body.durationText === 'string' ? body.durationText : undefined,
-            pinToSidebar: typeof body.pinToSidebar === 'boolean' ? body.pinToSidebar : undefined
+            pinToSidebar: typeof body.pinToSidebar === 'boolean' ? body.pinToSidebar : undefined,
+            projectId: typeof body.projectId === 'string' ? body.projectId : undefined,
+            threadId: typeof body.threadId === 'string' ? body.threadId : undefined
           })
         : { ok: false, message: '桌面端播客捕获未就绪' };
       this.sendMobileJson(req, res, 200, {
@@ -1363,13 +1697,40 @@ self.addEventListener('fetch', (event) => {
       return true;
     }
 
+    // 10.56 Reassign Artifact / Question / Research Note Project
+    if (req.method === 'POST' && pathname === '/api/mobile/artifacts/set-project') {
+      const body = await this.readJsonBody(req);
+      const kind =
+        body.kind === 'space' ||
+        body.kind === 'md' ||
+        body.kind === 'podcast' ||
+        body.kind === 'research' ||
+        body.kind === 'question'
+          ? body.kind
+          : '';
+      const id = String(body.id || '').trim();
+      const projectId = typeof body.projectId === 'string' ? body.projectId.trim() : null;
+      const ok = kind && id && this.hooks?.setArtifactProject ? this.hooks.setArtifactProject(kind, id, projectId) : false;
+      const stNow = this.store.getState();
+      this.sendMobileJson(req, res, 200, {
+        ok,
+        spaces: this.serializeSpacesForMobile(),
+        mdDocs: this.mdDocs ? this.mdDocs.listDocs() : [],
+        podcasts: this.serializePodcastsForMobile(),
+        researchNotes: stNow.researchNotes || [],
+        openQuestions: stNow.openQuestions || []
+      });
+      return true;
+    }
+
     // 10.6 Remotely Click a Muse Interactive Action Button
     if (req.method === 'POST' && pathname === '/api/mobile/chat/action') {
       const body = await this.readJsonBody(req);
       const actionId = String(body.actionId || '').trim();
+      const threadId = typeof body.threadId === 'string' && body.threadId.trim() ? body.threadId.trim() : undefined;
       const result =
         actionId && this.hooks?.clickMuseAction
-          ? await this.hooks.clickMuseAction(actionId)
+          ? await this.hooks.clickMuseAction(actionId, threadId)
           : { ok: false, message: '桌面端动作触发未就绪' };
       this.sendMobileJson(req, res, 200, result);
       return true;
@@ -1410,6 +1771,315 @@ self.addEventListener('fetch', (event) => {
         return true;
       }
       try {
+        if (req.method === 'POST' && pathname === '/api/mobile/org/test-model') {
+          const body = await this.readJsonBody(req);
+          const result = await this.groupOrg.testModel({cliId:String(body.cliId||''),model:String(body.model||''),
+            reasoningEffort:body.reasoningEffort as import('./store').ReasoningEffort});
+          this.sendMobileJson(req,res,200,{ok:true,result});
+          return true;
+        }
+        if(req.method==='POST'&&pathname==='/api/mobile/org/supervision'){
+          const body=await this.readJsonBody(req);
+          this.groupOrg.setSupervision(String(body.id),body.minutes as number,body.share===true);
+          this.sendMobileJson(req,res,200,{ok:true,...this.buildOrgPayload(this.store.getState())});
+          return true;
+        }
+        if (req.method === 'POST' && pathname === '/api/mobile/org/group-policy') {
+          const body = await this.readJsonBody(req);
+          this.groupOrg.setGroupPolicy(
+            String(body.groupId || body.id || ''),
+            (body.policyOverride ?? null) as Partial<import('./projectPolicy').ProjectPolicyOverride> | null
+          );
+          this.sendMobileJson(req, res, 200, { ok: true, ...this.buildOrgPayload(this.store.getState()) });
+          return true;
+        }
+        if (req.method==='POST' && pathname==='/api/mobile/org/cloud-team') {
+          const body=await this.readJsonBody(req);
+          const roles=await this.groupOrg.planTeam(String(body.id),body.rows as OrgProposedMember[]);
+          this.sendMobileJson(req,res,200,{ok:true,roles});
+          return true;
+        }
+        if (req.method==='POST' && pathname==='/api/mobile/org/daily-feedback') {
+          const body=await this.readJsonBody(req);
+          this.groupOrg.setDailyFeedback(String(body.id),String(body.text||''));
+          this.sendMobileJson(req,res,200,{ok:true});
+          return true;
+        }
+        if (req.method === 'POST' && pathname === '/api/mobile/org/daily-report') {
+          const body = await this.readJsonBody(req);
+          this.groupOrg.setDailyReport(String(body.groupId),body.enabled===false?null:{
+            cloud:body.cloud===true,feedback:String(body.feedback||''),
+            memberId:String(body.memberId||''),time:String(body.time||''),prompt:String(body.prompt||'')});
+          this.sendMobileJson(req,res,200,{ok:true,...this.buildOrgPayload(this.store.getState())});
+          return true;
+        }
+        if (req.method === 'POST' && pathname === '/api/mobile/org/tickets/create') {
+          const body = await this.readJsonBody(req);
+          const created = await this.groupOrg.createAndDispatchTicket({
+            groupId: String(body.groupId || ''),
+            title: body.title ? String(body.title) : undefined,
+            request: String(body.request || ''),
+            memberId: body.memberId ? String(body.memberId) : undefined,
+            requestId: body.requestId ? String(body.requestId) : undefined,
+            source: 'user',
+            autoDispatch: body.autoDispatch !== false
+          });
+          this.sendMobileJson(req, res, 200, { ...created, ...this.buildOrgPayload(this.store.getState()) });
+          return true;
+        }
+        if (req.method === 'POST' && pathname === '/api/mobile/org/tickets/action') {
+          const body = await this.readJsonBody(req);
+          const action = String(body.action || '') as 'pause' | 'resume' | 'cancel' | 'accept' | 'reassign';
+          const result = await this.groupOrg.performTicketAction(String(body.ticketId || ''), action, {
+            memberId: body.memberId ? String(body.memberId) : undefined,
+            note: body.note ? String(body.note) : undefined
+          });
+          this.sendMobileJson(req, res, result.ok ? 200 : 400, {
+            ...result,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+        if (req.method === 'POST' && pathname === '/api/mobile/org/engines/reset') {
+          const body = await this.readJsonBody(req);
+          const health = this.groupOrg.resetEngineHealth(String(body.cliId || ''));
+          this.sendMobileJson(req, res, 200, { ok: true, health, ...this.buildOrgPayload(this.store.getState()) });
+          return true;
+        }
+        if (req.method === 'POST' && pathname === '/api/mobile/org/schedules/create') {
+          const body = await this.readJsonBody(req);
+          const schedule = this.groupOrg.createSchedule({
+            groupId: String(body.groupId || ''),
+            title: body.title ? String(body.title) : undefined,
+            prompt: String(body.prompt || ''),
+            scheduleKind: String(body.scheduleKind || 'daily') as 'once' | 'daily' | 'weekly' | 'interval',
+            scheduleExpr: String(body.scheduleExpr || ''),
+            deliveryMode: String(body.deliveryMode || 'ticket') as 'notify' | 'ticket' | 'muse_report',
+            memberId: body.memberId ? String(body.memberId) : undefined,
+            createdBy: 'user'
+          });
+          this.sendMobileJson(req, res, 200, { ok: true, schedule, ...this.buildOrgPayload(this.store.getState()) });
+          return true;
+        }
+        if (req.method === 'POST' && pathname === '/api/mobile/org/schedules/toggle') {
+          const body = await this.readJsonBody(req);
+          const schedule = this.groupOrg.toggleSchedule(String(body.jobId || ''), Boolean(body.enabled));
+          this.sendMobileJson(req, res, schedule ? 200 : 404, {
+            ok: Boolean(schedule),
+            schedule,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+        if (req.method === 'POST' && pathname === '/api/mobile/org/schedules/run') {
+          const body = await this.readJsonBody(req);
+          const resRun = await this.groupOrg.runScheduleNow(String(body.jobId || ''));
+          this.sendMobileJson(req, res, resRun.ok ? 200 : 400, {
+            ...resRun,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+        if (req.method === 'POST' && pathname === '/api/mobile/org/schedules/delete') {
+          const body = await this.readJsonBody(req);
+          const ok = this.groupOrg.deleteSchedule(String(body.jobId || ''));
+          this.sendMobileJson(req, res, ok ? 200 : 404, { ok, ...this.buildOrgPayload(this.store.getState()) });
+          return true;
+        }
+        if (req.method === 'POST' && pathname === '/api/mobile/org/topics/create') {
+          const body = await this.readJsonBody(req);
+          const topic = this.groupOrg.createGroupTopic(String(body.groupId || ''), String(body.title || ''));
+          this.sendMobileJson(req, res, 200, { ok: true, topic, ...this.buildOrgPayload(this.store.getState()) });
+          return true;
+        }
+        if (req.method === 'POST' && pathname === '/api/mobile/org/topics/archive') {
+          const body = await this.readJsonBody(req);
+          const topic = this.groupOrg.archiveGroupTopic(String(body.topicId || ''), body.archived !== false);
+          this.sendMobileJson(req, res, topic ? 200 : 404, {
+            ok: Boolean(topic),
+            topic,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+        if (req.method === 'POST' && pathname === '/api/mobile/org/discussion/settings') {
+          const body = await this.readJsonBody(req);
+          const settings = this.groupOrg.saveGroupDiscussionSettings(String(body.groupId || ''), {
+            mode: body.mode ? (String(body.mode) as 'mentions' | 'parallel' | 'sequential' | 'independent') : undefined,
+            memberOrder: Array.isArray(body.memberOrder) ? (body.memberOrder as string[]) : undefined,
+            maxRounds: body.maxRounds !== undefined ? Number(body.maxRounds) : undefined
+          });
+          this.sendMobileJson(req, res, 200, { ok: true, settings, ...this.buildOrgPayload(this.store.getState()) });
+          return true;
+        }
+        if (req.method === 'POST' && pathname === '/api/mobile/org/discussion/start') {
+          const body = await this.readJsonBody(req);
+          const run = await this.groupOrg.startGroupDiscussion({
+            groupId: String(body.groupId || ''),
+            topicId: body.topicId ? String(body.topicId) : undefined,
+            topic: String(body.topic || ''),
+            mode: body.mode === 'independent' || body.mode === 'sequential' ? body.mode : undefined,
+            maxRounds: body.maxRounds !== undefined ? Number(body.maxRounds) : undefined,
+            memberIds: Array.isArray(body.memberIds) ? (body.memberIds as string[]) : undefined
+          });
+          this.sendMobileJson(req, res, 200, { ok: true, run, ...this.buildOrgPayload(this.store.getState()) });
+          return true;
+        }
+        if (req.method === 'POST' && pathname === '/api/mobile/org/discussion/control') {
+          const body = await this.readJsonBody(req);
+          const action = String(body.action || '') as 'pause' | 'resume' | 'retry' | 'end';
+          const result = await this.groupOrg.controlGroupDiscussion(String(body.discussionId || ''), action);
+          this.sendMobileJson(req, res, result.ok ? 200 : 400, {
+            ...result,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+        if (req.method === 'GET' && pathname === '/api/mobile/org/live') {
+          const groupId = parsed.searchParams.get('groupId') || undefined;
+          this.sendMobileJson(req, res, 200, {
+            ok: true,
+            activeTasks: this.groupOrg.listGroupActiveTasks(groupId),
+            pendingInteractions: this.groupOrg.listPendingInteractions(groupId ? { groupId } : undefined)
+          });
+          return true;
+        }
+        if (req.method === 'POST' && pathname === '/api/mobile/org/steer') {
+          const body = await this.readJsonBody(req);
+          const result = await this.groupOrg.steerMemberTask({
+            groupId: typeof body.groupId === 'string' ? body.groupId : undefined,
+            memberId: typeof body.memberId === 'string' ? body.memberId : undefined,
+            taskId: typeof body.taskId === 'string' ? body.taskId : undefined,
+            topicId: typeof body.topicId === 'string' ? body.topicId : undefined,
+            text: String(body.text || '')
+          });
+          this.sendMobileJson(req, res, result.ok ? 200 : 400, {
+            ...result,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+        if (req.method === 'POST' && pathname === '/api/mobile/org/interaction/respond') {
+          const body = await this.readJsonBody(req);
+          const interactionId = String(body.interactionId || '').trim();
+          const behavior = body.behavior === 'allow' ? 'allow' : 'deny';
+          const scope = body.scope === 'session' ? 'session' : 'once';
+          const answers =
+            body.answers && typeof body.answers === 'object'
+              ? Object.fromEntries(
+                  Object.entries(body.answers as Record<string, unknown>).map(([k, v]) => [k, String(v ?? '')])
+                )
+              : undefined;
+          const result = this.groupOrg.respondInteraction(interactionId, {
+            behavior,
+            scope,
+            answers,
+            note: typeof body.note === 'string' ? body.note : undefined
+          });
+          this.sendMobileJson(req, res, result.ok ? 200 : 400, {
+            ...result,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+        if (req.method === 'POST' && pathname === '/api/mobile/org/teamwork/draft') {
+          const body = await this.readJsonBody(req);
+          const drafted = this.groupOrg.draftTeamworkWorkflow({
+            groupId: String(body.groupId || ''),
+            prompt: String(body.prompt || ''),
+            templateId: typeof body.templateId === 'string' ? (body.templateId as import('./teamworkEngine').TeamworkTemplateId) : undefined,
+            save: body.save !== false,
+            createdBy: 'muse'
+          });
+          this.sendMobileJson(req, res, drafted.ok ? 200 : 400, {
+            ...drafted,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+        if (req.method === 'POST' && pathname === '/api/mobile/org/teamwork/run') {
+          const body = await this.readJsonBody(req);
+          const started = this.groupOrg.startTeamworkRun({
+            workflowId: String(body.workflowId || ''),
+            goal: typeof body.goal === 'string' ? body.goal : undefined,
+            continueFromRunId: typeof body.continueFromRunId === 'string' ? body.continueFromRunId : undefined
+          });
+          this.sendMobileJson(req, res, started.ok ? 200 : 400, {
+            ...started,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+        if (req.method === 'GET' && pathname === '/api/mobile/org/members/health') {
+          const audit = this.groupOrg.auditMembersAvailability();
+          this.sendMobileJson(req, res, 200, {
+            ok: true,
+            audit,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+        if (req.method === 'POST' && pathname === '/api/mobile/org/members/replace-models') {
+          const body = await this.readJsonBody(req);
+          const updates = Array.isArray(body.updates)
+            ? body.updates.map((u: Record<string, unknown>) => ({
+                memberId: String(u?.memberId || '').trim(),
+                cliId: u?.cliId ? String(u.cliId).trim() : undefined,
+                model: String(u?.model || '').trim()
+              }))
+            : [];
+          const result = this.groupOrg.applyMemberModelReplacements(updates);
+          this.sendMobileJson(req, res, result.ok ? 200 : 400, {
+            ...result,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+        if (req.method === 'POST' && pathname === '/api/mobile/org/teamwork/stop') {
+          const body = await this.readJsonBody(req);
+          const stopped = this.groupOrg.stopTeamworkRun(String(body.runId || ''));
+          this.sendMobileJson(req, res, stopped.ok ? 200 : 400, {
+            ...stopped,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+        if (req.method === 'POST' && pathname === '/api/mobile/org/teamwork/resume') {
+          const body = await this.readJsonBody(req);
+          const resumed = this.groupOrg.resumeTeamworkRun(String(body.runId || ''));
+          this.sendMobileJson(req, res, resumed.ok ? 200 : 400, {
+            ...resumed,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
+        if (req.method === 'GET' && pathname === '/api/mobile/org/teamwork/metrics') {
+          const gid = parsed.searchParams.get('groupId') || '';
+          const wfId = parsed.searchParams.get('workflowId') || undefined;
+          this.sendMobileJson(req, res, 200, {
+            ok: true,
+            metrics: gid ? this.groupOrg.listTeamworkMetrics(gid, wfId) : []
+          });
+          return true;
+        }
+        if (req.method === 'POST' && pathname === '/api/mobile/org/teamwork/metrics/space') {
+          const body = await this.readJsonBody(req);
+          const published = await this.groupOrg.publishTeamworkMetricsSpace(
+            String(body.groupId || ''),
+            String(body.workflowId || '')
+          );
+          this.sendMobileJson(req, res, published.ok ? 200 : 400, published);
+          return true;
+        }
+        if (req.method === 'POST' && pathname === '/api/mobile/org/teamwork/delete') {
+          const body = await this.readJsonBody(req);
+          const ok = this.groupOrg.deleteTeamworkWorkflow(String(body.workflowId || ''));
+          this.sendMobileJson(req, res, ok ? 200 : 404, {
+            ok,
+            ...this.buildOrgPayload(this.store.getState())
+          });
+          return true;
+        }
         // Propose team (Steps 1 & 2)
         if (req.method === 'POST' && pathname === '/api/mobile/org/propose') {
           const body = await this.readJsonBody(req);
@@ -1441,11 +2111,21 @@ self.addEventListener('fetch', (event) => {
         if (req.method === 'POST' && pathname === '/api/mobile/org/confirm-roster') {
           const body = await this.readJsonBody(req);
           const members = Array.isArray(body.members) ? (body.members as OrgProposedMember[]) : [];
-          if (members.length === 0) {
+          if (members.length === 0 && body.createOnly!==true) {
             this.sendMobileJson(req, res, 400, { ok: false, error: '请至少保留一名团队成员' });
             return true;
           }
           const result = await this.groupOrg.confirmRoster({
+            createOnly:body.createOnly===true,
+            policyOverride:
+              body.policyOverride !== undefined
+                ? (body.policyOverride as Partial<import('./projectPolicy').ProjectPolicyOverride> | null)
+                : undefined,
+            shareMaterials:body.shareMaterials===true,
+            watchMinutes:typeof body.watchMinutes==="number"?body.watchMinutes:undefined,
+            cloudDaily:body.cloudDaily===true,cloudSummary:body.cloudSummary===true,
+            dailyTime:typeof body.dailyTime==='string'?body.dailyTime:undefined,
+            dailyIndex:typeof body.dailyIndex==='number'?body.dailyIndex:undefined,
             proposalId: String(body.proposalId || `oprop-${Date.now()}`),
             sourceGroupId: typeof body.sourceGroupId === 'string' ? body.sourceGroupId : undefined,
             messageId: typeof body.messageId === 'string' ? body.messageId : undefined,
@@ -1454,6 +2134,8 @@ self.addEventListener('fetch', (event) => {
             targetGroupName: String(body.targetGroupName || '新项目群').trim(),
             targetGroupId: typeof body.targetGroupId === 'string' ? body.targetGroupId : undefined,
             repoPath: typeof body.repoPath === 'string' ? body.repoPath : undefined,
+            enableMuseThread: body.enableMuseThread !== false,
+            includeMuseKickoff: body.includeMuseKickoff !== false,
             members
           });
           this.sendMobileJson(req, res, 200, {
@@ -1485,7 +2167,9 @@ self.addEventListener('fetch', (event) => {
             name,
             description: typeof body.description === 'string' ? body.description : '',
             repoPath: typeof body.repoPath === 'string' ? body.repoPath : undefined,
-            memberIds: Array.isArray(body.memberIds) ? (body.memberIds as string[]) : undefined
+            memberIds: Array.isArray(body.memberIds) ? (body.memberIds as string[]) : undefined,
+            enableMuseThread: body.enableMuseThread !== false,
+            includeMuseKickoff: body.includeMuseKickoff !== false
           });
           this.sendMobileJson(req, res, 200, {
             ok: true,
@@ -1515,6 +2199,15 @@ self.addEventListener('fetch', (event) => {
           return true;
         }
 
+        if (req.method === 'POST' && pathname === '/api/mobile/org/groups/last-view') {
+          const body = await this.readJsonBody(req);
+          const groupId = String(body.groupId || '').trim();
+          const view = body.view === 'muse' ? 'muse' : 'group';
+          if (groupId) this.groupOrg.setGroupLastActiveView(groupId, view);
+          this.sendMobileJson(req, res, 200, { ok: Boolean(groupId) });
+          return true;
+        }
+
         if (req.method === 'POST' && pathname === '/api/mobile/org/groups/delete') {
           const body = await this.readJsonBody(req);
           const groupId = String(body.groupId || '').trim();
@@ -1540,6 +2233,7 @@ self.addEventListener('fetch', (event) => {
           }
           const result = await this.groupOrg.sendGroupMessage({
             groupId,
+            topicId: typeof body.topicId === 'string' && body.topicId.trim() ? body.topicId.trim() : undefined,
             content,
             replyToMessageId: typeof body.replyToMessageId === 'string' ? body.replyToMessageId : undefined,
             sharedFileIds: Array.isArray(body.sharedFileIds) ? (body.sharedFileIds as string[]) : undefined

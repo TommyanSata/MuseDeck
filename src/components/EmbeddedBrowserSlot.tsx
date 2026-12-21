@@ -9,17 +9,21 @@ interface PresetTab {
 interface EmbeddedBrowserSlotProps {
   target: 'muse';
   initialUrl: string;
+  threadId?: string;
   presets?: PresetTab[];
   visible?: boolean;
   headerRight?: React.ReactNode;
+  topBanner?: React.ReactNode;
 }
 
 export const EmbeddedBrowserSlot: React.FC<EmbeddedBrowserSlotProps> = ({
   target,
   initialUrl,
+  threadId,
   presets = [],
   visible = true,
-  headerRight
+  headerRight,
+  topBanner
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [urlInput, setUrlInput] = useState(initialUrl);
@@ -31,9 +35,14 @@ export const EmbeddedBrowserSlot: React.FC<EmbeddedBrowserSlotProps> = ({
     void window.fmc.showEmbeddedView(
       target,
       { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
-      explicitUrl
+      explicitUrl,
+      threadId
     );
   };
+
+  useEffect(() => {
+    setUrlInput(initialUrl);
+  }, [initialUrl]);
 
   useEffect(() => {
     if (!visible) {
@@ -51,7 +60,7 @@ export const EmbeddedBrowserSlot: React.FC<EmbeddedBrowserSlotProps> = ({
       void window.fmc?.hideEmbeddedViews();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [target, visible]);
+  }, [target, visible, initialUrl, threadId]);
 
   const navigateTo = (nextUrl: string) => {
     setUrlInput(nextUrl);
@@ -127,6 +136,8 @@ export const EmbeddedBrowserSlot: React.FC<EmbeddedBrowserSlotProps> = ({
         </button>
         {headerRight}
       </div>
+
+      {topBanner}
 
       <div ref={containerRef} className="relative flex-1 bg-[#f7f7f8]">
         <div className="flex h-full items-center justify-center text-xs text-[#8a8f98]">

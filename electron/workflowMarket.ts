@@ -13,8 +13,15 @@ import {
   getBuiltinWorkflowTemplates,
   MAX_WORKFLOW_YAML_BYTES,
   parseAndValidateWorkflowYaml,
+  resolveStepPermissionCeiling,
+  WORKFLOW_PERMISSION_CAPS,
+  WORKFLOW_PERMISSION_RANK,
   type WorkflowDraft,
   type WorkflowMarketItem,
+  type WorkflowRun,
+  type WorkflowStepBinding,
+  type WorkflowStepPermissionCap,
+  type WorkflowStepRun,
   type WorkflowValidationIssue
 } from './workflowYaml';
 
@@ -34,12 +41,21 @@ interface LibraryFileSchema {
   version: 1;
   entries: StoredLibraryEntry[];
   drafts?: WorkflowDraft[];
+  runs?: WorkflowRun[];
 }
 
 export interface WorkflowMarketListResult {
   builtin: WorkflowMarketItem[];
   library: WorkflowMarketItem[];
   drafts: WorkflowDraft[];
+  runs: WorkflowRun[];
+}
+
+export interface WorkflowRunResult {
+  ok: boolean;
+  run?: WorkflowRun;
+  cancelledTaskIds?: string[];
+  error?: string;
 }
 
 export interface WorkflowMarketSaveResult {
@@ -192,6 +208,9 @@ function pinnedHttpsGet(
   pinnedFamily: number,
   signal: AbortSignal
 ): Promise<{ status: number; location?: string; contentLength: number; bodyText?: string; error?: string }> {
+  if (signal.aborted) {
+    return Promise.resolve({ status: 0, contentLength: 0, error: '远端拉取超时（15 秒）' });
+  }
   return new Promise((resolve) => {
     const parsed = new URL(urlStr);
     const req = https.request(
@@ -201,13 +220,25 @@ function pinnedHttpsGet(
         port: parsed.port || 443,
         path: `${parsed.pathname}${parsed.search}`,
         method: 'GET',
+        family: pinnedFamily,
         servername: net.isIP(parsed.hostname) ? undefined : parsed.hostname,
         headers: {
           Host: parsed.host,
           Accept: 'text/plain, application/x-yaml, text/yaml, */*'
         },
-        lookup: (_host, _opts, cb) => {
-          cb(null, pinnedAddress, pinnedFamily);
+        lookup: (_host, opts, cb) => {
+          const allRequested = typeof opts === 'object' && opts !== null && Boolean(opts.all);
+          if (allRequested) {
+            (cb as (err: NodeJS.ErrnoException | null, addresses: dns.LookupAddress[]) => void)(null, [
+              { address: pinnedAddress, family: pinnedFamily }
+            ]);
+          } else {
+            (cb as (err: NodeJS.ErrnoException | null, address: string, family: number) => void)(
+              null,
+              pinnedAddress,
+              pinnedFamily
+            );
+          }
         }
       },
       (res) => {
@@ -215,12 +246,12 @@ function pinnedHttpsGet(
         const location = typeof res.headers.location === 'string' ? res.headers.location : undefined;
         const contentLength = Number(res.headers['content-length'] || '0');
         if (status >= 300 && status < 400) {
-          res.resume();
+          res.destroy();
           resolve({ status, location, contentLength });
           return;
         }
         if (status < 200 || status >= 300) {
-          res.resume();
+          res.destroy();
           resolve({ status, contentLength });
           return;
         }
@@ -269,6 +300,7 @@ export class WorkflowMarketManager {
   private readonly filePath: string;
   private entries: StoredLibraryEntry[] = [];
   private drafts: WorkflowDraft[] = [];
+  private runs: WorkflowRun[] = [];
 
   constructor(
     dataDir: string,
@@ -294,9 +326,17 @@ export class WorkflowMarketManager {
         );
       }
       if (Array.isArray(raw.drafts)) {
-        this.drafts = raw.drafts.filter(
-          (d): d is WorkflowDraft =>
-            Boolean(d && typeof d.id === 'string' && typeof d.yaml === 'string' && d.spec)
+        this.drafts = raw.drafts
+          .filter(
+            (d): d is WorkflowDraft =>
+              Boolean(d && typeof d.id === 'string' && typeof d.yaml === 'string' && d.spec)
+          )
+          .map((d) => ({ ...d, stepBindings: d.stepBindings || {} }));
+      }
+      if (Array.isArray(raw.runs)) {
+        this.runs = raw.runs.filter(
+          (r): r is WorkflowRun =>
+            Boolean(r && typeof r.id === 'string' && typeof r.projectGroupId === 'string' && r.spec)
         );
       }
     } catch {
@@ -310,18 +350,29 @@ export class WorkflowMarketManager {
       }
       this.entries = [];
       this.drafts = [];
+      this.runs = [];
     }
   }
 
-  private persistAtomic(nextEntries: StoredLibraryEntry[], nextDrafts: WorkflowDraft[]): { ok: true } | { ok: false; error: string } {
+  private persistAtomic(
+    nextEntries: StoredLibraryEntry[],
+    nextDrafts: WorkflowDraft[],
+    nextRuns: WorkflowRun[] = this.runs
+  ): { ok: true } | { ok: false; error: string } {
     const tmpPath = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
     try {
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-      const payload: LibraryFileSchema = { version: 1, entries: nextEntries, drafts: nextDrafts };
+      const payload: LibraryFileSchema = {
+        version: 1,
+        entries: nextEntries,
+        drafts: nextDrafts,
+        runs: nextRuns
+      };
       fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf-8');
       fs.renameSync(tmpPath, this.filePath);
       this.entries = nextEntries;
       this.drafts = nextDrafts;
+      this.runs = nextRuns;
       return { ok: true };
     } catch (err) {
       try {
@@ -368,7 +419,7 @@ export class WorkflowMarketManager {
     const library = this.entries
       .map((entry) => this.hydrateEntry(entry))
       .filter((item): item is WorkflowMarketItem => Boolean(item));
-    return { builtin, library, drafts: [...this.drafts] };
+    return { builtin, library, drafts: [...this.drafts], runs: [...this.runs] };
   }
 
   installBuiltin(builtinId: string): WorkflowMarketSaveResult {
@@ -463,8 +514,10 @@ export class WorkflowMarketManager {
     goal: string;
     yaml: string;
     templateId?: string;
+    planSource?: 'template' | 'ai_matched' | 'ai_generated';
     projectGroupId?: string;
     requestedPermission?: string;
+    stepBindings?: Record<string, WorkflowStepBinding>;
   }): WorkflowDraftResult {
     const parsed = parseAndValidateWorkflowYaml(input.yaml);
     if (!parsed.ok || !parsed.spec) {
@@ -474,30 +527,599 @@ export class WorkflowMarketManager {
         error: parsed.issues.find((i) => i.severity === 'error')?.message || '工作流草案校验失败'
       };
     }
+    const sanitizedBindings: Record<string, WorkflowStepBinding> = {};
+    if (input.stepBindings && typeof input.stepBindings === 'object') {
+      for (const step of parsed.spec.steps) {
+        const b = input.stepBindings[step.id];
+        if (!b) continue;
+        if (b.permission && !WORKFLOW_PERMISSION_CAPS.includes(b.permission)) {
+          return {
+            ok: false,
+            issues: [],
+            error: `步骤 ${step.id} 的权限上限无效（仅允许 read-only / ask / accept-edits / auto）`
+          };
+        }
+        sanitizedBindings[step.id] = {
+          memberId: typeof b.memberId === 'string' ? b.memberId : undefined,
+          memberName: typeof b.memberName === 'string' ? b.memberName : undefined,
+          cliId: typeof b.cliId === 'string' ? b.cliId : undefined,
+          model: typeof b.model === 'string' ? b.model : undefined,
+          permission: b.permission,
+          promptOverride: typeof b.promptOverride === 'string' ? b.promptOverride.slice(0, 8000) : undefined
+        };
+      }
+    }
     const now = new Date().toISOString();
     const draft: WorkflowDraft = {
       id: `wfd-${crypto.randomBytes(6).toString('hex')}`,
       templateId: input.templateId,
+      planSource: input.planSource || (input.templateId ? 'template' : 'ai_matched'),
       revision: 1,
       goal: (input.goal || '').trim().slice(0, 8000),
       projectGroupId: input.projectGroupId,
       requestedPermission: input.requestedPermission || 'default',
       spec: parsed.spec,
       yaml: input.yaml,
+      stepBindings: sanitizedBindings,
       status: 'awaiting_approval',
       createdAt: now,
       updatedAt: now
     };
     const nextDrafts = [draft, ...this.drafts].slice(0, 40);
-    const saved = this.persistAtomic(this.entries, nextDrafts);
+    const saved = this.persistAtomic(this.entries, nextDrafts, this.runs);
     if (!saved.ok) return { ok: false, issues: parsed.issues, error: saved.error };
     return { ok: true, draft, issues: parsed.issues };
+  }
+
+  /** Update per-step member binding, permission cap (narrow-only), or prompt override before approval. */
+  updateDraft(
+    draftId: string,
+    patch: {
+      goal?: string;
+      projectGroupId?: string;
+      stepBindings?: Record<string, WorkflowStepBinding>;
+    }
+  ): WorkflowDraftResult {
+    const idx = this.drafts.findIndex((d) => d.id === draftId);
+    if (idx < 0) return { ok: false, issues: [], error: '未找到待审批草案' };
+    const current = this.drafts[idx];
+    if (current.status !== 'awaiting_approval' && current.status !== 'draft') {
+      return { ok: false, issues: [], error: '该草案已进入终态，无法修改' };
+    }
+    const nextBindings: Record<string, WorkflowStepBinding> = { ...current.stepBindings };
+    if (patch.stepBindings) {
+      const validIds = new Set(current.spec.steps.map((s) => s.id));
+      for (const [stepId, b] of Object.entries(patch.stepBindings)) {
+        const stepDef = current.spec.steps.find((s) => s.id === stepId);
+        if (!stepDef) continue;
+        if (b.permission !== undefined) {
+          if (!WORKFLOW_PERMISSION_CAPS.includes(b.permission)) {
+            return {
+              ok: false,
+              issues: [],
+              error: `步骤 ${stepId} 不允许设置 full-access 或非法权限上限`
+            };
+          }
+          const ceiling = resolveStepPermissionCeiling(stepDef, current.requestedPermission);
+          if (WORKFLOW_PERMISSION_RANK[b.permission] > WORKFLOW_PERMISSION_RANK[ceiling]) {
+            return {
+              ok: false,
+              issues: [],
+              error: `权限只降不升：步骤「${stepDef.name}」的权限上限为 ${ceiling}，不能提升为 ${b.permission}`
+            };
+          }
+        }
+        nextBindings[stepId] = {
+          ...(nextBindings[stepId] || {}),
+          ...b,
+          permission: b.permission as WorkflowStepPermissionCap | undefined,
+          promptOverride:
+            typeof b.promptOverride === 'string' ? b.promptOverride.slice(0, 8000) : nextBindings[stepId]?.promptOverride
+        };
+      }
+    }
+    const updated: WorkflowDraft = {
+      ...current,
+      revision: current.revision + 1,
+      goal: typeof patch.goal === 'string' ? patch.goal.trim().slice(0, 8000) : current.goal,
+      projectGroupId:
+        patch.projectGroupId !== undefined ? patch.projectGroupId || undefined : current.projectGroupId,
+      stepBindings: nextBindings,
+      updatedAt: new Date().toISOString()
+    };
+    const nextDrafts = this.drafts.map((d, i) => (i === idx ? updated : d));
+    const saved = this.persistAtomic(this.entries, nextDrafts, this.runs);
+    if (!saved.ok) return { ok: false, issues: [], error: saved.error };
+    return { ok: true, draft: updated, issues: [] };
+  }
+
+  /** Explicit boss approval: validates revision, narrow-only permissions, and review_of cross-member rules before creating WorkflowRun. */
+  approveDraft(draftId: string, projectGroupId: string, expectedRevision?: number): WorkflowRunResult {
+    const idx = this.drafts.findIndex((d) => d.id === draftId);
+    if (idx < 0) return { ok: false, error: '未找到待审批的工作流草案' };
+    const draft = this.drafts[idx];
+    if (draft.status !== 'awaiting_approval') {
+      return { ok: false, error: `草案当前状态为 ${draft.status}，无法重复启动` };
+    }
+    if (expectedRevision !== undefined && draft.revision !== expectedRevision) {
+      return {
+        ok: false,
+        error: `草案已更新（当前 v${draft.revision}，预期 v${expectedRevision}），请确认最新流程图后再启动`
+      };
+    }
+    if (!projectGroupId || !projectGroupId.trim()) {
+      return { ok: false, error: '启动工作流需要绑定目标项目群 ID' };
+    }
+    const firstStep = draft.spec.steps[0];
+    if (!firstStep) return { ok: false, error: '工作流没有可执行步骤' };
+
+    // Enforce review_of cross-member isolation and narrow-only permission ceilings
+    for (const step of draft.spec.steps) {
+      const ceiling = resolveStepPermissionCeiling(step, draft.requestedPermission);
+      const overridePerm = draft.stepBindings[step.id]?.permission;
+      if (overridePerm && WORKFLOW_PERMISSION_RANK[overridePerm] > WORKFLOW_PERMISSION_RANK[ceiling]) {
+        return {
+          ok: false,
+          error: `步骤「${step.name}」权限 ${overridePerm} 超过上限 ${ceiling}，审批被拒绝`
+        };
+      }
+      const revRaw = step.options?.review_of;
+      if (revRaw) {
+        const targets = Array.isArray(revRaw) ? revRaw : [revRaw];
+        const selfMember = draft.stepBindings[step.id]?.memberId;
+        for (const tId of targets) {
+          const targetMember = draft.stepBindings[tId]?.memberId;
+          if (selfMember && targetMember && selfMember === targetMember) {
+            return {
+              ok: false,
+              error: `交叉审查冲突：步骤「${step.name}」与被审查步骤「${tId}」不能绑定同一位成员`
+            };
+          }
+        }
+      }
+    }
+
+    const now = new Date().toISOString();
+    const stepRuns: Record<string, WorkflowStepRun> = {};
+    for (const step of draft.spec.steps) {
+      const isFirst = step.id === firstStep.id;
+      const ceiling = resolveStepPermissionCeiling(step, draft.requestedPermission);
+      const effectivePermission = draft.stepBindings[step.id]?.permission || ceiling;
+      const initialStatus = isFirst
+        ? step.mode === 'review' || step.mode === 'input'
+          ? 'waiting_review'
+          : 'running'
+        : 'pending';
+      stepRuns[step.id] = {
+        stepId: step.id,
+        name: step.name,
+        mode: step.mode,
+        status: initialStatus,
+        round: isFirst ? 1 : 0,
+        binding: draft.stepBindings[step.id],
+        effectivePermission,
+        startedAt: isFirst ? now : undefined
+      };
+    }
+
+    const run: WorkflowRun = {
+      id: `wfr-${crypto.randomBytes(6).toString('hex')}`,
+      draftId: draft.id,
+      templateId: draft.templateId,
+      name: draft.spec.name,
+      goal: draft.goal,
+      projectGroupId: projectGroupId.trim(),
+      requestedPermission: draft.requestedPermission,
+      spec: draft.spec,
+      stepBindings: { ...draft.stepBindings },
+      stepRuns,
+      activeStepIds: [firstStep.id],
+      joinArrivals: {},
+      sendBackCounts: {},
+      totalRounds: 1,
+      status: firstStep.mode === 'review' || firstStep.mode === 'input' ? 'waiting_review' : 'running',
+      createdAt: now,
+      updatedAt: now
+    };
+
+    const nextDrafts = this.drafts.map((d, i) =>
+      i === idx ? { ...d, status: 'approved' as const, projectGroupId: run.projectGroupId, updatedAt: now } : d
+    );
+    const nextRuns = [run, ...this.runs].slice(0, 60);
+    const saved = this.persistAtomic(this.entries, nextDrafts, nextRuns);
+    if (!saved.ok) return { ok: false, error: saved.error };
+    return { ok: true, run };
+  }
+
+  /** Record a structured step dispatch with strict per-round idempotency & max_minutes check. */
+  markStepDispatched(
+    runId: string,
+    stepId: string,
+    taskId?: string
+  ): {
+    ok: boolean;
+    run?: WorkflowRun;
+    stepRun?: WorkflowStepRun;
+    effectivePermission?: WorkflowStepPermissionCap;
+    allowedPaths?: string[];
+    error?: string;
+  } {
+    const idx = this.runs.findIndex((r) => r.id === runId);
+    if (idx < 0) return { ok: false, error: '未找到工作流运行实例' };
+    const run = this.runs[idx];
+    if (run.status === 'done' || run.status === 'dropped' || run.status === 'cancelled') {
+      return { ok: false, error: '工作流已处于终态，不能派发' };
+    }
+    if (run.spec.limits?.max_minutes) {
+      const elapsedMin = (Date.now() - Date.parse(run.createdAt)) / 60_000;
+      if (Number.isFinite(elapsedMin) && elapsedMin > run.spec.limits.max_minutes) {
+        return {
+          ok: false,
+          error: `已触发全局时长熔断（max_minutes = ${run.spec.limits.max_minutes}），禁止继续派发`
+        };
+      }
+    }
+    if (!run.activeStepIds.includes(stepId)) {
+      return { ok: false, error: `步骤 "${stepId}" 当前不在活跃状态` };
+    }
+    const stepDef = run.spec.steps.find((s) => s.id === stepId);
+    const stepRun = run.stepRuns[stepId];
+    if (!stepDef || !stepRun) return { ok: false, error: `步骤 "${stepId}" 不存在` };
+
+    // Strict per-round idempotency: block duplicate dispatch unless prior attempt failed
+    if (stepRun.dispatchedRound === stepRun.round && stepRun.status !== 'failed') {
+      return {
+        ok: false,
+        error: `步骤「${stepDef.name}」第 ${stepRun.round} 轮已派发（幂等拦截，禁止重复派单）`
+      };
+    }
+
+    const ceiling = resolveStepPermissionCeiling(stepDef, run.requestedPermission);
+    const effectivePermission = stepRun.effectivePermission || stepRun.binding?.permission || ceiling;
+    const now = new Date().toISOString();
+    const updatedStepRun: WorkflowStepRun = {
+      ...stepRun,
+      status: stepDef.mode === 'review' || stepDef.mode === 'input' ? 'waiting_review' : 'running',
+      effectivePermission,
+      taskId: taskId || stepRun.taskId,
+      dispatchedRound: stepRun.round,
+      dispatchedAt: now,
+      pathViolations: undefined
+    };
+    const updatedRun: WorkflowRun = {
+      ...run,
+      stepRuns: { ...run.stepRuns, [stepId]: updatedStepRun },
+      updatedAt: now
+    };
+    const nextRuns = this.runs.map((r, i) => (i === idx ? updatedRun : r));
+    const saved = this.persistAtomic(this.entries, this.drafts, nextRuns);
+    if (!saved.ok) return { ok: false, error: saved.error };
+    return {
+      ok: true,
+      run: updatedRun,
+      stepRun: updatedStepRun,
+      effectivePermission,
+      allowedPaths: stepDef.options?.allowed_paths
+    };
+  }
+
+  /** Attach real CLI taskId, failure status, allowed_paths violations, or Muse pre-review note onto a step run. */
+  updateStepRunMeta(
+    runId: string,
+    stepId: string,
+    patch: {
+      taskId?: string;
+      status?: WorkflowStepRun['status'];
+      outputSummary?: string;
+      pathViolations?: string[];
+      musePreReview?: string;
+    }
+  ): WorkflowRunResult {
+    const idx = this.runs.findIndex((r) => r.id === runId);
+    if (idx < 0) return { ok: false, error: '未找到工作流运行实例' };
+    const run = this.runs[idx];
+    const stepRun = run.stepRuns[stepId];
+    if (!stepRun) return { ok: false, error: `步骤 "${stepId}" 不存在` };
+    const now = new Date().toISOString();
+    const updatedStep: WorkflowStepRun = {
+      ...stepRun,
+      ...(patch.taskId !== undefined ? { taskId: patch.taskId } : {}),
+      ...(patch.status !== undefined ? { status: patch.status } : {}),
+      ...(patch.outputSummary !== undefined ? { outputSummary: patch.outputSummary } : {}),
+      ...(patch.pathViolations !== undefined ? { pathViolations: patch.pathViolations } : {}),
+      ...(patch.musePreReview !== undefined ? { musePreReview: patch.musePreReview } : {})
+    };
+    const updatedRun: WorkflowRun = {
+      ...run,
+      stepRuns: { ...run.stepRuns, [stepId]: updatedStep },
+      updatedAt: now
+    };
+    const nextRuns = this.runs.map((r, i) => (i === idx ? updatedRun : r));
+    const saved = this.persistAtomic(this.entries, this.drafts, nextRuns);
+    if (!saved.ok) return { ok: false, error: saved.error };
+    return { ok: true, run: updatedRun };
+  }
+
+  /** Advance a running/waiting_review step along `next` or a chosen branch with parallel fan-in join, send_back & max_minutes/max_rounds guards. */
+  advanceRunStep(
+    runId: string,
+    stepId: string,
+    outcome: { outputSummary?: string; reviewNote?: string; branchLabel?: string }
+  ): WorkflowRunResult {
+    const idx = this.runs.findIndex((r) => r.id === runId);
+    if (idx < 0) return { ok: false, error: '未找到工作流运行实例' };
+    const run = this.runs[idx];
+    if (run.status === 'done' || run.status === 'dropped' || run.status === 'cancelled') {
+      return { ok: false, error: '工作流已结束' };
+    }
+    if (!run.activeStepIds.includes(stepId)) {
+      return { ok: false, error: `步骤 "${stepId}" 当前不在活跃状态` };
+    }
+    const stepDef = run.spec.steps.find((s) => s.id === stepId);
+    if (!stepDef) return { ok: false, error: `步骤 "${stepId}" 不存在` };
+
+    // Check max_minutes circuit breaker if declared
+    if (run.spec.limits?.max_minutes) {
+      const elapsedMin = (Date.now() - Date.parse(run.createdAt)) / 60_000;
+      if (Number.isFinite(elapsedMin) && elapsedMin > run.spec.limits.max_minutes) {
+        return {
+          ok: false,
+          error: `已触发全局时长熔断（max_minutes = ${run.spec.limits.max_minutes}）`
+        };
+      }
+    }
+
+    const maxRounds = run.spec.limits?.max_rounds ?? 50;
+    const defaultSendBackLimit = run.spec.limits?.send_back ?? 3;
+    const now = new Date().toISOString();
+
+    let nextTargets: string[] = [];
+    let endState: 'done' | 'dropped' | null = null;
+    let branchLimit: number | undefined;
+    let chosenLabel: string | undefined;
+
+    if (stepDef.branches && stepDef.branches.length > 0) {
+      if (!outcome.branchLabel) {
+        return { ok: false, error: '分支步骤必须明确指定 branchLabel，禁止默认选择' };
+      }
+      const branch = stepDef.branches.find((b) => b.label === outcome.branchLabel);
+      if (!branch) {
+        return { ok: false, error: `未找到分支 "${outcome.branchLabel}"` };
+      }
+      chosenLabel = branch.label;
+      branchLimit = branch.limit;
+      if (branch.end) {
+        endState = branch.end;
+      } else if (branch.to) {
+        const list = Array.isArray(branch.to) ? branch.to : [branch.to];
+        for (const t of list) {
+          if (t === 'done' || t === 'dropped') endState = t;
+          else nextTargets.push(t);
+        }
+      }
+    } else if (stepDef.next) {
+      const list = Array.isArray(stepDef.next) ? stepDef.next : [stepDef.next];
+      for (const t of list) {
+        if (t === 'done' || t === 'dropped') endState = t;
+        else nextTargets.push(t);
+      }
+    } else {
+      endState = 'done';
+    }
+
+    const stepOrder = new Map<string, number>();
+    run.spec.steps.forEach((s, i) => stepOrder.set(s.id, i));
+    const curOrder = stepOrder.get(stepId) ?? 0;
+
+    // Build forward-only adjacency & predecessor maps to handle unequal-length & nested parallel joins
+    const forwardPreds = new Map<string, string[]>();
+    const forwardOut = new Map<string, string[]>();
+    for (const s of run.spec.steps) {
+      const sOrd = stepOrder.get(s.id) ?? 0;
+      const targets: string[] = [];
+      if (s.next) targets.push(...(Array.isArray(s.next) ? s.next : [s.next]));
+      if (s.branches) {
+        for (const b of s.branches) {
+          if (b.to) targets.push(...(Array.isArray(b.to) ? b.to : [b.to]));
+        }
+      }
+      for (const t of targets) {
+        if (stepOrder.has(t) && (stepOrder.get(t) ?? 0) > sOrd) {
+          if (!forwardPreds.has(t)) forwardPreds.set(t, []);
+          if (!forwardPreds.get(t)!.includes(s.id)) forwardPreds.get(t)!.push(s.id);
+          if (!forwardOut.has(s.id)) forwardOut.set(s.id, []);
+          if (!forwardOut.get(s.id)!.includes(t)) forwardOut.get(s.id)!.push(t);
+        }
+      }
+    }
+
+    const canReachForward = (fromId: string, targetId: string): boolean => {
+      if (fromId === targetId) return true;
+      const visited = new Set<string>([fromId]);
+      const queue: string[] = [fromId];
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        for (const nxt of forwardOut.get(cur) || []) {
+          if (nxt === targetId) return true;
+          if (!visited.has(nxt)) {
+            visited.add(nxt);
+            queue.push(nxt);
+          }
+        }
+      }
+      return false;
+    };
+
+    const nextSendBackCounts = { ...run.sendBackCounts };
+    for (const target of nextTargets) {
+      const targetOrder = stepOrder.get(target) ?? curOrder + 1;
+      if (targetOrder <= curOrder) {
+        const edgeKey = `${stepId}:${chosenLabel || 'next'}->${target}`;
+        const count = (nextSendBackCounts[edgeKey] || 0) + 1;
+        const limit = branchLimit ?? defaultSendBackLimit;
+        if (count > limit) {
+          return {
+            ok: false,
+            error: `已触发退回熔断上限（${stepId} → ${target} 最多退回 ${limit} 次），请老板人工介入或调整方案`
+          };
+        }
+        nextSendBackCounts[edgeKey] = count;
+      }
+    }
+
+    const nextStepRuns: Record<string, WorkflowStepRun> = {
+      ...run.stepRuns,
+      [stepId]: {
+        ...run.stepRuns[stepId],
+        status: 'done',
+        outputSummary: outcome.outputSummary?.trim() || run.stepRuns[stepId]?.outputSummary,
+        reviewNote: outcome.reviewNote?.trim() || run.stepRuns[stepId]?.reviewNote,
+        branchTaken: chosenLabel,
+        finishedAt: now
+      }
+    };
+
+    const remainingActive = run.activeStepIds.filter((id) => id !== stepId);
+    const nextJoinArrivals: Record<string, string[]> = { ...(run.joinArrivals || {}) };
+    let activatedAny = false;
+
+    for (const target of nextTargets) {
+      const targetDef = run.spec.steps.find((s) => s.id === target);
+      if (!targetDef) continue;
+      const targetOrder = stepOrder.get(target) ?? curOrder + 1;
+      const isSendBack = targetOrder <= curOrder;
+
+      if (!isSendBack) {
+        const preds = forwardPreds.get(target) || [];
+        if (preds.length > 1) {
+          const arrived = new Set([...(nextJoinArrivals[target] || []), stepId]);
+          nextJoinArrivals[target] = Array.from(arrived);
+          // Transitive check: wait if ANY other currently active step can still reach `target` along forward edges
+          // (handles unequal-length branches like A->B->E vs A->C->D->E and nested parallel splits)
+          const hasUpstreamActive = remainingActive.some(
+            (activeId) => activeId !== target && canReachForward(activeId, target)
+          );
+          if (hasUpstreamActive) {
+            continue;
+          }
+          delete nextJoinArrivals[target];
+        }
+      } else {
+        delete nextJoinArrivals[target];
+      }
+
+      if (!remainingActive.includes(target)) remainingActive.push(target);
+      const prevRun = nextStepRuns[target];
+      const ceiling = resolveStepPermissionCeiling(targetDef, run.requestedPermission);
+      nextStepRuns[target] = {
+        stepId: target,
+        name: targetDef.name,
+        mode: targetDef.mode,
+        status: targetDef.mode === 'review' || targetDef.mode === 'input' ? 'waiting_review' : 'running',
+        round: (prevRun?.round || 0) + 1,
+        binding: run.stepBindings[target],
+        effectivePermission: run.stepBindings[target]?.permission || ceiling,
+        reviewNote: outcome.reviewNote?.trim(),
+        startedAt: now
+      };
+      activatedAny = true;
+    }
+
+    // Re-evaluate any previously parked join nodes whose remaining upstream branches just exited (e.g. via conditional branch to done)
+    for (const joinId of Object.keys(nextJoinArrivals)) {
+      if (remainingActive.includes(joinId)) continue;
+      const stillBlocked = remainingActive.some(
+        (activeId) => activeId !== joinId && canReachForward(activeId, joinId)
+      );
+      if (!stillBlocked) {
+        const joinDef = run.spec.steps.find((s) => s.id === joinId);
+        delete nextJoinArrivals[joinId];
+        if (joinDef) {
+          remainingActive.push(joinId);
+          const prevRun = nextStepRuns[joinId];
+          const ceiling = resolveStepPermissionCeiling(joinDef, run.requestedPermission);
+          nextStepRuns[joinId] = {
+            stepId: joinId,
+            name: joinDef.name,
+            mode: joinDef.mode,
+            status: joinDef.mode === 'review' || joinDef.mode === 'input' ? 'waiting_review' : 'running',
+            round: (prevRun?.round || 0) + 1,
+            binding: run.stepBindings[joinId],
+            effectivePermission: run.stepBindings[joinId]?.permission || ceiling,
+            startedAt: now
+          };
+          activatedAny = true;
+        }
+      }
+    }
+
+    const nextTotalRounds = run.totalRounds + (activatedAny ? 1 : 0);
+    if (nextTotalRounds > maxRounds) {
+      return { ok: false, error: `已触发全局最大轮次熔断（max_rounds = ${maxRounds}）` };
+    }
+
+    let nextStatus: WorkflowRun['status'] = run.status;
+    if (endState === 'dropped') {
+      nextStatus = 'dropped';
+      remainingActive.length = 0;
+    } else if (endState === 'done' && remainingActive.length === 0) {
+      nextStatus = 'done';
+    } else if (remainingActive.length === 0) {
+      nextStatus = 'done';
+    } else if (remainingActive.some((id) => nextStepRuns[id]?.status === 'waiting_review')) {
+      nextStatus = 'waiting_review';
+    } else {
+      nextStatus = 'running';
+    }
+
+    const updated: WorkflowRun = {
+      ...run,
+      stepRuns: nextStepRuns,
+      activeStepIds: remainingActive,
+      joinArrivals: nextJoinArrivals,
+      sendBackCounts: nextSendBackCounts,
+      totalRounds: nextTotalRounds,
+      status: nextStatus,
+      updatedAt: now
+    };
+
+    const nextRuns = this.runs.map((r, i) => (i === idx ? updated : r));
+    const saved = this.persistAtomic(this.entries, this.drafts, nextRuns);
+    if (!saved.ok) return { ok: false, error: saved.error };
+    return { ok: true, run: updated };
+  }
+
+  cancelRun(runId: string): WorkflowRunResult {
+    const idx = this.runs.findIndex((r) => r.id === runId);
+    if (idx < 0) return { ok: false, error: '未找到工作流运行实例' };
+    const existing = this.runs[idx];
+    if (existing.status === 'done' || existing.status === 'dropped' || existing.status === 'cancelled') {
+      return { ok: false, error: `工作流已处于终态 (${existing.status})，无法取消` };
+    }
+    const cancelledTaskIds = existing.activeStepIds
+      .map((sid) => existing.stepRuns[sid]?.taskId)
+      .filter((tid): tid is string => Boolean(tid));
+    const updated: WorkflowRun = {
+      ...existing,
+      activeStepIds: [],
+      status: 'cancelled',
+      updatedAt: new Date().toISOString()
+    };
+    const nextRuns = this.runs.map((r, i) => (i === idx ? updated : r));
+    const saved = this.persistAtomic(this.entries, this.drafts, nextRuns);
+    if (!saved.ok) return { ok: false, error: saved.error };
+    return { ok: true, run: updated, cancelledTaskIds };
+  }
+
+  listRuns(projectGroupId?: string): WorkflowRun[] {
+    if (!projectGroupId) return [...this.runs];
+    return this.runs.filter((r) => r.projectGroupId === projectGroupId);
   }
 
   deleteDraft(draftId: string): { ok: boolean; error?: string } {
     const nextDrafts = this.drafts.filter((d) => d.id !== draftId);
     if (nextDrafts.length === this.drafts.length) return { ok: false };
-    const saved = this.persistAtomic(this.entries, nextDrafts);
+    const saved = this.persistAtomic(this.entries, nextDrafts, this.runs);
     return saved.ok ? { ok: true } : { ok: false, error: saved.error };
   }
 

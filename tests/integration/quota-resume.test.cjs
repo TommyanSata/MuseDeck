@@ -16,6 +16,7 @@ test('Group chat quota exhaustion -> @Muse总管 schedule -> duplicate guard -> 
   let org;
   try {
     store.update((s) => {
+      s.settings.projectRoot = tmpDir;
       s.cliConfigs.antigravity = {
         ...(s.cliConfigs.antigravity || {}),
         enabled: true,
