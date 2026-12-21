@@ -1232,8 +1232,128 @@ export const App: React.FC = () => {
             : 'relative flex shrink-0 flex-col'
         }
       >
+        {/* Top-Left Muse Living Card (always anchored at top-left, collapsible via settings or narrow width) */}
+        <div className="px-2.5 pt-2 pb-1.5">
+          {showExpandedMuseAvatar ? (
+            <div
+              onClick={() => switchTab('muse')}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') switchTab('muse');
+              }}
+              className={`group relative flex w-full cursor-pointer items-center gap-3 overflow-hidden rounded-2xl border px-3 py-2.5 transition-all duration-150 ${
+                activeTab === 'muse'
+                  ? 'border-[var(--accent)]/40 bg-[var(--bg-floating)] shadow-sm'
+                  : 'border-[var(--border-default)] bg-[var(--bg-floating)] hover:border-[var(--border-strong)]'
+              }`}
+              title="点击进入 Muse 总管对话"
+            >
+              <div className="relative h-11 w-11 shrink-0">
+                <div
+                  className={`flex h-full w-full items-center justify-center overflow-hidden rounded-full border-2 bg-[var(--bg-subtle)] shadow-sm transition-all ${
+                    museLive.hasPendingPermission
+                      ? 'border-amber-400 ring-2 ring-amber-400/20'
+                      : museLive.isBusy
+                        ? 'border-emerald-400 ring-2 ring-emerald-400/20 animate-pulse'
+                        : 'border-[var(--border-default)]'
+                  }`}
+                >
+                  {(museLive.avatarUrl || state.muse.avatarUrl) ? (
+                    (museLive.avatarKind || state.muse.avatarKind) === 'video' ? (
+                      <video
+                        key={museLive.avatarUrl || state.muse.avatarUrl}
+                        src={museLive.avatarUrl || state.muse.avatarUrl}
+                        autoPlay
+                        loop
+                        muted
+                        playsInline
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <img
+                        src={museLive.avatarUrl || state.muse.avatarUrl}
+                        alt="Muse"
+                        className="h-full w-full object-cover"
+                      />
+                    )
+                  ) : (
+                    <Sparkles className="h-5 w-5 text-[var(--accent)]" />
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => void handleRefreshMuseAvatar(e)}
+                  disabled={refreshingAvatar}
+                  className="absolute -right-1 -bottom-1 flex h-5 w-5 items-center justify-center rounded-full border border-[var(--border-default)] bg-[var(--bg-floating)] text-[var(--muted)] opacity-0 shadow-xs transition-opacity hover:text-[var(--ink)] group-hover:opacity-100"
+                  title="重新从已登录 Muse 页面读取形象"
+                >
+                  <RefreshCw className={`h-2.5 w-2.5 ${refreshingAvatar ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="truncate text-[13px] font-semibold text-[var(--text-primary)]">Muse 总管</span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void window.fmc.openPopoutWindow({ kind: 'muse', title: 'Muse 总管 — MuseDeck' });
+                    }}
+                    className="rounded-md p-1 text-[var(--muted)] opacity-0 transition-opacity hover:bg-[var(--bg-subtle)] hover:text-[var(--ink)] group-hover:opacity-100"
+                    title="独立窗口打开 Muse 总管"
+                  >
+                    <ExternalLink className="h-3 w-3" />
+                  </button>
+                </div>
+                <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                  <span
+                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                      museLive.hasPendingPermission
+                        ? 'animate-pulse bg-amber-500'
+                        : museLive.isBusy
+                          ? 'animate-pulse bg-emerald-500'
+                          : tunnelStatus.state === 'running'
+                            ? 'bg-emerald-500'
+                            : 'bg-[var(--text-muted)]'
+                    }`}
+                  />
+                  <span className="truncate">
+                    {museLive.statusText || (tunnelStatus.state === 'running' ? '在线值守' : '点击对话')}
+                  </span>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => switchTab('muse')}
+              className={`flex h-9 w-full items-center justify-between gap-2 rounded-xl border px-2.5 text-[12.5px] transition-all ${
+                activeTab === 'muse'
+                  ? 'border-[var(--accent)]/40 bg-[var(--bg-floating)] font-semibold text-[var(--text-primary)]'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-floating)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
+              }`}
+              title="点击进入 Muse 总管对话"
+            >
+              <span className="flex min-w-0 items-center gap-2">
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                <span className="truncate">Muse 总管</span>
+              </span>
+              <span
+                className={`h-2 w-2 shrink-0 rounded-full ${
+                  museLive.isBusy
+                    ? 'animate-pulse bg-emerald-500'
+                    : tunnelStatus.state === 'running'
+                      ? 'bg-emerald-500'
+                      : 'bg-[var(--border-strong)]'
+                }`}
+              />
+            </button>
+          )}
+        </div>
+
         {sidebarLayout === 'classic' && (
-          <div className="px-2.5 pt-1.5 pb-1 space-y-0.5">
+          <div className="px-2.5 pt-0.5 pb-1 space-y-0.5">
             <button
               type="button"
               className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-[13px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] aria-pressed:bg-[var(--tint)] aria-pressed:text-[var(--accent)]"
@@ -1536,8 +1656,9 @@ export const App: React.FC = () => {
           })()}
         </div>
 
-        {/* Bottom-Left Muse Living Anchor (Kettu-style footer placement) + Compact Utility Bar */}
-        <div className="space-y-2 border-t border-[var(--border-subtle)] bg-[var(--bg-desk)] p-2.5">
+        {/* Bottom Compact Utility Bar (only rendered when needed: alerts, keep-awake, or classic icon bar) */}
+        {(sidebarLayout === 'classic' || systemHealth?.warningText || systemHealth?.keepAwakeActive) && (
+        <div className="space-y-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-desk)] px-2.5 py-2">
           {systemHealth?.warningText && (
             <div
               className="rounded-xl border border-[var(--warn-border)] bg-[var(--warn-bg)] px-2.5 py-1.5 text-[10.5px] font-medium text-[var(--warn-ink)]"
@@ -1547,127 +1668,21 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          {/* Muse Living Card anchored at bottom-left */}
-          {showExpandedMuseAvatar ? (
-            <div
-              onClick={() => switchTab('muse')}
-              role="button"
-              tabIndex={0}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') switchTab('muse');
-              }}
-              className={`group relative flex w-full cursor-pointer items-center gap-3 overflow-hidden rounded-2xl border px-3 py-2.5 transition-all duration-150 ${
-                activeTab === 'muse'
-                  ? 'border-[var(--accent)]/40 bg-[var(--bg-floating)] shadow-sm'
-                  : 'border-[var(--border-default)] bg-[var(--bg-floating)] hover:border-[var(--border-strong)]'
-              }`}
-              title="点击进入 Muse 总管对话"
-            >
-              <div className="relative h-11 w-11 shrink-0">
-                <div
-                  className={`flex h-full w-full items-center justify-center overflow-hidden rounded-full border-2 bg-[var(--bg-subtle)] shadow-sm transition-all ${
-                    museLive.hasPendingPermission
-                      ? 'border-amber-400 ring-2 ring-amber-400/20'
-                      : museLive.isBusy
-                        ? 'border-emerald-400 ring-2 ring-emerald-400/20 animate-pulse'
-                        : 'border-[var(--border-default)]'
-                  }`}
-                >
-                  {(museLive.avatarUrl || state.muse.avatarUrl) ? (
-                    (museLive.avatarKind || state.muse.avatarKind) === 'video' ? (
-                      <video
-                        key={museLive.avatarUrl || state.muse.avatarUrl}
-                        src={museLive.avatarUrl || state.muse.avatarUrl}
-                        autoPlay
-                        loop
-                        muted
-                        playsInline
-                        className="h-full w-full object-cover"
-                      />
-                    ) : (
-                      <img
-                        src={museLive.avatarUrl || state.muse.avatarUrl}
-                        alt="Muse"
-                        className="h-full w-full object-cover"
-                      />
-                    )
-                  ) : (
-                    <Sparkles className="h-5 w-5 text-[var(--accent)]" />
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={(e) => void handleRefreshMuseAvatar(e)}
-                  disabled={refreshingAvatar}
-                  className="absolute -right-1 -bottom-1 flex h-5 w-5 items-center justify-center rounded-full border border-[var(--border-default)] bg-[var(--bg-floating)] text-[var(--muted)] opacity-0 shadow-xs transition-opacity hover:text-[var(--ink)] group-hover:opacity-100"
-                  title="重新从已登录 Muse 页面读取形象"
-                >
-                  <RefreshCw className={`h-2.5 w-2.5 ${refreshingAvatar ? 'animate-spin' : ''}`} />
-                </button>
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-1">
-                  <span className="truncate text-[13px] font-semibold text-[var(--text-primary)]">Muse 总管</span>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void window.fmc.openPopoutWindow({ kind: 'muse', title: 'Muse 总管 — MuseDeck' });
-                    }}
-                    className="rounded-md p-1 text-[var(--muted)] opacity-0 transition-opacity hover:bg-[var(--bg-subtle)] hover:text-[var(--ink)] group-hover:opacity-100"
-                    title="独立窗口打开 Muse 总管"
-                  >
-                    <ExternalLink className="h-3 w-3" />
-                  </button>
-                </div>
-                <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
-                  <span
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                      museLive.hasPendingPermission
-                        ? 'animate-pulse bg-amber-500'
-                        : museLive.isBusy
-                          ? 'animate-pulse bg-emerald-500'
-                          : tunnelStatus.state === 'running'
-                            ? 'bg-emerald-500'
-                            : 'bg-[var(--text-muted)]'
-                    }`}
-                  />
-                  <span className="truncate">
-                    {museLive.statusText || (tunnelStatus.state === 'running' ? '在线值守' : '点击对话')}
-                  </span>
-                </div>
-              </div>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => switchTab('muse')}
-              className={`flex h-9 w-full items-center justify-between gap-2 rounded-xl border px-2.5 text-[12.5px] transition-all ${
-                activeTab === 'muse'
-                  ? 'border-[var(--accent)]/40 bg-[var(--bg-floating)] font-semibold text-[var(--text-primary)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--bg-floating)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
-              }`}
-              title="点击进入 Muse 总管对话"
-            >
-              <span className="flex min-w-0 items-center gap-2">
-                <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-                <span className="truncate">Muse 总管</span>
-              </span>
+          {sidebarLayout === 'activity' && systemHealth?.keepAwakeActive && (
+            <div className="flex items-center justify-between px-0.5 text-[10.5px] text-[var(--text-muted)]">
               <span
-                className={`h-2 w-2 shrink-0 rounded-full ${
-                  museLive.isBusy
-                    ? 'animate-pulse bg-emerald-500'
-                    : tunnelStatus.state === 'running'
-                      ? 'bg-emerald-500'
-                      : 'bg-[var(--border-strong)]'
-                }`}
-              />
-            </button>
+                className="inline-flex shrink-0 items-center gap-1 rounded-md bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300"
+                title={systemHealth.keepAwakeReason}
+              >
+                <ShieldCheck className="h-3 w-3" />
+                防休眠值守中
+              </span>
+            </div>
           )}
 
           {/* Classic mode: ultra-compact single-row utility icon footer (Activity Bar already has these on the far-left rail!) */}
           {sidebarLayout === 'classic' && (
-            <div className="flex items-center justify-between gap-1 px-0.5 pt-0.5">
+            <div className="flex items-center justify-between gap-1 px-0.5">
               <div className="flex items-center gap-0.5">
                 <button
                   type="button"
@@ -1732,6 +1747,7 @@ export const App: React.FC = () => {
             </div>
           )}
         </div>
+        )}
 
         {/* Left Sidebar Drag-Resize Handle */}
         <div
