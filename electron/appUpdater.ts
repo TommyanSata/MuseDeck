@@ -31,6 +31,14 @@ export interface WhatsNewInfo {
 }
 
 export const BUILTIN_RELEASE_HIGHLIGHTS: Record<string, { title: string; highlights: string[] }> = {
+  '1.6.0': {
+    title: 'Kettu 级工作台视觉与交互全面革新 · 成员即步骤工作流市场与 SVG 流程图审批引擎 · 手机端决策与监督体验升级',
+    highlights: [
+      '全新暖纸面 / 暗幕原子换肤与工作台壳层：统一桌面端与手机端设计令牌（tokens.css），支持双栏（Activity Bar）与经典侧栏自由切换、老板总览收件箱（1.2s 撤销与稍后提醒）、720px 编排式阅读流、折叠思考步骤、建议回复芯片与隐藏窗口托盘恢复防错位保护',
+      '工作流市场与「成员即步骤」可视化引擎：兼容 Kettu format:2 YAML 解析/校验/导入导出（内置 SSRF 防护与 6 套精选多员工模板），支持 Muse AI 智能规划工作流、交互式 SVG 流程图审批卡（节点绑定成员与只缩不放权限上限）、项目群「群聊 | 流程图」双视图切换、并行汇合（Join）与 allowed_paths 独立 worktree 守卫',
+      '手机端（/m PWA & Capacitor）全面对齐桌面质感：接入暖纸面与深色模式、原生触控与安全区适配、毛玻璃底部 5 Tab（项目群 / Muse / 总览 / 产出 / 我的），总览栏内置老板待拍板收件箱与工作流审批/进度监督（支持手势下滑 BottomSheet 查看 SVG 流程图），聊天输入框升级为抬升圆角卡片与建议回复芯片'
+    ]
+  },
   '1.5.1': {
     title: 'Muse 原生对话回复格式与交互卡片全面升级 · 双端统一 Markdown 表格/链接/多附件归组 · 原生单选多选同步与文字选项优化',
     highlights: [
