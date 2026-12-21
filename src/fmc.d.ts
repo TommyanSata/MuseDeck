@@ -965,6 +965,35 @@ export interface FmcApi {
     error?: string;
   }>;
 
+  // Multi-Host Peer Interconnection
+  peersList: () => Promise<import('../electron/peerHostManager').PeerHostPublicView[]>;
+  peersRefresh: () => Promise<import('../electron/peerHostManager').PeerHostPublicView[]>;
+  peersGetLocalInvite: () => Promise<{
+    inviteCode: string;
+    payload: import('../electron/peerHostManager').PeerInvitePayload;
+  }>;
+  peersAdd: (input: {
+    inviteCode?: string;
+    name?: string;
+    lanUrl?: string;
+    publicUrl?: string;
+    token?: string;
+  }) => Promise<{
+    ok: boolean;
+    host?: import('../electron/peerHostManager').PeerHostPublicView;
+    error?: string;
+  }>;
+  peersRemove: (hostId: string) => Promise<{ ok: boolean }>;
+  peersDispatch: (input: {
+    hostId: string;
+    agentId: string;
+    prompt: string;
+    projectId?: string;
+    groupId?: string;
+    model?: string;
+    permissionLevel?: 'ask_review' | 'default' | 'auto' | 'turbo';
+  }) => Promise<import('../electron/peerHostManager').PeerRemoteDispatchResult>;
+
   onEvent: (channel: string, cb: (payload: unknown) => void) => () => void;
 }
 

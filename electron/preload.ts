@@ -466,6 +466,28 @@ contextBridge.exposeInMainWorld('fmc', {
   workflowMarketRequestMusePreReview: (runId: string, stepId: string) =>
     ipcRenderer.invoke('workflowMarket:requestMusePreReview', runId, stepId),
 
+  // Multi-Host Peer Interconnection (全部电脑 / 本机 / 远程主机)
+  peersList: () => ipcRenderer.invoke('peers:list'),
+  peersRefresh: () => ipcRenderer.invoke('peers:refresh'),
+  peersGetLocalInvite: () => ipcRenderer.invoke('peers:getLocalInvite'),
+  peersAdd: (input: {
+    inviteCode?: string;
+    name?: string;
+    lanUrl?: string;
+    publicUrl?: string;
+    token?: string;
+  }) => ipcRenderer.invoke('peers:add', input),
+  peersRemove: (hostId: string) => ipcRenderer.invoke('peers:remove', hostId),
+  peersDispatch: (input: {
+    hostId: string;
+    agentId: string;
+    prompt: string;
+    projectId?: string;
+    groupId?: string;
+    model?: string;
+    permissionLevel?: 'ask_review' | 'default' | 'auto' | 'turbo';
+  }) => ipcRenderer.invoke('peers:dispatch', input),
+
   // Event subscriptions from Main Process
   onEvent: (channel: string, cb: (payload: unknown) => void) => {
     const listener = (_ev: Electron.IpcRendererEvent, payload: unknown) => cb(payload);

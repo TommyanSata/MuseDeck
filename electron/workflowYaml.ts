@@ -266,6 +266,8 @@ export interface WorkflowStepBinding {
   memberName?: string;
   cliId?: string;
   model?: string;
+  hostId?: string;
+  hostName?: string;
   permission?: WorkflowStepPermissionCap;
   promptOverride?: string;
 }

@@ -1,14 +1,16 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BookmarkPlus,
   CheckCircle2,
   Play,
   RefreshCw,
+  Server,
   Shield,
   Users,
   X
 } from 'lucide-react';
+import type { PeerHostPublicView } from '../../electron/peerHostManager';
 import {
   resolveStepPermissionCeiling,
   WORKFLOW_PERMISSION_CAPS,
@@ -50,6 +52,13 @@ export const WorkflowApprovalCard: React.FC<WorkflowApprovalCardProps> = ({
   const [busy, setBusy] = useState(false);
   const [savedTip, setSavedTip] = useState<string | null>(null);
   const [actionErr, setActionErr] = useState<string | null>(null);
+  const [peers, setPeers] = useState<PeerHostPublicView[]>([]);
+
+  useEffect(() => {
+    void window.fmc?.peersList?.().then((list) => {
+      if (Array.isArray(list)) setPeers(list);
+    }).catch(() => {});
+  }, []);
 
   const selectedStep = useMemo(
     () => draft.spec.steps.find((s) => s.id === selectedStepId) || draft.spec.steps[0],
@@ -202,6 +211,42 @@ export const WorkflowApprovalCard: React.FC<WorkflowApprovalCardProps> = ({
                   ))}
                 </select>
               </label>
+
+              {peers.length > 0 && (
+                <label
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-floating)] px-2 py-1 text-[11.5px]"
+                  title="指定该步骤在哪台电脑上执行（支持跨机工作流路由）"
+                >
+                  <Server className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                  <select
+                    value={currentBinding.hostId || 'local'}
+                    onChange={(e) => {
+                      const hostId = e.target.value;
+                      if (hostId === 'local') {
+                        void updateStepBinding(selectedStep.id, { hostId: undefined, hostName: undefined });
+                        return;
+                      }
+                      const found = peers.find((p) => p.id === hostId);
+                      const firstCli = found?.summary?.clis?.[0];
+                      void updateStepBinding(selectedStep.id, {
+                        hostId,
+                        hostName: found?.name || hostId,
+                        cliId: firstCli?.id || currentBinding.cliId || 'codex',
+                        model: firstCli?.defaultModel || currentBinding.model
+                      });
+                    }}
+                    className="bg-transparent text-[11.5px] text-[var(--text-primary)] outline-none"
+                  >
+                    <option value="local">本机执行</option>
+                    {peers.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.online ? '🟢 ' : '⚪ '}
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
 
               {selectedStep.mode !== 'input' && (
                 <label

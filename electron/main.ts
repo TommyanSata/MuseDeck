@@ -8,6 +8,8 @@ import {
 import { TieredMemoryStore } from './tieredMemory';
 import { DecisionCardStore } from './decisionCards';
 import { WorkflowMarketManager } from './workflowMarket';
+import os from 'node:os';
+import { PeerHostManager } from './peerHostManager';
 import {
   extractYamlFromAiReply,
   getBuiltinWorkflowTemplates,
@@ -151,6 +153,15 @@ function initWorkflowMarket(): WorkflowMarketManager {
   if (workflowMarket) return workflowMarket;
   workflowMarket = new WorkflowMarketManager(app.getPath('userData'));
   return workflowMarket;
+}
+
+let peerHosts: PeerHostManager | null = null;
+function initPeerHosts(): PeerHostManager {
+  if (peerHosts) return peerHosts;
+  peerHosts = new PeerHostManager(app.getPath('userData'), (list) => {
+    broadcast('peers:updated', list);
+  });
+  return peerHosts;
 }
 let museRoundRobinTimer: NodeJS.Timeout | null = null;
 let checkpoints: CheckpointManager;
@@ -6776,9 +6787,46 @@ async function readMuseMessagesInternal(
         return 'auto';
       };
 
-      // If bound to a concrete local CLI member, dispatch directly through CliRunner with hard permissionOverride + worktree isolation for allowedPaths
+      // If bound to a remote peer host, dispatch cross-machine via PeerHostManager!
       const stateSnap = store.getState();
       const group = (stateSnap.orgGroups || []).find((g) => g.id === run.projectGroupId);
+      if (binding?.hostId && binding.hostId !== 'local') {
+        const permOverride = mapCapToPermLevel(marked.effectivePermission);
+        const remoteAgentId = binding.cliId || 'codex';
+        const remoteRes = await initPeerHosts().dispatchRemote({
+          hostId: binding.hostId,
+          agentId: remoteAgentId,
+          model: binding.model,
+          prompt: structuredHeader,
+          permissionLevel: permOverride
+        });
+        if (!remoteRes.ok) {
+          return {
+            ok: false,
+            error: `跨机派发至「${binding.hostName || binding.hostId}」失败：${remoteRes.error || '目标主机离线'}`
+          };
+        }
+        if (remoteRes.taskId) {
+          market.updateStepRunMeta(run.id, stepDef.id, { taskId: `remote:${binding.hostId}:${remoteRes.taskId}` });
+        }
+        store.addMessage({
+          projectId: group?.projectId || 'proj-default',
+          source: 'user',
+          role: 'directive',
+          status: 'done',
+          content: `🌐 已按工作流【${run.name}】跨机派发步骤「${stepDef.name}」至远程主机「${remoteRes.hostName || binding.hostName || binding.hostId}」(${remoteAgentId}，权限上限：${marked.effectivePermission})`
+        });
+        broadcast('state:changed', store.getState());
+        broadcast('workflowRuns:changed', market.listRuns());
+        return {
+          ok: true,
+          run: market.listRuns(run.projectGroupId).find((r) => r.id === run.id) || marked.run,
+          taskId: remoteRes.taskId,
+          state: store.getState()
+        };
+      }
+
+      // If bound to a concrete local CLI member, dispatch directly through CliRunner with hard permissionOverride + worktree isolation for allowedPaths
       const wantsLocalMember = Boolean(binding?.memberId && binding.memberId !== '__muse__');
       const boundMember = wantsLocalMember
         ? (stateSnap.orgMembers || []).find((m) => m.id === binding!.memberId && m.kind === 'cli')
@@ -6839,6 +6887,64 @@ async function readMuseMessagesInternal(
   );
   ipcMain.handle('workflowMarket:listRuns', (_ev, projectGroupId?: unknown) => {
     return initWorkflowMarket().listRuns(typeof projectGroupId === 'string' ? projectGroupId : undefined);
+  });
+
+  // Multi-Host Peer Interconnection IPCs
+  ipcMain.handle('peers:list', () => initPeerHosts().list());
+  ipcMain.handle('peers:refresh', () => initPeerHosts().refreshAll());
+  ipcMain.handle('peers:getLocalInvite', () => {
+    const st = store.getState();
+    const port = st.controlApi.port || 38472;
+    const nets = os.networkInterfaces();
+    let lanIp = '';
+    for (const iface of Object.values(nets)) {
+      for (const addr of iface || []) {
+        if (addr.family === 'IPv4' && !addr.internal && !addr.address.startsWith('169.254.')) {
+          lanIp = addr.address;
+          break;
+        }
+      }
+      if (lanIp) break;
+    }
+    const lanUrl = lanIp ? `http://${lanIp}:${port}` : `http://127.0.0.1:${port}`;
+    const publicUrl = tunnel?.getStatus().url || st.controlApi.tunnelUrl || undefined;
+    return initPeerHosts().createLocalInvite({
+      name: os.hostname() || '本机',
+      lanUrl,
+      publicUrl,
+      token: st.controlApi.token
+    });
+  });
+  ipcMain.handle('peers:add', (_ev, input: unknown) => {
+    const raw = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+    return initPeerHosts().addHost({
+      inviteCode: typeof raw.inviteCode === 'string' ? raw.inviteCode : undefined,
+      name: typeof raw.name === 'string' ? raw.name : undefined,
+      lanUrl: typeof raw.lanUrl === 'string' ? raw.lanUrl : undefined,
+      publicUrl: typeof raw.publicUrl === 'string' ? raw.publicUrl : undefined,
+      token: typeof raw.token === 'string' ? raw.token : undefined
+    });
+  });
+  ipcMain.handle('peers:remove', (_ev, hostId: unknown) => {
+    if (typeof hostId !== 'string' || !hostId.trim()) return { ok: false };
+    return initPeerHosts().removeHost(hostId.trim());
+  });
+  ipcMain.handle('peers:dispatch', (_ev, input: unknown) => {
+    const raw = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>;
+    if (typeof raw.hostId !== 'string' || typeof raw.agentId !== 'string' || typeof raw.prompt !== 'string') {
+      return { ok: false, error: '跨机派单参数无效' };
+    }
+    return initPeerHosts().dispatchRemote({
+      hostId: raw.hostId.trim(),
+      agentId: raw.agentId.trim(),
+      prompt: raw.prompt.trim(),
+      projectId: typeof raw.projectId === 'string' ? raw.projectId : undefined,
+      groupId: typeof raw.groupId === 'string' ? raw.groupId : undefined,
+      model: typeof raw.model === 'string' ? raw.model : undefined,
+      permissionLevel: typeof raw.permissionLevel === 'string'
+        ? (raw.permissionLevel as 'ask_review' | 'default' | 'auto' | 'turbo')
+        : undefined
+    });
   });
   ipcMain.handle('workflowMarket:advanceRunStep', (_ev, runId: unknown, stepId: unknown, outcome: unknown) => {
     if (typeof runId !== 'string' || typeof stepId !== 'string') {
@@ -7951,6 +8057,7 @@ app.whenReady().then(async () => {
 
   initMuseThreadManager();
   await controlServer.start();
+  initPeerHosts().startPolling();
   registerIpcHandlers();
   createMainWindow();
 

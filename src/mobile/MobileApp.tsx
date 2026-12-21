@@ -65,6 +65,7 @@ import { QuotaMeterPills } from '../components/QuotaMeterPills';
 import { MobileOrgExternalActions, MobileOrgView } from './MobileOrgView';
 import { MobileQrScannerModal } from './MobileQrScannerModal';
 import { MobileRosterCard } from './MobileRosterCard';
+import { MobileBottomSheet } from './MobileBottomSheet';
 import { MobileInboxPanel } from './MobileInboxPanel';
 import { MobileWorkflowMarketView } from './MobileWorkflowMarketView';
 import { NextSteps, splitNext } from '../components/ui/NextSteps';
@@ -214,6 +215,17 @@ export const MobileApp: React.FC = () => {
   });
   const [serverInput, setServerInput] = useState<string>(() => localStorage.getItem(STORAGE_SERVER_BASE_KEY) || '');
   const [token, setToken] = useState<string>(() => localStorage.getItem(STORAGE_TOKEN_KEY) || '');
+  const [showHostSwitcher, setShowHostSwitcher] = useState(false);
+  const [savedHosts, setSavedHosts] = useState<
+    Array<{ id: string; name: string; serverBase: string; token: string; lastUsedAt: string }>
+  >(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem('musedeck:mobile:hosts:v1') || '[]');
+      return Array.isArray(raw) ? raw : [];
+    } catch {
+      return [];
+    }
+  });
   const [deviceName, setDeviceName] = useState<string>(
     () => localStorage.getItem(STORAGE_DEVICE_KEY) || ''
   );
@@ -238,6 +250,14 @@ export const MobileApp: React.FC = () => {
   const [proposingGroup, setProposingGroup] = useState(false);
   const [docsSubTab, setDocsSubTab] = useState<'spaces' | 'md' | 'podcasts' | 'questions'>('md');
   const [inboxCount, setInboxCount] = useState(0);
+  const [seenOutputIds, setSeenOutputIds] = useState<string[]>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem('musedeck:mobile:seenOutputs:v1') || '[]');
+      return Array.isArray(raw) ? raw : [];
+    } catch {
+      return [];
+    }
+  });
   const [capturingPodcast, setCapturingPodcast] = useState(false);
   const [connState, setConnState] = useState<'connecting' | 'online' | 'reconnecting'>('connecting');
   const [syncing, setSyncing] = useState(false);
@@ -252,6 +272,51 @@ export const MobileApp: React.FC = () => {
     }
     return emptyBootstrap();
   });
+
+  // Persist current connected desktop host into multi-host switcher list
+  useEffect(() => {
+    if (!token) return;
+    const hostLabel = data.endpoints?.desktopHost || (serverBase ? serverBase.replace(/^https?:\/\//, '') : '当前电脑');
+    const normBase = serverBase || '';
+    const hostId = `${normBase || window.location.origin}::${token.slice(0, 8)}`;
+    setSavedHosts((prev) => {
+      const idx = prev.findIndex((h) => h.id === hostId || (h.serverBase === normBase && h.token === token));
+      const entry = { id: hostId, name: hostLabel, serverBase: normBase, token, lastUsedAt: new Date().toISOString() };
+      const next = idx >= 0 ? prev.map((h, i) => (i === idx ? entry : h)) : [entry, ...prev].slice(0, 10);
+      try {
+        localStorage.setItem('musedeck:mobile:hosts:v1', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, [token, serverBase, data.endpoints?.desktopHost]);
+
+  const handleSwitchSavedHost = (host: { id: string; name: string; serverBase: string; token: string }) => {
+    setShowHostSwitcher(false);
+    localStorage.setItem(STORAGE_TOKEN_KEY, host.token);
+    if (host.serverBase) {
+      localStorage.setItem(STORAGE_SERVER_BASE_KEY, host.serverBase);
+    } else {
+      localStorage.removeItem(STORAGE_SERVER_BASE_KEY);
+    }
+    setServerBase(host.serverBase);
+    setToken(host.token);
+    setSelectedGroupId('');
+    showToast(`已切换至电脑：${host.name}`);
+  };
+
+  const handleRemoveSavedHost = (id: string) => {
+    setSavedHosts((prev) => {
+      const next = prev.filter((h) => h.id !== id);
+      try {
+        localStorage.setItem('musedeck:mobile:hosts:v1', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   let lastVisibleMuse = -2;
   const turn=useMemo(()=>prepareTurn(data.messages),[data.messages]);
@@ -1643,6 +1708,44 @@ export const MobileApp: React.FC = () => {
 
   const hideOuterChromeOnPhone = tab === 'groups' && orgInDetail;
   const filteredTasks=data.recentCliMessages.filter(m=>taskFilter==='全部'||m.status===(taskFilter==='运行中'?'running':'error'));
+  const allOutputIds = useMemo(() => {
+    const ids: string[] = [];
+    for (const d of data.mdDocs || []) ids.push(`md:${d.id}`);
+    for (const s of data.spaces || []) ids.push(`sp:${s.id}`);
+    for (const p of data.podcasts || []) ids.push(`pod:${p.id}`);
+    for (const q of data.openQuestions || []) {
+      if (q.status === 'open') ids.push(`q:${q.id}`);
+    }
+    return ids;
+  }, [data.mdDocs, data.spaces, data.podcasts, data.openQuestions]);
+
+  const unreadOutputCount = useMemo(() => {
+    const seen = new Set(seenOutputIds);
+    return allOutputIds.filter((id) => !seen.has(id)).length;
+  }, [allOutputIds, seenOutputIds]);
+
+  useEffect(() => {
+    if (tab !== 'docs' || allOutputIds.length === 0) return;
+    setSeenOutputIds((prev) => {
+      const set = new Set(prev);
+      let changed = false;
+      for (const id of allOutputIds) {
+        if (!set.has(id)) {
+          set.add(id);
+          changed = true;
+        }
+      }
+      if (!changed) return prev;
+      const next = Array.from(set).slice(-300);
+      try {
+        localStorage.setItem('musedeck:mobile:seenOutputs:v1', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, [tab, allOutputIds]);
+
   const tabHeaderTitle =
     tab === 'groups'
       ? `MuseDeck${busyOrgMembersCount > 0 ? ` (${busyOrgMembersCount})` : ''}`
@@ -1708,20 +1811,26 @@ export const MobileApp: React.FC = () => {
             <span className="truncate text-[16.5px] font-semibold tracking-tight text-[var(--text-primary)]">
               {tabHeaderTitle}
             </span>
-            <span
-              className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+            <button
+              type="button"
+              onClick={() => setShowHostSwitcher(true)}
+              className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium transition-opacity active:opacity-75 ${
                 connState === 'online'
                   ? 'bg-[var(--tint)] text-[var(--accent)]'
                   : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
               }`}
+              title="点击切换多台已配对电脑"
             >
               <span
                 className={`h-1.5 w-1.5 rounded-full ${
                   connState === 'online' ? 'bg-[var(--accent)]' : 'animate-pulse bg-amber-500'
                 }`}
               />
-              {connState === 'online' ? (isLanNow ? '局域网' : '公网') : '重连'}
-            </span>
+              <span className="max-w-[78px] truncate">
+                {data.endpoints?.desktopHost || (connState === 'online' ? (isLanNow ? '局域网' : '公网') : '重连')}
+              </span>
+              <ChevronDown className="h-3 w-3 opacity-75" />
+            </button>
           </div>
 
           <div className="flex items-center gap-1">
@@ -3474,7 +3583,7 @@ export const MobileApp: React.FC = () => {
               id: 'docs',
               label: '产出',
               icon: Layers,
-              badge: data.mdDocs.length + (data.podcasts || []).length + openQuestionsCount
+              badge: unreadOutputCount
             },
             { id: 'console', label: '我的', icon: User, badge: updateInfo?.hasUpdate ? 1 : 0 }
           ] as const
@@ -3509,6 +3618,72 @@ export const MobileApp: React.FC = () => {
           );
         })}
       </nav>
+
+      {/* ================= MULTI-HOST SWITCHER BOTTOM SHEET ================= */}
+      <MobileBottomSheet
+        open={showHostSwitcher}
+        title="切换监管的电脑"
+        subtitle="一部手机可同时绑定家里、公司或实验室的多台电脑"
+        onClose={() => setShowHostSwitcher(false)}
+        footer={
+          <button
+            type="button"
+            onClick={() => {
+              setShowHostSwitcher(false);
+              setShowQrScanner(true);
+            }}
+            className="md-touch-btn flex w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--accent)] py-2.5 text-[13.5px] font-semibold text-white"
+          >
+            <QrCode className="h-4 w-4" />
+            <span>扫一扫添加新电脑</span>
+          </button>
+        }
+      >
+        <div className="space-y-2">
+          {savedHosts.map((h) => {
+            const isCurrent = h.token === token && h.serverBase === serverBase;
+            return (
+              <div
+                key={h.id}
+                className={`flex items-center justify-between gap-2 rounded-2xl border p-3 ${
+                  isCurrent
+                    ? 'border-[var(--accent)]/40 bg-[var(--tint)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-desk)]'
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => handleSwitchSavedHost(h)}
+                  className="min-w-0 flex-1 text-left"
+                >
+                  <div className="flex items-center gap-1.5">
+                    <span className={`h-2 w-2 shrink-0 rounded-full ${isCurrent ? 'bg-emerald-500' : 'bg-[var(--border-strong)]'}`} />
+                    <span className="truncate text-[13.5px] font-semibold text-[var(--text-primary)]">{h.name}</span>
+                    {isCurrent && (
+                      <span className="shrink-0 rounded-full bg-[var(--accent)] px-1.5 py-0.5 text-[9.5px] font-semibold text-white">
+                        当前
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-0.5 truncate pl-3.5 text-[11px] text-[var(--text-muted)]">
+                    {h.serverBase || '当前站点直连'}
+                  </div>
+                </button>
+                {!isCurrent && (
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveSavedHost(h.id)}
+                    className="rounded-lg p-1.5 text-[var(--text-muted)] active:bg-red-500/10 active:text-red-500"
+                    aria-label="移除该电脑"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </MobileBottomSheet>
 
       {/* ================= FULL-SCREEN INTERACTIVE SPACE MODAL ================= */}
       {activeSpace && (

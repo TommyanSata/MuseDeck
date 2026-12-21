@@ -2315,6 +2315,97 @@ export class ControlServer {
       return;
     }
 
+    // Multi-Host Peer Interconnection APIs (authenticated via Bearer controlApi.token)
+    if (req.method === 'GET' && pathname === '/api/v1/peer/summary') {
+      const st = this.store.getState();
+      const clis = Object.entries(st.cliConfigs || {})
+        .filter(([, c]) => c.enabled)
+        .map(([id, c]) => ({
+          id,
+          name: id,
+          defaultModel: c.defaultModel
+        }));
+      const groups = (st.orgGroups || [])
+        .filter((g) => g.kind === 'project' && g.projectId !== 'proj-default' && g.id !== 'ogrp-proj-default')
+        .slice(0, 40)
+        .map((g) => ({
+          id: g.id,
+          name: g.name,
+          projectId: g.projectId,
+          description: g.description,
+          memberCount: (g.memberIds || []).length,
+          lastMessagePreview: g.lastMessagePreview,
+          lastMessageAt: g.lastMessageAt
+        }));
+      const runningTasks = (st.messages || []).filter((m) => m.status === 'running').length;
+      let pendingDecisions = 0;
+      try {
+        pendingDecisions = new DecisionCardStore(app.getPath('userData')).list({ status: 'pending' }).length;
+      } catch {
+        pendingDecisions = 0;
+      }
+      this.sendJson(res, 200, {
+        ok: true,
+        summary: {
+          hostName: os.hostname() || 'MuseDeck',
+          platform: process.platform,
+          version: app.getVersion(),
+          runningTasks,
+          pendingDecisions,
+          clis,
+          groups
+        }
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/v1/peer/dispatch') {
+      const body = await this.readBody(req);
+      const agentId = String(body.agentId || '').trim();
+      const prompt = String(body.prompt || '').trim();
+      const projectId = String(body.projectId || 'proj-default').trim();
+      const groupId = typeof body.groupId === 'string' && body.groupId.trim() ? body.groupId.trim() : undefined;
+      const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : undefined;
+      const fromHostName = typeof body.fromHostName === 'string' ? body.fromHostName.trim() : '远程电脑';
+      if (!agentId || !prompt) {
+        this.sendJson(res, 400, { ok: false, error: 'agentId and prompt are required' });
+        return;
+      }
+      const st = this.store.getState();
+      const cliCfg = st.cliConfigs?.[agentId];
+      if (!cliCfg || !cliCfg.enabled) {
+        this.sendJson(res, 400, { ok: false, error: `本机未启用 CLI: ${agentId}` });
+        return;
+      }
+      const permRank: Record<string, number> = { ask_review: 0, default: 1, auto: 2, turbo: 3 };
+      const hostLevel = st.permissionLevel || 'default';
+      const reqLevel = typeof body.permissionLevel === 'string' ? body.permissionLevel : hostLevel;
+      const effectivePerm =
+        (permRank[reqLevel] ?? 1) <= (permRank[hostLevel] ?? 1)
+          ? (reqLevel as import('./store').PermissionLevel)
+          : hostLevel;
+      const targetGroup = groupId ? (st.orgGroups || []).find((g) => g.id === groupId) : undefined;
+      const targetProj = (st.projects || []).find((p) => p.id === (targetGroup?.projectId || projectId));
+      const task = await this.runner.dispatch({
+        projectId: targetProj?.id || projectId,
+        agentId,
+        model: model || cliCfg.defaultModel,
+        prompt: `[来自远程电脑 ${fromHostName}]\n${prompt}`,
+        source: 'user',
+        repoPath: targetGroup?.repoPath || targetProj?.repoPath,
+        orgGroupId: targetGroup?.id,
+        permissionOverride: effectivePerm
+      });
+      this.onStateChanged();
+      this.sendJson(res, 200, {
+        ok: true,
+        taskId: task.taskId,
+        hostName: os.hostname() || 'MuseDeck',
+        agentId
+      });
+      return;
+    }
+
     // Stage 3 REST APIs for Cloud Muse & Mobile /m: Decision Cards & 3-Layer Memory
     if (req.method === 'GET' && pathname === '/api/v1/decisions') {
       const storeCards = new DecisionCardStore(app.getPath('userData'));

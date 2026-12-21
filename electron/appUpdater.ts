@@ -31,6 +31,14 @@ export interface WhatsNewInfo {
 }
 
 export const BUILTIN_RELEASE_HIGHLIGHTS: Record<string, { title: string; highlights: string[] }> = {
+  '1.6.1': {
+    title: '多电脑互联（Peer Hosts）与跨机工作流路由 · 手机端多主机一键切换与产出未读角标',
+    highlights: [
+      '多电脑互联（Peer Hosts）：复用现有局域网 / Tailscale HTTPS 直连（零自建中继服务器），支持 musedeck-peer://v1 配对码一键互联、在线状态与延迟实时探测，桌面左侧栏新增「全部电脑 / 本机 / 远程主机」分组切换与一键跨机派单',
+      '跨机多 CLI 工作流路由：工作流审批卡节点新增「执行主机」绑定，支持把不同步骤路由到不同电脑的本地 CLI 执行，并严格遵守目标主机权限上限（只降不升）',
+      '手机端（/m PWA & Capacitor）多主机监管与体验细节：点击顶部主机胶囊即可滑出底部抽屉秒切多台电脑或扫码新增电脑，无需退出重新配对；底部「产出」角标改为仅统计新增未读数量，进入产出页自动清零'
+    ]
+  },
   '1.6.0': {
     title: 'Kettu 级工作台视觉与交互全面革新 · 成员即步骤工作流市场与 SVG 流程图审批引擎 · 手机端决策与监督体验升级',
     highlights: [

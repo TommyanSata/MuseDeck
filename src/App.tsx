@@ -1,5 +1,7 @@
 import { PaneDivider, usePaneRatios } from './components/ui/PaneDivider';
-import { Inbox, Store } from 'lucide-react';
+import { Inbox, Server, Store } from 'lucide-react';
+import { PeerHostsModal } from './components/PeerHostsModal';
+import type { PeerHostPublicView } from '../electron/peerHostManager';
 import { NewSessionHomeView } from './components/NewSessionHomeView';
 import { WorkflowMarketView } from './components/WorkflowMarketView';
 import {
@@ -193,6 +195,26 @@ export const App: React.FC = () => {
   const [paneDropHover, setPaneDropHover] = useState(false);
   const [showDepartmentModal, setShowDepartmentModal] = useState(false);
   const [showSystemLogs, setShowSystemLogs] = useState(false);
+  const [peers, setPeers] = useState<PeerHostPublicView[]>([]);
+  const [selectedHostFilter, setSelectedHostFilter] = useState<string>('all');
+  const [peerModalState, setPeerModalState] = useState<{
+    open: boolean;
+    tab: 'list' | 'add' | 'share' | 'dispatch';
+    hostId?: string;
+    groupId?: string;
+  }>({ open: false, tab: 'list' });
+
+  useEffect(() => {
+    void window.fmc?.peersList?.().then((list) => {
+      if (Array.isArray(list)) setPeers(list);
+    }).catch(() => {});
+    const offPeers = window.fmc?.onEvent?.('peers:updated', (payload) => {
+      if (Array.isArray(payload)) setPeers(payload as PeerHostPublicView[]);
+    });
+    return () => {
+      offPeers?.();
+    };
+  }, []);
 
   const openInSplitPane = (pane: { id: string; kind: 'muse' | 'group'; groupId?: string; label: string }) => {
     setSplitPanes((prev) => {
@@ -710,6 +732,7 @@ export const App: React.FC = () => {
     showNewProj || editingProject || cliConfigProject || showCommandPalette ||
       showFmcMenu ||
       showDepartmentModal ||
+      peerModalState.open ||
       showSystemLogs ||
       showCloseModal ||
       showUpdateModal ||
@@ -1232,6 +1255,38 @@ export const App: React.FC = () => {
             : 'relative flex shrink-0 flex-col'
         }
       >
+        {/* Kettu-style Multi-Host Selector ("全部电脑 / 本机 / 远程主机") */}
+        <div className="px-2.5 pt-1.5">
+          <div className="flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-floating)]/80 px-2 py-1 text-[12px]">
+            <Server className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+            <select
+              value={selectedHostFilter}
+              onChange={(e) => setSelectedHostFilter(e.target.value)}
+              className="min-w-0 flex-1 bg-transparent text-[12px] font-medium text-[var(--text-primary)] outline-none"
+              title="切换查看本机或远程已配对电脑"
+            >
+              <option value="all">
+                全部电脑{peers.length > 0 ? ` (${peers.filter((p) => p.online).length + 1}/${peers.length + 1})` : ''}
+              </option>
+              <option value="local">仅本机</option>
+              {peers.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.online ? '🟢 ' : '⚪ '}
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => setPeerModalState({ open: true, tab: peers.length > 0 ? 'list' : 'add' })}
+              className="shrink-0 rounded-lg px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent)] hover:bg-[var(--tint)]"
+              title="管理多电脑互联与跨机派单"
+            >
+              {peers.length > 0 ? '管理' : '+ 互联'}
+            </button>
+          </div>
+        </div>
+
         {/* Top-Left Muse Living Card (always anchored at top-left, collapsible via settings or narrow width) */}
         <div className="px-2.5 pt-2 pb-1.5">
           {showExpandedMuseAvatar ? (
@@ -1585,6 +1640,7 @@ export const App: React.FC = () => {
             return (
               <>
                 {/* Section 1: 项目群 */}
+                {(selectedHostFilter === 'all' || selectedHostFilter === 'local') && (
                 <div className="mt-1">
                   <div className="mb-1.5 flex items-center justify-between px-2">
                     <span className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-[var(--muted)]">
@@ -1615,6 +1671,71 @@ export const App: React.FC = () => {
                   {!projectsFolded && <div className="relative grid grid-cols-1 gap-1 min-w-0"><GlideHighlight/>{projectGroups.map(renderGroupRow)}</div>}
                   {(archived||Object.values(marks).some(m=>m.archive)) && <button className="px-3 py-2 text-xs text-[var(--muted)]" onClick={()=>setArchived(!archived)}>{archived?'返回项目列表':'查看已归档项目'}</button>}
                 </div>
+                )}
+
+                {/* Remote Paired Hosts Section (Kettu multi-computer view) */}
+                {peers
+                  .filter((p) => selectedHostFilter === 'all' || selectedHostFilter === p.id)
+                  .map((peer) => (
+                    <section key={peer.id} className="space-y-1">
+                      <div className="flex items-center justify-between gap-1.5 px-2">
+                        <span className="flex min-w-0 items-center gap-1.5 text-[11px] font-semibold text-[var(--text-secondary)]">
+                          <span
+                            className={`h-2 w-2 shrink-0 rounded-full ${
+                              peer.online ? 'bg-emerald-500' : 'bg-[var(--border-strong)]'
+                            }`}
+                          />
+                          <span className="truncate">{peer.name}</span>
+                          {peer.online && peer.latencyMs !== undefined && (
+                            <span className="shrink-0 text-[9.5px] font-normal text-[var(--text-muted)] tabular-nums">
+                              {peer.latencyMs}ms
+                            </span>
+                          )}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPeerModalState({ open: true, tab: peer.online ? 'dispatch' : 'list', hostId: peer.id })
+                          }
+                          className="shrink-0 text-[10.5px] font-medium text-[var(--accent)] hover:underline"
+                        >
+                          {peer.online ? '远程派单' : '离线'}
+                        </button>
+                      </div>
+                      {peer.summary && peer.summary.groups.length > 0 ? (
+                        <div className="space-y-0.5">
+                          {peer.summary.groups.slice(0, 6).map((rg) => (
+                            <button
+                              key={rg.id}
+                              type="button"
+                              onClick={() =>
+                                setPeerModalState({
+                                  open: true,
+                                  tab: 'dispatch',
+                                  hostId: peer.id,
+                                  groupId: rg.id
+                                })
+                              }
+                              className="flex w-full min-w-0 items-center gap-2 rounded-xl px-2 py-1.5 text-left text-[12px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+                              title={`点击向远程电脑「${peer.name}」的项目群《${rg.name}》派发任务`}
+                            >
+                              <FolderKanban className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                              <span className="min-w-0 flex-1 truncate">{rg.name}</span>
+                              <span className="shrink-0 text-[10px] text-[var(--text-muted)] tabular-nums">
+                                {rg.memberCount}人
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="px-2.5 py-1 text-[11px] text-[var(--text-muted)]">
+                          {peer.online
+                            ? `已就绪 · ${peer.summary?.clis.map((c) => c.id).join(', ') || '点击远程派单'}`
+                            : peer.lastError || '当前离线'}
+                        </div>
+                      )}
+                    </section>
+                  ))}
 
                 <section>
                   <div className="flex items-center gap-2 px-2 pb-1 text-xs font-semibold text-slate-500">
@@ -2883,6 +3004,16 @@ export const App: React.FC = () => {
           setActiveOrgGroupId(grp.id);
           switchTab('group');
         }}
+      />
+
+      <PeerHostsModal
+        open={peerModalState.open}
+        peers={peers}
+        initialTab={peerModalState.tab}
+        initialDispatchHostId={peerModalState.hostId}
+        initialDispatchGroupId={peerModalState.groupId}
+        onClose={() => setPeerModalState((p) => ({ ...p, open: false }))}
+        onPeersChange={setPeers}
       />
 
       <CommandPalette
