@@ -74,16 +74,8 @@ jobs:
           if-no-files-found: error
 
   build-macos:
-    name: macOS (${{ matrix.arch }} .dmg)
+    name: macOS (arm64 + x64 .dmg)
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            goarch: arm64
-          - arch: x64
-            goarch: amd64
     steps:
       - uses: actions/checkout@v4
 
@@ -97,25 +89,34 @@ jobs:
           go-version-file: sidecar/tsnet-funnel/go.mod
           cache-dependency-path: sidecar/tsnet-funnel/go.sum
 
-      - name: Build Go tsnet sidecar (macOS ${{ matrix.arch }})
-        run: |
-          mkdir -p bin
-          rm -f bin/fmc-tsnet.exe bin/fmc-tsnet
-          (cd sidecar/tsnet-funnel && GOOS=darwin GOARCH=${{ matrix.goarch }} CGO_ENABLED=0 go build -ldflags="-s -w" -o ../../bin/fmc-tsnet .)
-          chmod +x bin/fmc-tsnet
-          ls -lh bin/fmc-tsnet
+      - name: Install dependencies once
+        run: npm ci
 
-      - name: Install dependencies & package macOS DMG
+      - name: Build Go tsnet sidecar & package macOS arm64 DMG
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: |
-          npm ci
-          npm run dist:mac:${{ matrix.arch }}
+          mkdir -p bin
+          rm -f bin/fmc-tsnet.exe bin/fmc-tsnet
+          (cd sidecar/tsnet-funnel && GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -ldflags="-s -w" -o ../../bin/fmc-tsnet .)
+          chmod +x bin/fmc-tsnet
+          npm run dist:mac:arm64
+          ls -lh release/*.dmg
+
+      - name: Build Go tsnet sidecar & package macOS x64 DMG
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          mkdir -p bin
+          rm -f bin/fmc-tsnet.exe bin/fmc-tsnet
+          (cd sidecar/tsnet-funnel && GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -ldflags="-s -w" -o ../../bin/fmc-tsnet .)
+          chmod +x bin/fmc-tsnet
+          npm run dist:mac:x64
           ls -lh release/*.dmg
 
       - uses: actions/upload-artifact@v4
         with:
-          name: musedeck-macos-${{ matrix.arch }}
+          name: musedeck-macos
           path: release/MuseDeck-*.dmg
           if-no-files-found: error
 
@@ -168,7 +169,7 @@ jobs:
           node-version: 22
           cache: npm
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
@@ -223,6 +224,7 @@ jobs:
 
   build-ios:
     name: iOS (unsigned .ipa)
+    needs: [build-macos]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
