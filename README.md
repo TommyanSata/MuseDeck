@@ -48,9 +48,11 @@ The project knowledge base (**Project Brain**) stores architecture notes, conven
 
 **Ask Muse to set things up.** Local action cards guide you through importing sessions, creating teams, syncing progress and reviewing work. Check the summary before confirming a change or assignment. Local shortcuts currently recognize Chinese phrases such as `帮我导入本地 Codex 会话`. Open the [action menu](electron/actionCatalog.ts) to browse available tasks. Prefix a message with `//` to skip local intent detection.
 
-**Run work in project chat.** Mention individual members or ask Muse to propose a team. Track each member’s status, shared files and reports. You can require separate Git worktrees for parallel changes. Native sessions cannot be reused across worktrees. Direct messages have their own threads.
+**Run work in project chat — or as a visual workflow.** Mention individual members or ask Muse to plan a **member-as-step** workflow (compatible with `format: 2` YAML templates). Inspect the interactive SVG flowchart approval card, bind members, narrow per-step permission caps (never escalate above ceiling), and switch any project group between **Chat** and **Flowchart** views. Steps declaring `allowed_paths` automatically isolate into dedicated Git worktrees. Direct messages have their own threads.
 
-**Reuse roles across projects.** The same model can fill different jobs. A literature researcher might cite a source for each claim, while a reviewer flags claims the sources fail to support. MuseDeck can suggest roles based on your profile, projects, enabled models and available daily benchmark data. Departments can have subteams when you need them.
+**Connect multiple computers & reuse roles across projects.** Pair another computer over LAN or Tailscale HTTPS with a one-click `musedeck-peer://v1` invite code (no central relay server required). Switch between **All Computers / Local / Remote Hosts** in the sidebar, dispatch tasks remotely, or route individual workflow steps to specific online hosts. Within each host, departments and subteams let you reuse tuned roles and acceptance criteria across projects.
+
+**Boss Overview Inbox.** Review all pending decision cards in one place with keyboard shortcuts (`1-4`), 1.2-second undo, and snooze. Switch between Activity Bar and Classic sidebar layouts or warm-paper / dark themes with atomic zero-flicker transitions.
 
 <details>
 <summary>How do I control model selection and usage?</summary>
@@ -63,7 +65,11 @@ If a task hits a limit, review the options to resume or hand it off. Check uncom
 
 ## Make decisions from your phone
 
-Pair a phone to assign work, review results and adjust roles, allowed models, budgets and notifications. Each confirmation card is shared between desktop and phone, expires after ten minutes and can only be executed once.
+Pair a phone to make decisions, supervise workflows, read deliverables and switch between multiple paired computers from one device. Each confirmation card is shared between desktop and phone, expires after ten minutes and can only be executed once.
+
+- **Overview & Supervision**: Approve pending decision cards (with 1.2s undo), inspect workflow SVG flowcharts in a draggable bottom sheet, and monitor running CLI tasks.
+- **Outputs**: Read Markdown documents, open interactive HTML spaces, listen to native podcasts and track open questions (with unread-only badge counts).
+- **Multi-Host Switcher**: Tap the host pill in the top bar to switch between home, office or lab computers without logging out.
 
 <table>
   <tr>
@@ -88,7 +94,7 @@ Pair a phone to assign work, review results and adjust roles, allowed models, bu
 - Project records and message history live on the desktop. Scans read local files. Inspect the redacted preview before importing. Running tasks, using cloud chat or enabling remote access may send relevant content to your chosen services.
 - Pair trusted devices and choose folders you have permission to use. Try a test repository first. Check Git status and your budget before enabling writes.
 - Rich replies and controls depend on the Muse web interface. Open the web view if a card is unfamiliar. MuseDeck is an independent project. Third-party services are operated by their respective providers.
-- **Upgrading from v1.2.x?** Fully quit the app and back up the entire `fmc-data` directory first. After SQLite migration, keep older versions away from that directory. See the [migration notes](release-notes-v1.3.0.md).
+- See the [v1.0.0 release notes](release-notes-v1.0.0.md) for the full feature overview.
 
 ## Run from source
 
@@ -112,6 +118,8 @@ npm run test:integration
 npm run test:replies
 npm run test:staffing
 npm run test:mobile
+npm run test:product
+npm run privacy:check
 ```
 
 On the target OS, run `npm run dist:win`, `npm run dist:mac:arm64`, `npm run dist:mac:x64` or `npm run dist:linux`. For embedded Tailscale, first build the [Go sidecar](sidecar/tsnet-funnel) as shown in the [release workflow](.github/workflows/release.yml). `npm run build:mobile:cap` prepares web assets only. Native packages require the corresponding platform tools and signing steps.
